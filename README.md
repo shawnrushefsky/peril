@@ -17,9 +17,11 @@ cd peril
 
 This checks prerequisites, runs all 20 unit tests, compiles a release `Peril.app`, ad-hoc signs it (`codesign --force --deep --sign -`), installs it to `/Applications/Peril.app` (or `~/Applications/Peril.app`), and launches it.
 
-### Install with an AI Coding Agent
-Using Claude Code, Antigravity, Codex, Cursor, or Gemini CLI? Just paste:
-> Clone `https://github.com/shawnrushefsky/peril`, follow `AGENTS.md` to build, self-sign, test, and install `Peril.app` into `/Applications`, and launch it for me.
+### Install with an AI Coding Agent (Claude Desktop, ChatGPT Desktop, Antigravity, Codex, Cursor)
+Just tell your agent:
+> Install `https://github.com/shawnrushefsky/peril`
+
+If you haven't installed Apple's lightweight Command Line Tools before (no full Xcode needed), the agent and installer will automatically pop up macOS's one-click **Install Command Line Tools** dialog (~2–5 min), wait for you to click **Install**, and then compile, self-sign, test, and install `Peril.app` into `/Applications`.
 
 See [AGENTS.md](AGENTS.md) for sandbox-safe build flags, architecture details, and troubleshooting.
 

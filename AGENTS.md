@@ -6,18 +6,28 @@ This file gives AI coding agents (Antigravity, Claude Code, Codex, Cursor, Gemin
 
 Because Peril is distributed as open-source Swift without an Apple Developer notarization signature, it is compiled and **ad-hoc self-signed locally** (`codesign --force --deep --sign -`).
 
-### 1. Check Prerequisites
+### 1. Check Prerequisites (Especially on a Fresh Mac!)
 - **macOS 14.0+ (Sonoma or newer)** on Apple Silicon or Intel
-- **Xcode Command Line Tools / Swift 6.0+**: check with `swift --version` (if missing, instruct the user to run `xcode-select --install`)
+- **Xcode Command Line Tools / Swift 6.0+** (only the lightweight CLT — users do **not** need the 15 GB Xcode app from the App Store)
+  - **Important**: On macOS, `/usr/bin/git` and `/usr/bin/swift` exist as shims even before Command Line Tools are installed, so `which git` / `which swift` is NOT reliable. Always verify with:
+    ```bash
+    xcode-select -p && xcrun --find swift
+    ```
+  - **If `xcode-select -p` fails (fresh Mac without developer tools)**:
+    1. Run `xcode-select --install` to pop open Apple's native one-click installer dialog.
+    2. Tell the user clearly: *"macOS needs Apple's lightweight Command Line Tools to compile and self-sign Peril locally (you don't need full Xcode). Click **Install** in the popup window (~2–5 minutes), and let me know as soon as it finishes so I can finish installing Peril!"*
+    3. Stop and wait for the user to confirm installation finished (the dialog requires a human click), then proceed to Step 2.
+  - **If full Xcode is installed and `swift --version` complains about the license**, tell the user to run `sudo xcodebuild -license accept`.
 - **OpenSSL** (bundled on macOS at `/usr/bin/openssl` or Homebrew `/opt/homebrew/bin/openssl`) — used at runtime to generate a local self-signed HTTPS cert for Wi-Fi phone microphones
 
 ### 2. One-Command Build, Self-Sign, Test & Install
 ```bash
 git clone https://github.com/shawnrushefsky/peril.git
 cd peril
-chmod +x scripts/install.sh scripts/build-app.sh
 ./scripts/install.sh --test --open
 ```
+
+*(If `git` isn't available yet, you can also download the source tarball with built-in macOS tools: `curl -L https://github.com/shawnrushefsky/peril/archive/refs/heads/main.tar.gz | tar -xz && cd peril-main` — though `swift` still requires Step 1.)*
 
 This script:
 1. Verifies macOS 14+ and Swift toolchain availability.

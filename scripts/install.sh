@@ -54,9 +54,21 @@ if [[ "$MACOS_MAJOR" -lt 14 ]]; then
   exit 1
 fi
 
-if ! command -v swift >/dev/null 2>&1; then
-  echo "Error: Swift toolchain not found. Install Xcode Command Line Tools with:" >&2
-  echo "  xcode-select --install" >&2
+if ! xcode-select -p >/dev/null 2>&1 || ! xcrun --find swift >/dev/null 2>&1; then
+  echo "" >&2
+  echo "Error: Apple Xcode Command Line Tools (Swift compiler) are not installed yet." >&2
+  echo "Note: You do NOT need the full Xcode app — only the lightweight Command Line Tools." >&2
+  echo "" >&2
+  echo "Triggering Apple's installer dialog now (or run: xcode-select --install)..." >&2
+  xcode-select --install >/dev/null 2>&1 || true
+  echo "1. Click 'Install' in the macOS popup window (takes ~2-5 minutes)." >&2
+  echo "2. Once it finishes, re-run: ./scripts/install.sh --test --open" >&2
+  exit 2
+fi
+
+if ! swift --version >/dev/null 2>&1; then
+  echo "Error: Swift failed to run. If full Xcode is installed, you may need to accept its license:" >&2
+  echo "  sudo xcodebuild -license accept" >&2
   exit 1
 fi
 
