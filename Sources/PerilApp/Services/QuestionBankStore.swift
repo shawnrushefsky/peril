@@ -367,7 +367,9 @@ public final class QuestionBankStore: ObservableObject {
     }
 
     public func candidateSnapshot(forTheme theme: String, difficulty: String, limit: Int = 180) -> [BankClue] {
-        Self.selectCandidates(from: clues, theme: theme, difficulty: difficulty, limit: limit)
+        let unplayed = clues.filter { !playedClueIds.contains($0.id) }
+        let source = unplayed.count >= limit ? unplayed : clues
+        return Self.selectCandidates(from: source, theme: theme, difficulty: difficulty, limit: limit)
     }
 
     private static func dedupeKey(_ prompt: String) -> String {

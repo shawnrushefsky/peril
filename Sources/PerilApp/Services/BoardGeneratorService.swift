@@ -105,6 +105,34 @@ public final class BoardGeneratorService: Sendable {
 
     // MARK: - Hybrid / Bank-Curated AI Producer Mode
 
+    /// Partitions bank candidates into two balanced pools with **100% disjoint source categories**
+    /// whenever enough categories exist, so Single Peril and Double Peril naturally explore completely different topics.
+    public static func partitionCandidatesByCategory(_ candidates: [BankClue]) -> (single: [BankClue], double: [BankClue]) {
+        let grouped = Dictionary(grouping: candidates) {
+            $0.category.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        }
+        guard grouped.count >= 6 else {
+            let shuffled = candidates.shuffled()
+            let mid = max(1, shuffled.count / 2)
+            return (Array(shuffled.prefix(mid)), Array(shuffled.dropFirst(mid)))
+        }
+
+        // Shuffle categories so every generated board gets a fresh split, then greedily balance clue counts
+        let shuffledGroups = grouped.values.map { $0.shuffled() }.shuffled()
+            .sorted { $0.count > $1.count }
+
+        var singlePool: [BankClue] = []
+        var doublePool: [BankClue] = []
+        for group in shuffledGroups {
+            if singlePool.count <= doublePool.count {
+                singlePool.append(contentsOf: group)
+            } else {
+                doublePool.append(contentsOf: group)
+            }
+        }
+        return (singlePool.shuffled(), doublePool.shuffled())
+    }
+
     private func generateCuratedBoard(
         theme: String,
         difficulty: String,
@@ -116,15 +144,12 @@ public final class BoardGeneratorService: Sendable {
     ) async throws -> GameBoard {
         let lookup = Dictionary(uniqueKeysWithValues: candidates.map { ($0.id, $0) })
 
-        // Split candidate pool cleanly so Single & Double Peril don't duplicate clues!
-        let shuffled = candidates.shuffled()
-        let mid = max(1, shuffled.count / 2)
-        let singlePool = Array(shuffled.prefix(mid))
-        let doublePool = Array(shuffled.dropFirst(mid))
+        // Partition by source category first so Single & Double Peril get completely different topic pools!
+        let (singlePool, rawDoublePool) = Self.partitionCandidatesByCategory(candidates)
 
-        onProgress("AI Producer curating Single & Double Peril from \(candidates.count) pre-validated clues...")
+        onProgress("AI Producer curating Single Peril from \(candidates.count) pre-validated clues...")
 
-        async let singleTask = curateRound(
+        let singleResult = try await curateRound(
             round: .single,
             theme: theme,
             difficulty: difficulty,
@@ -132,21 +157,29 @@ public final class BoardGeneratorService: Sendable {
             allowOriginalGapFill: allowOriginalGapFill,
             pool: singlePool,
             lookup: lookup,
+            avoidCategoryTitles: [],
+            excludedBankIds: [],
             config: config
         )
-        async let doubleTask = curateRound(
+
+        let singleTitles = singleResult.categories.map(\.title)
+        let doublePool = rawDoublePool.filter { !singleResult.usedBankIds.contains($0.id) }
+        let fallbackDoublePool = candidates.filter { !singleResult.usedBankIds.contains($0.id) }
+
+        onProgress("AI Producer curating 6 fresh Double Peril categories...")
+
+        let doubleResult = try await curateRound(
             round: .double,
             theme: theme,
             difficulty: difficulty,
             extraInstructions: extraInstructions,
             allowOriginalGapFill: allowOriginalGapFill,
-            pool: doublePool.count >= 15 ? doublePool : shuffled,
+            pool: doublePool.count >= 15 ? doublePool : fallbackDoublePool,
             lookup: lookup,
+            avoidCategoryTitles: singleTitles,
+            excludedBankIds: singleResult.usedBankIds,
             config: config
         )
-
-        let singleResult = try await singleTask
-        let doubleResult = try await doubleTask
 
         var singleCats = singleResult.categories
         var doubleCats = doubleResult.categories
@@ -154,9 +187,15 @@ public final class BoardGeneratorService: Sendable {
 
         // Pick a challenging unused bank clue (or generate one in hybrid mode) for Final Peril
         onProgress("Selecting Final Peril & placing Daily Doubles...")
+        let usedCatTitles = Set((singleCats + doubleCats).map { $0.title.uppercased() })
         let remainingHard = candidates
             .filter { !usedBankIds.contains($0.id) }
-            .sorted { $0.difficultyRank > $1.difficultyRank }
+            .sorted { a, b in
+                let aFresh = !usedCatTitles.contains(a.category.uppercased())
+                let bFresh = !usedCatTitles.contains(b.category.uppercased())
+                if aFresh != bFresh { return aFresh }
+                return a.difficultyRank > b.difficultyRank
+            }
 
         let finalClue: FinalClue
         var bankCount = singleResult.bankClueCount + doubleResult.bankClueCount
@@ -171,7 +210,13 @@ public final class BoardGeneratorService: Sendable {
                 answer: pickedFinal.answer
             )
         } else {
-            let finalMeta = try await generateFinal(theme: theme, difficulty: difficulty, extraInstructions: extraInstructions, config: config)
+            let finalMeta = try await generateFinal(
+                theme: theme,
+                difficulty: difficulty,
+                extraInstructions: extraInstructions,
+                avoidCategoryTitles: Array(usedCatTitles),
+                config: config
+            )
             aiCount += 1
             finalClue = finalMeta.finalClue
         }
@@ -210,18 +255,34 @@ public final class BoardGeneratorService: Sendable {
         allowOriginalGapFill: Bool,
         pool: [BankClue],
         lookup: [String: BankClue],
+        avoidCategoryTitles: [String] = [],
+        excludedBankIds: Set<String> = [],
         config: LLMConfig
     ) async throws -> CuratedRoundOutcome {
         let values = round.baseValues
         let valuesList = values.map { "$\($0)" }.joined(separator: ", ")
 
-        let catalogLines = pool.prefix(75).map { c in
+        let catalogLines = pool.prefix(80).map { c in
             "[\(c.id)] (cat:\(c.category), diff:\(c.difficultyRank)) Q: \(c.prompt) | A: \(c.answer)"
         }.joined(separator: "\n")
 
         let gapRule = allowOriginalGapFill
-            ? "PREFER selecting pre-validated clues from the catalog by setting \"bankId\". Polish \"prompt\" into crisp, authentic Jeopardy declarative style (an answer statement—NEVER a question with \"?\") while keeping the exact verified fact/answer. Only omit \"bankId\" and write an original declarative \"prompt\" + \"answer\" if the catalog lacks enough clues for the requested theme."
+            ? "PREFER selecting pre-validated clues from the catalog by setting \"bankId\". Polish \"prompt\" into crisp, authentic Jeopardy declarative style (an answer statement—NEVER a question with \"?\") while keeping the exact verified fact/answer. Only omit \"bankId\" and write an original declarative \"prompt\" + \"answer\" if the catalog lacks enough clues for a fresh category."
             : "EVERY clue MUST reference a valid \"bankId\" from the catalog below. Do NOT invent new clues or change factual answers. Group bank clues into clever ALL-CAPS category titles and ensure every \"prompt\" is phrased in crisp Jeopardy declarative style (a statement, NEVER a question ending in \"?\")."
+
+        let uniquenessRule: String
+        if !avoidCategoryTitles.isEmpty {
+            let listed = avoidCategoryTitles.joined(separator: ", ")
+            let creativeNudge = allowOriginalGapFill
+                ? " You may author 1-2 creative wordplay or fresh-angle original categories if needed to guarantee 100% distinctness from Single Peril."
+                : ""
+            uniquenessRule = """
+            - STRICT ROUND UNIQUENESS: Single Peril ALREADY used these 6 categories: [\(listed)].
+              Every single Double Peril category MUST cover a COMPLETELY DIFFERENT subject, angle, or wordplay theme—NEVER repeat, synonymize, or make a "More X / Part 2 / Advanced X" version of any Single Peril category!\(creativeNudge)
+            """
+        } else {
+            uniquenessRule = "- Make all 6 categories clearly distinct from one another with zero topic overlap."
+        }
 
         let systemPrompt = """
         You are the head producer of "Peril!", a classic Jeopardy-style quiz show.
@@ -229,9 +290,10 @@ public final class BoardGeneratorService: Sendable {
         \(gapRule)
         Rules:
         - EVERY clue prompt MUST be written as a declarative statement (the "answer" presented on screen so contestants respond in the form of a question like "What is...?" or "Who is...?"). NEVER phrase a clue as a question or end it with "?".
+        \(uniquenessRule)
         - Never reuse the same bankId twice.
         - Order the 5 clues in each category from easiest (\(values[0])) to hardest (\(values[4])).
-        - If a category is wordplay or letter-constrained (e.g. "\"PER\"-FECT WORDS", "BEFORE & AFTER", "4-LETTER WORDS"), include a crisp "subtitle" explaining the rule for the host to read aloud (e.g. "Each correct response contains the letters P, E, R."). Otherwise omit "subtitle" or set it to null.
+        - If a category is wordplay or letter-constrained (e.g. "\"PER\"-FECT WORDS", "BEFORE & AFTER", "4-LETTER WORDS"), include a crisp "subtitle" explaining the rule for the host to announce during category intros (e.g. "Each correct response contains the letters P, E, R."). Otherwise omit "subtitle" or set it to null.
         Return ONLY valid JSON:
         {
           "categories": [
@@ -247,9 +309,13 @@ public final class BoardGeneratorService: Sendable {
         """
 
         let notes = extraInstructions.isEmpty ? "" : "\nExtra notes: \(extraInstructions)"
+        let avoidNote = avoidCategoryTitles.isEmpty
+            ? ""
+            : "\nDO NOT REPEAT OR OVERLAP THESE SINGLE PERIL CATEGORIES: \(avoidCategoryTitles.joined(separator: " | "))"
         let userPrompt = """
+        Round: \(round.displayTitle)
         Theme: \(theme)
-        Difficulty: \(difficulty)\(notes)
+        Difficulty: \(difficulty)\(notes)\(avoidNote)
         Pre-Validated Clue Catalog:
         \(catalogLines)
         """
@@ -268,7 +334,7 @@ public final class BoardGeneratorService: Sendable {
             throw LLMError.invalidResponse("Could not parse curated \(round.displayTitle) board JSON.")
         }
 
-        var usedIds = Set<String>()
+        var usedIds = excludedBankIds
         var bankCount = 0
         var aiCount = 0
         var fallbackQueue = pool.shuffled()
@@ -380,30 +446,36 @@ public final class BoardGeneratorService: Sendable {
         config: LLMConfig,
         onProgress: @escaping @Sendable (String) -> Void
     ) async throws -> GameBoard {
-        onProgress("Writing original Single Peril & Double Peril boards...")
+        onProgress("Writing original Single Peril board...")
 
-        async let singleTask = generateRound(
+        var singleCategories = try await generateRound(
             round: .single,
             theme: theme,
             difficulty: difficulty,
             extraInstructions: extraInstructions,
+            avoidCategoryTitles: [],
             config: config
         )
+
+        let singleTitles = singleCategories.map(\.title)
+        onProgress("Writing 6 fresh Double Peril categories & Final Peril...")
+
         async let doubleTask = generateRound(
             round: .double,
             theme: theme,
             difficulty: difficulty,
             extraInstructions: extraInstructions,
+            avoidCategoryTitles: singleTitles,
             config: config
         )
         async let finalTask = generateFinal(
             theme: theme,
             difficulty: difficulty,
             extraInstructions: extraInstructions,
+            avoidCategoryTitles: singleTitles,
             config: config
         )
 
-        var singleCategories = try await singleTask
         var doubleCategories = try await doubleTask
         let finalMeta = try await finalTask
 
@@ -429,10 +501,15 @@ public final class BoardGeneratorService: Sendable {
         theme: String,
         difficulty: String,
         extraInstructions: String,
+        avoidCategoryTitles: [String] = [],
         config: LLMConfig
     ) async throws -> [TriviaCategory] {
         let values = round.baseValues
         let valuesList = values.map { "$\($0)" }.joined(separator: ", ")
+
+        let uniquenessRule = avoidCategoryTitles.isEmpty
+            ? "- Make all 6 categories clearly distinct with zero topic overlap."
+            : "- STRICT ROUND UNIQUENESS: Single Peril ALREADY used these 6 categories: [\(avoidCategoryTitles.joined(separator: ", "))]. Every Double Peril category MUST explore a completely different subject, sub-topic, or wordplay theme—NEVER repeat or create a \"More X / Part 2\" version of any Single Peril category!"
 
         let systemPrompt = """
         You are a head writer for "Peril!", a classic Jeopardy-style trivia show.
@@ -441,6 +518,7 @@ public final class BoardGeneratorService: Sendable {
         - Every clue is written as a declarative statement (the "answer") that contestants respond to with a question ("What is ...?").
         - Every "answer" field must be the concise canonical answer (e.g. "Paris", "The Magna Carta", "Alan Turing")—do NOT include "What is".
         - Ensure 100% factual accuracy and unambiguous answers.
+        \(uniquenessRule)
         - Categories should have punchy ALL-CAPS titles (2-4 words).
         - Clues must escalate genuinely in difficulty from row 1 to row 5.
         - If a category uses wordplay or letter rules (like quoted letters, Before & After, or Rhyme Time), include a concise "subtitle" explaining the rule for the host to announce during category intros (spell out short letter sequences with commas, e.g. "P, E, R").
@@ -459,11 +537,14 @@ public final class BoardGeneratorService: Sendable {
         """
 
         let notes = extraInstructions.isEmpty ? "" : "\nAdditional guidance: \(extraInstructions)"
+        let avoidLine = avoidCategoryTitles.isEmpty
+            ? ""
+            : "\nDO NOT REPEAT OR OVERLAP THESE SINGLE PERIL CATEGORIES: \(avoidCategoryTitles.joined(separator: " | "))"
         let userPrompt = """
         Round: \(round.displayTitle)
         Theme / Topics: \(theme)
-        Difficulty: \(difficulty)\(notes)
-        Generate exactly 6 categories with 5 clues each (30 clues total).
+        Difficulty: \(difficulty)\(notes)\(avoidLine)
+        Generate exactly 6 fresh categories with 5 clues each (30 clues total).
         """
 
         let jsonStr = try await llmClient.completeJSON(
@@ -506,6 +587,7 @@ public final class BoardGeneratorService: Sendable {
         theme: String,
         difficulty: String,
         extraInstructions: String,
+        avoidCategoryTitles: [String] = [],
         config: LLMConfig
     ) async throws -> (title: String?, description: String?, finalClue: FinalClue) {
         let systemPrompt = """
@@ -524,7 +606,8 @@ public final class BoardGeneratorService: Sendable {
         }
         """
 
-        let userPrompt = "Theme: \(theme)\nDifficulty: \(difficulty)\n\(extraInstructions)"
+        let avoidLine = avoidCategoryTitles.isEmpty ? "" : "\nUse a fresh Final Peril category distinct from: \(avoidCategoryTitles.joined(separator: ", "))"
+        let userPrompt = "Theme: \(theme)\nDifficulty: \(difficulty)\n\(extraInstructions)\(avoidLine)"
         let jsonStr = try await llmClient.completeJSON(
             systemPrompt: systemPrompt,
             userPrompt: userPrompt,

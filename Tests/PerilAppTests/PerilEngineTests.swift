@@ -725,5 +725,25 @@ final class PerilEngineTests: XCTestCase {
             STTService.pickBestCandidate(["who is Lassie", "who is Scooby"], hintPhrases: ["FILM DOGS", "Toto", "Who is"]),
             "who is Lassie"
         )
+
+        // 5. Hybrid board candidate partitioning assigns 100% disjoint source categories to Single vs Double Peril
+        let multiCatBank: [BankClue] = (0..<12).flatMap { catIdx in
+            (0..<8).map { qIdx in
+                BankClue(
+                    id: "c\(catIdx)-\(qIdx)",
+                    source: "Test",
+                    category: "CATEGORY \(catIdx)",
+                    prompt: "Fact \(qIdx) in category \(catIdx).",
+                    answer: "Ans \(qIdx)"
+                )
+            }
+        }
+        let (singlePool, doublePool) = BoardGeneratorService.partitionCandidatesByCategory(multiCatBank)
+        let singleCats = Set(singlePool.map(\.category))
+        let doubleCats = Set(doublePool.map(\.category))
+        XCTAssertEqual(singleCats.count, 6)
+        XCTAssertEqual(doubleCats.count, 6)
+        XCTAssertTrue(singleCats.isDisjoint(with: doubleCats), "Single & Double Peril candidate pools must have disjoint categories")
+        XCTAssertEqual(singlePool.count + doublePool.count, multiCatBank.count)
     }
 }
