@@ -175,6 +175,27 @@ public struct TriviaCategory: Identifiable, Codable, Sendable, Equatable {
         if upper.contains("HOMOPHONE") || upper.contains("SOUNDS LIKE") {
             return "Each clue points to words that sound alike."
         }
+        if upper.contains("PALINDROME") {
+            return "Every correct response is a palindrome reading the same forward and backward."
+        }
+        if upper.contains("DOUBLE LETTER") {
+            return "Every correct response contains consecutive doubled letters."
+        }
+        if upper.contains("SILENT LETTER") {
+            return "Every correct response features a silent letter."
+        }
+        if upper.contains("COMMON BOND") {
+            return "Name what the three items in each clue have in common."
+        }
+        if upper == "INITIALS" || upper.contains("ACRONYM") {
+            return "Every correct response is a well-known set of initials or acronym."
+        }
+        if upper.contains("NUMBER, PLEASE") || upper.contains("BY THE NUMBERS") {
+            return "Every correct response in this category is a number."
+        }
+        if upper.contains("IN THE CLUE") {
+            return "Pay close attention—each correct response is hiding right inside the clue."
+        }
 
         return nil
     }

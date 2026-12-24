@@ -185,6 +185,7 @@ public final class BoardGeneratorService: Sendable {
 
         // Partition by source category & unique answers first so Single & Double Peril never collide!
         let (singlePool, rawDoublePool) = Self.partitionCandidatesByCategory(candidates)
+        let episodeBlueprint = ClassicCategoryArchetypes.sampleEpisodeBlueprint()
 
         onProgress("AI Producer curating Single Peril from \(candidates.count) pre-validated clues...")
 
@@ -197,6 +198,7 @@ public final class BoardGeneratorService: Sendable {
             allowOriginalGapFill: allowOriginalGapFill,
             pool: singlePool,
             lookup: lookup,
+            archetypes: episodeBlueprint.singleRound,
             avoidCategoryTitles: [],
             excludedBankIds: [],
             excludedAnswers: [],
@@ -226,6 +228,7 @@ public final class BoardGeneratorService: Sendable {
             allowOriginalGapFill: allowOriginalGapFill,
             pool: doublePool.count >= 15 ? doublePool : fallbackDoublePool,
             lookup: lookup,
+            archetypes: episodeBlueprint.doubleRound,
             avoidCategoryTitles: singleTitles,
             excludedBankIds: singleResult.usedBankIds,
             excludedAnswers: singleResult.usedAnswerKeys,
@@ -315,6 +318,7 @@ public final class BoardGeneratorService: Sendable {
         allowOriginalGapFill: Bool,
         pool: [BankClue],
         lookup: [String: BankClue],
+        archetypes: [CategoryArchetype] = [],
         avoidCategoryTitles: [String] = [],
         excludedBankIds: Set<String> = [],
         excludedAnswers: Set<String> = [],
@@ -390,10 +394,13 @@ public final class BoardGeneratorService: Sendable {
         let themeLine = trulyRandom
             ? "Mode: TRULY RANDOM (no overarching theme — choose 6 eclectic, unrelated categories!)"
             : "General Theme Inspiration (loose guide, not strict requirements): \(theme)"
+        let archetypeSection = (allowOriginalGapFill && !archetypes.isEmpty)
+            ? "\n" + ClassicCategoryArchetypes.formatPromptGuide(for: archetypes, trulyRandom: trulyRandom)
+            : ""
         let userPrompt = """
         Round: \(round.displayTitle)
         \(themeLine)
-        Difficulty: \(difficulty)\(notes)\(avoidNote)\(avoidAnsNote)
+        Difficulty: \(difficulty)\(notes)\(avoidNote)\(avoidAnsNote)\(archetypeSection)
         Pre-Validated Clue Catalog:
         \(catalogLines)
         """
@@ -538,6 +545,7 @@ public final class BoardGeneratorService: Sendable {
         config: LLMConfig,
         onProgress: @escaping @Sendable (String) -> Void
     ) async throws -> GameBoard {
+        let episodeBlueprint = ClassicCategoryArchetypes.sampleEpisodeBlueprint()
         onProgress("Writing original Single Peril board...")
 
         var singleCategories = try await generateRound(
@@ -546,6 +554,7 @@ public final class BoardGeneratorService: Sendable {
             trulyRandom: trulyRandom,
             difficulty: difficulty,
             extraInstructions: extraInstructions,
+            archetypes: episodeBlueprint.singleRound,
             avoidCategoryTitles: [],
             config: config
         )
@@ -560,6 +569,7 @@ public final class BoardGeneratorService: Sendable {
             trulyRandom: trulyRandom,
             difficulty: difficulty,
             extraInstructions: extraInstructions,
+            archetypes: episodeBlueprint.doubleRound,
             avoidCategoryTitles: singleTitles,
             avoidAnswers: singleAnswers,
             config: config
@@ -599,6 +609,7 @@ public final class BoardGeneratorService: Sendable {
         trulyRandom: Bool,
         difficulty: String,
         extraInstructions: String,
+        archetypes: [CategoryArchetype] = [],
         avoidCategoryTitles: [String] = [],
         avoidAnswers: [String] = [],
         config: LLMConfig
@@ -655,10 +666,13 @@ public final class BoardGeneratorService: Sendable {
         let themeLine = trulyRandom
             ? "Mode: TRULY RANDOM (no overarching theme — choose 6 eclectic, completely unrelated categories!)"
             : "General Theme Inspiration (loose guide, not strict requirements): \(theme)"
+        let archetypeSection = !archetypes.isEmpty
+            ? "\n" + ClassicCategoryArchetypes.formatPromptGuide(for: archetypes, trulyRandom: trulyRandom)
+            : ""
         let userPrompt = """
         Round: \(round.displayTitle)
         \(themeLine)
-        Difficulty: \(difficulty)\(notes)\(avoidLine)\(avoidAnsLine)
+        Difficulty: \(difficulty)\(notes)\(avoidLine)\(avoidAnsLine)\(archetypeSection)
         Generate exactly 6 fresh categories with 5 clues each (30 clues total, 30 unique answers).
         """
 

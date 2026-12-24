@@ -859,5 +859,23 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(Set(randomPick.map(\.category)).count, 13)
         let ansKeys = randomPick.map { OpenTriviaService.normalizedAnswerKey($0.answer) }
         XCTAssertEqual(ansKeys.count, Set(ansKeys).count)
+
+        // 4. Classic Category Archetype Blueprint produces 6+6 disjoint archetypes with wordplay & multimedia slots
+        XCTAssertGreaterThanOrEqual(ClassicCategoryArchetypes.all.count, 50)
+        let bp = ClassicCategoryArchetypes.sampleEpisodeBlueprint()
+        XCTAssertEqual(bp.singleRound.count, 6)
+        XCTAssertEqual(bp.doubleRound.count, 6)
+        XCTAssertTrue(Set(bp.singleRound).isDisjoint(with: Set(bp.doubleRound)))
+        XCTAssertTrue(bp.singleRound.contains(where: { $0.bucket == .wordplay }))
+        XCTAssertTrue(bp.doubleRound.contains(where: { $0.bucket == .wordplay }))
+        XCTAssertTrue(bp.singleRound.contains(where: { $0.prefersMediaKind == .photo }))
+        XCTAssertTrue(bp.doubleRound.contains(where: { $0.prefersMediaKind == .audio }))
+
+        // 5. Additional classic wordplay rule notes auto-detect cleanly
+        XCTAssertNotNil(TriviaCategory(title: "PALINDROMES", clues: []).resolvedRuleNote)
+        XCTAssertNotNil(TriviaCategory(title: "DOUBLE LETTERS", clues: []).resolvedRuleNote)
+        XCTAssertNotNil(TriviaCategory(title: "COMMON BONDS", clues: []).resolvedRuleNote)
+        XCTAssertNotNil(TriviaCategory(title: "INITIALS", clues: []).resolvedRuleNote)
+        XCTAssertNotNil(TriviaCategory(title: "NUMBER, PLEASE", clues: []).resolvedRuleNote)
     }
 }
