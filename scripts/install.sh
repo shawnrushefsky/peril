@@ -66,6 +66,15 @@ if ! command -v openssl >/dev/null 2>&1 && [[ ! -x /opt/homebrew/bin/openssl ]] 
   echo "    [warn] openssl not found; HTTPS phone mic mode needs openssl (brew install openssl)."
 fi
 
+# Auto-detect restricted/sandboxed agent terminals where user Library caches aren't writable
+if [[ -z "${SWIFT_BUILD_FLAGS:-}" ]]; then
+  if ! (mkdir -p "$HOME/Library/org.swift.swiftpm" && touch "$HOME/Library/org.swift.swiftpm/.peril-write-test" && rm -f "$HOME/Library/org.swift.swiftpm/.peril-write-test") 2>/dev/null; then
+    echo "    Detected sandboxed terminal; redirecting SwiftPM & Clang caches to /tmp."
+    export CLANG_MODULE_CACHE_PATH="${CLANG_MODULE_CACHE_PATH:-/tmp/peril-clang-cache}"
+    export SWIFT_BUILD_FLAGS="--disable-sandbox --cache-path /tmp/peril-spm-cache"
+  fi
+fi
+
 cd "$ROOT_DIR"
 
 if [[ "$RUN_TESTS" == "true" ]]; then
