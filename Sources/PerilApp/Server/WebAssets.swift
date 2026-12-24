@@ -434,6 +434,8 @@ public enum WebAssets {
           let recordingMaxMs = 8000;
           let lastSpeechAt = 0;
           let heardSpeech = false;
+          let speechFrameCount = 0;
+          let ambientNoiseFloor = 0.008;
           let micVolume = 0;
           let micAvailable = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
           let autoMicEnabled = localStorage.getItem('peril_auto_mic') !== '0';
@@ -677,8 +679,8 @@ public enum WebAssets {
                   const remMs = nextState.activeClue.answerDeadlineEpochMs
                     ? Math.max(2000, nextState.activeClue.answerDeadlineEpochMs - (Date.now() + serverClockOffsetMs) - 150)
                     : 8000;
-                  // Stay listening for the FULL question timeout (no premature silence cutoff while thinking!)
-                  startRecording('answer', false, remMs);
+                  // Stays open across the full timeout while thinking, and auto-submits 1.15s after you finish speaking!
+                  startRecording('answer', 1150, remMs);
                 }
               }
             } else if (recordingMode === 'answer' && nextState.phase !== 'playerAnswering') {
@@ -698,7 +700,8 @@ public enum WebAssets {
                   if (state && state.phase === 'board' && state.selectingPlayerId === myPlayerId && !state.hostIsSpeaking && !recordingMode && autoMicEnabled) {
                     playPhoneBeep('click');
                     if (navigator.vibrate) navigator.vibrate(35);
-                    startRecording('board_pick', true, 10000);
+                    // Generous 1.8s post-speech pause & 20s window so reading a category + amount never cuts off!
+                    startRecording('board_pick', 1800, 20000);
                   }
                 }, 220);
               }
@@ -720,7 +723,7 @@ public enum WebAssets {
                   if (state && state.phase === 'dailyDoubleWager' && state.activeClue && state.activeClue.dailyDoublePlayerId === myPlayerId && !state.hostIsSpeaking && !recordingMode && autoMicEnabled) {
                     playPhoneBeep('click');
                     if (navigator.vibrate) navigator.vibrate(35);
-                    startRecording('wager', true, 10000);
+                    startRecording('wager', 1400, 18000);
                   }
                 }, 220);
               }
@@ -763,17 +766,24 @@ public enum WebAssets {
             return true;
           }
 
-          async function startRecording(mode, enableAutoSilence, maxMs) {
+          async function startRecording(mode, silenceHangoverMs, maxMs) {
             try {
               const ok = await ensureMic();
               if (!ok) { localStatusText = 'Microphone unavailable (use HTTPS link or type below).'; render(true); return; }
               cancelRecording();
               recordingMode = mode;
-              recordingMaxMs = maxMs || 7500;
+              recordingMaxMs = maxMs || 10000;
+              const autoSilenceMs = typeof silenceHangoverMs === 'number'
+                ? silenceHangoverMs
+                : (silenceHangoverMs ? 1200 : 0);
               recordedChunks = [];
               recordingStartedAt = Date.now();
               lastSpeechAt = Date.now();
               heardSpeech = false;
+              speechFrameCount = 0;
+              ambientNoiseFloor = 0.008;
+              let floorSamples = 0;
+              let floorAccum = 0;
               localStatusText = 'Listening...';
 
               sourceNode = audioCtx.createMediaStreamSource(micStream);
@@ -793,11 +803,46 @@ public enum WebAssets {
                 micVolume = Math.min(100, Math.round(rms * 460));
                 const fill = document.getElementById('meterFill');
                 if (fill) fill.style.width = Math.max(4, micVolume) + '%';
+
                 const now = Date.now();
-                if (rms > 0.018) { heardSpeech = true; lastSpeechAt = now; }
                 const elapsed = now - recordingStartedAt;
-                if (enableAutoSilence && heardSpeech && (now - lastSpeechAt) > 1100 && elapsed > 800) stopAndSendRecording();
-                else if (elapsed > recordingMaxMs) stopAndSendRecording();
+
+                // Calibrate ambient room noise floor over the first ~250ms (5 frames)
+                if (floorSamples < 5) {
+                  floorAccum += rms;
+                  floorSamples++;
+                  ambientNoiseFloor = Math.min(0.035, Math.max(0.005, floorAccum / floorSamples));
+                }
+
+                // Hysteresis thresholds: require sustained speech (~180ms / 4 frames) to arm auto-stop,
+                // so a tap/click/cough never causes a premature cutoff!
+                const startThresh = Math.max(0.016, ambientNoiseFloor * 2.5);
+                const holdThresh = Math.max(0.011, ambientNoiseFloor * 1.7);
+
+                if (rms > startThresh) {
+                  speechFrameCount++;
+                  lastSpeechAt = now;
+                  if (speechFrameCount >= 4) heardSpeech = true;
+                } else if (heardSpeech && rms > holdThresh) {
+                  lastSpeechAt = now;
+                } else if (!heardSpeech) {
+                  // Decay stray 1-frame noise spikes and gently track quiet room floor
+                  speechFrameCount = Math.max(0, speechFrameCount - 1);
+                  ambientNoiseFloor = ambientNoiseFloor * 0.96 + Math.min(rms, 0.03) * 0.04;
+                }
+
+                if (autoSilenceMs > 0 && heardSpeech && (now - lastSpeechAt) > autoSilenceMs && elapsed > 900) {
+                  stopAndSendRecording();
+                } else if (elapsed > recordingMaxMs) {
+                  // On board_pick / wager, don't send empty silence if nobody spoke; on answer, always submit at timeout!
+                  if (!heardSpeech && (recordingMode === 'board_pick' || recordingMode === 'wager')) {
+                    cancelRecording();
+                    localStatusText = 'Tap mic to speak or tap a tile below.';
+                    render(true);
+                  } else {
+                    stopAndSendRecording();
+                  }
+                }
               };
               sourceNode.connect(scriptNode);
               scriptNode.connect(silentGain);
@@ -1128,7 +1173,7 @@ public enum WebAssets {
             document.getElementById('voicePickBtn').onclick = () => {
               playPhoneBeep('click');
               if (recordingMode === 'board_pick') stopAndSendRecording();
-              else startRecording('board_pick', true, 6500);
+              else startRecording('board_pick', 1800, 20000);
             };
             container.querySelectorAll('.val-btn:not(:disabled)').forEach(btn => {
               btn.onclick = () => {
@@ -1184,7 +1229,7 @@ public enum WebAssets {
             document.getElementById('voiceWagerBtn').onclick = () => {
               playPhoneBeep('click');
               if (recordingMode === 'wager') stopAndSendRecording();
-              else startRecording('wager', true, 6000);
+              else startRecording('wager', 1400, 18000);
             };
             const slider = document.getElementById('ddSlider');
             const lbl = document.getElementById('ddValLabel');
@@ -1225,7 +1270,7 @@ public enum WebAssets {
                       ${isRec ? '⏹️ Mic Live — Tap Done to Send Now' : '🎙️ Tap to Speak Answer'}
                     </button>
                     <div class="meter-bar"><div class="meter-fill" id="meterFill"></div></div>
-                    <div class="subtle">${escapeHtml(localStatusText || 'Say "What is..." — mic stays live for the full timer (tap Done to send early)')}</div>
+                    <div class="subtle">${escapeHtml(localStatusText || 'Say "What is..." — auto-submits when you finish speaking (or stays open for the full timer)')}</div>
                   </div>
                   <div class="card" style="width:100%;padding:12px;">
                     <div class="subtle" style="margin-bottom:6px;">Or type / use keyboard dictation:</div>
@@ -1242,7 +1287,7 @@ public enum WebAssets {
                   const remMs = (state && state.activeClue && state.activeClue.answerDeadlineEpochMs)
                     ? Math.max(2000, state.activeClue.answerDeadlineEpochMs - (Date.now() + serverClockOffsetMs) - 150)
                     : 8000;
-                  startRecording('answer', false, remMs);
+                  startRecording('answer', 1150, remMs);
                 }
               };
               const inp = document.getElementById('textAnsInput');
