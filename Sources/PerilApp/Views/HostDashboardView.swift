@@ -40,10 +40,11 @@ public struct HostDashboardView: View {
 
                 HSplitView {
                     leftSidebar
-                        .frame(minWidth: 280, maxWidth: 340)
+                        .frame(minWidth: 280, maxWidth: 340, maxHeight: .infinity, alignment: .top)
                     mainStageConsole
-                        .frame(minWidth: 580, maxWidth: .infinity)
+                        .frame(minWidth: 580, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .preferredColorScheme(.dark)
@@ -180,6 +181,7 @@ public struct HostDashboardView: View {
                 .overlay(Capsule().stroke((settings.voiceSpeed > 1.02 ? emerald : Color.white).opacity(0.28), lineWidth: 1))
             }
             .menuStyle(.borderlessButton)
+            .tint(tvManager.isTVWindowOpen ? emerald : gold)
             .fixedSize()
             .help("Host delivery speed (changes live mid-game with zero extra TTS credits)")
 
@@ -244,6 +246,7 @@ public struct HostDashboardView: View {
                 )
             }
             .menuStyle(.borderlessButton)
+            .tint(tvManager.isTVWindowOpen ? emerald : gold)
             .fixedSize()
 
             // Quick Lobby Music Toggle

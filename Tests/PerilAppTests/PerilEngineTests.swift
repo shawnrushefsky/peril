@@ -878,4 +878,129 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertNotNil(TriviaCategory(title: "INITIALS", clues: []).resolvedRuleNote)
         XCTAssertNotNil(TriviaCategory(title: "NUMBER, PLEASE", clues: []).resolvedRuleNote)
     }
+
+    @MainActor
+    func testCaptureReadmeScreenshotsIfRequested() async throws {
+        guard ProcessInfo.processInfo.environment["PERIL_CAPTURE_SCREENSHOTS"] == "1" else { return }
+
+        let outDir = URL(fileURLWithPath: "/Users/shawnrushefsky/code/trivia-game/docs/screenshots", isDirectory: true)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        func snapshot<V: View>(_ view: V, width: CGFloat, height: CGFloat, to filename: String) throws {
+            let framed = view
+                .frame(width: width, height: height)
+                .environment(\.colorScheme, .dark)
+            let hosting = NSHostingView(rootView: framed)
+            hosting.frame = NSRect(x: 0, y: 0, width: width, height: height)
+            let win = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: width, height: height),
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            win.appearance = NSAppearance(named: .darkAqua)
+            win.contentView = hosting
+            hosting.layoutSubtreeIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+            hosting.layoutSubtreeIfNeeded()
+
+            guard let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else {
+                XCTFail("Failed to allocate bitmap rep for \(filename)")
+                return
+            }
+            hosting.cacheDisplay(in: hosting.bounds, to: rep)
+            guard let png = rep.representation(using: .png, properties: [:]) else {
+                XCTFail("Failed to encode PNG for \(filename)")
+                return
+            }
+            try png.write(to: outDir.appendingPathComponent(filename), options: .atomic)
+            win.orderOut(nil)
+        }
+
+        // Demo state with zero secrets / fake LAN IP
+        let settings = SettingsStore(persistToDisk: false)
+        settings.hostVoiceEnabled = false
+        settings.soundEffectsEnabled = false
+        settings.voiceSpeed = 1.10
+        settings.hostName = "Alex"
+        settings.hostPersonaPreset = .classic
+
+        let boardStore = BoardStore(settings: settings)
+        let engine = GameEngine(settings: settings, initialBoard: BundledBoards.openingNightBoard())
+        engine.joinURL = "https://192.168.1.42:8443/?code=PRL7"
+        engine.tvWebURL = "http://192.168.1.42:8080/tv"
+        let server = LocalGameServer(engine: engine, settings: settings)
+        let tvManager = TVWindowManager()
+
+        let p1 = try engine.registerOrReconnectPlayer(existingId: nil, name: "Maya", colorHex: "#F5B700", signatureDataURL: nil).get()
+        let p2 = try engine.registerOrReconnectPlayer(existingId: nil, name: "Devon", colorHex: "#00D2FF", signatureDataURL: nil).get()
+        let p3 = try engine.registerOrReconnectPlayer(existingId: nil, name: "Priya", colorHex: "#4EE198", signatureDataURL: nil).get()
+
+        engine.startGame()
+        engine.skipRoundIntro()
+        // Set realistic mid-game scores AFTER startGame()!
+        engine.hostAdjustScore(playerId: p1.id, delta: 2400)
+        engine.hostAdjustScore(playerId: p2.id, delta: 1800)
+        engine.hostAdjustScore(playerId: p3.id, delta: 3200)
+        engine.hostGiveBoardControl(toPlayerId: p3.id)
+
+        // Mark a couple clues used so the board looks actively in-play
+        engine.selectClue(categoryIndex: 0, clueIndex: 0, byPlayerId: p3.id)
+        engine.hostReturnToBoard()
+        engine.selectClue(categoryIndex: 2, clueIndex: 0, byPlayerId: p3.id)
+        engine.hostReturnToBoard()
+        engine.selectClue(categoryIndex: 4, clueIndex: 0, byPlayerId: p3.id)
+        engine.hostReturnToBoard()
+        engine.handleLiveTranscript(playerId: p3.id, text: "Silicon and Code for 600", mode: "board_pick")
+
+        // 1. TV Stage — Full 6x5 Board
+        try snapshot(TVBoardView(engine: engine), width: 1440, height: 810, to: "tv-board.png")
+
+        // 2. TV Stage — Live Musical Clue + Streaming Captions + 9-Segment Countdown Lights
+        engine.beginRoundIntro(for: .double)
+        engine.skipRoundIntro()
+        engine.hostGiveBoardControl(toPlayerId: p3.id)
+        // Select Maestros & Melodies $400 (Beethoven musical clue)
+        engine.selectClue(categoryIndex: 3, clueIndex: 0, byPlayerId: p3.id)
+        try await Task.sleep(for: .milliseconds(120))
+        engine.hostForceOpenBuzzers()
+        engine.handleBuzz(playerId: p3.id)
+        engine.handleLiveTranscript(playerId: p3.id, text: "Who is Ludwig van Beethoven?", mode: "answer")
+        try snapshot(TVBoardView(engine: engine), width: 1440, height: 810, to: "tv-clue-live.png")
+
+        // 3. Mac Host Broadcast Console (Live Gameplay + Secret Teleprompter + Mini-Board)
+        try snapshot(
+            HostDashboardView(
+                engine: engine,
+                server: server,
+                boardStore: boardStore,
+                settings: settings,
+                tvManager: tvManager
+            ),
+            width: 1320,
+            height: 820,
+            to: "host-dashboard.png"
+        )
+
+        // 4. Host Casting Studio
+        try snapshot(
+            HostStudioView(settings: settings, hostAudio: engine.hostAudio, engine: engine),
+            width: 1020,
+            height: 700,
+            to: "host-studio.png"
+        )
+
+        // 5. Custom Board Generator (Hybrid / Bank / Full AI + Truly Random)
+        try snapshot(
+            BoardGeneratorSheet(
+                settings: settings,
+                boardStore: boardStore,
+                questionBank: boardStore.questionBank,
+                onBoardCreated: { _ in }
+            ),
+            width: 680,
+            height: 620,
+            to: "board-generator.png"
+        )
+    }
 }

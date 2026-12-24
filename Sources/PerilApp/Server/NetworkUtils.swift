@@ -76,7 +76,12 @@ public enum NetworkUtils {
             return NSImage(cgImage: cgImage, size: NSSize(width: transformed.extent.width, height: transformed.extent.height))
         }
         let swContext = CIContext(options: [.useSoftwareRenderer: true])
-        guard let cgImage = swContext.createCGImage(transformed, from: transformed.extent) else { return nil }
-        return NSImage(cgImage: cgImage, size: NSSize(width: transformed.extent.width, height: transformed.extent.height))
+        if let cgImage = swContext.createCGImage(transformed, from: transformed.extent) {
+            return NSImage(cgImage: cgImage, size: NSSize(width: transformed.extent.width, height: transformed.extent.height))
+        }
+        let rep = NSCIImageRep(ciImage: transformed)
+        let img = NSImage(size: rep.size)
+        img.addRepresentation(rep)
+        return img
     }
 }
