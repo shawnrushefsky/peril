@@ -19,10 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-Open Trivia Data Attribution:
-The bundled pre-translated offline trivia bank (Sources/PerilApp/Resources/bundled_trivia_bank.json)
-incorporates open-licensed trivia clues derived from OpenTriviaQA
-(https://github.com/uberspot/OpenTriviaQA, licensed under CC BY-SA 4.0) and
-The Trivia API (https://the-trivia-api.com).
