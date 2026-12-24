@@ -651,5 +651,22 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertEqual(try LLMClient.resolveOllamaTagsURL(from: "http://127.0.0.1:11434/v1").absoluteString, "http://127.0.0.1:11434/api/tags")
         XCTAssertEqual(try LLMClient.resolveChatCompletionsURL(from: "http://127.0.0.1:1234/v1").absoluteString, "http://127.0.0.1:1234/v1/chat/completions")
         XCTAssertEqual(try LLMClient.resolveModelsURL(from: "http://127.0.0.1:1234/v1").absoluteString, "http://127.0.0.1:1234/v1/models")
+
+        // Hardware-aware Qwen 4 / Qwen local defaults across Mac memory tiers
+        XCTAssertEqual(LocalModelRecommender.recommendedDefault(for: .ollama, memoryGB: 64).modelId, "qwen4:35b-a3b")
+        XCTAssertEqual(LocalModelRecommender.recommendedDefault(for: .lmStudio, memoryGB: 48).modelId, "qwen/qwen4-35b-a3b")
+        XCTAssertEqual(LocalModelRecommender.recommendedDefault(for: .ollama, memoryGB: 192).modelId, "qwen4:35b-a3b-bf16")
+        XCTAssertEqual(LocalModelRecommender.recommendedDefault(for: .ollama, memoryGB: 36).modelId, "qwen3.8:27b")
+        XCTAssertEqual(LocalModelRecommender.recommendedDefault(for: .ollama, memoryGB: 24).modelId, "qwen3.5:14b")
+        XCTAssertEqual(LocalModelRecommender.recommendedDefault(for: .ollama, memoryGB: 16).modelId, "qwen3.5:9b")
+        XCTAssertEqual(LocalModelRecommender.recommendedDefault(for: .ollama, memoryGB: 8).modelId, "qwen3.5:4b")
+
+        // Installed model selector picks the best Qwen 4 that fits RAM (skipping BF16 on 64 GB, picking Q4 instead; or smaller Qwen on 16 GB)
+        let installed = ["llama3.2:latest", "qwen3.5:9b", "qwen4:35b-a3b", "qwen4:35b-a3b-bf16"]
+        XCTAssertEqual(LocalModelRecommender.selectBestInstalled(from: installed, memoryGB: 64), "qwen4:35b-a3b")
+        XCTAssertEqual(LocalModelRecommender.selectBestInstalled(from: installed, memoryGB: 192), "qwen4:35b-a3b-bf16")
+        XCTAssertEqual(LocalModelRecommender.selectBestInstalled(from: installed, memoryGB: 16), "qwen3.5:9b")
+        // Future smaller Qwen 4 release (e.g. qwen4:9b) automatically wins on 16 GB Macs!
+        XCTAssertEqual(LocalModelRecommender.selectBestInstalled(from: installed + ["qwen4:9b"], memoryGB: 16), "qwen4:9b")
     }
 }

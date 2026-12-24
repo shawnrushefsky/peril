@@ -117,11 +117,12 @@ public final class LLMClient: Sendable {
             // LM Studio often rejects `response_format: {"type": "json_object"}` (requiring json_schema); prompt-enforced JSON + extractJSON works cleanly on all loaded GGUF/MLX models!
             var effectiveConfig = config
             if effectiveConfig.model.isEmpty || effectiveConfig.model == "local-model" {
-                if let discovered = try? await fetchAvailableModels(config: config), let first = discovered.first {
+                if let discovered = try? await fetchAvailableModels(config: config),
+                   let best = LocalModelRecommender.selectBestInstalled(from: discovered) {
                     effectiveConfig = LLMConfig(
                         provider: .lmStudio,
                         apiKey: config.apiKey,
-                        model: first,
+                        model: best,
                         customBaseURL: base,
                         customAuthStyle: .bearer
                     )

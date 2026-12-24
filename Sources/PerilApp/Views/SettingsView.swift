@@ -295,20 +295,24 @@ public struct SettingsView: View {
                     }
                     modelFieldRow(binding: $settings.anthropicModel, label: "Anthropic Model")
                 } else if settings.llmProvider == .ollama {
+                    let rec = LocalModelRecommender.recommendedDefault(for: .ollama)
                     localProviderControls(
                         provider: .ollama,
                         urlBinding: $settings.ollamaBaseURL,
                         modelBinding: $settings.ollamaModel,
                         defaultURL: "http://127.0.0.1:11434",
-                        setupHint: "Runs 100% locally with zero API key. Launch Ollama (or run `ollama serve`), pull a fast model like `ollama pull llama3.2` or `qwen3:8b`, then click Scan Models."
+                        recommendation: rec,
+                        setupHint: "Runs 100% locally with zero API key. Launch Ollama (or run `ollama pull \(rec.modelId)`), then click Scan Models to pick any installed model."
                     )
                 } else if settings.llmProvider == .lmStudio {
+                    let rec = LocalModelRecommender.recommendedDefault(for: .lmStudio)
                     localProviderControls(
                         provider: .lmStudio,
                         urlBinding: $settings.lmStudioBaseURL,
                         modelBinding: $settings.lmStudioModel,
                         defaultURL: "http://127.0.0.1:1234/v1",
-                        setupHint: "Runs 100% locally with zero API key. Open LM Studio → Developer tab → load any GGUF/MLX chat model → click Start Server, then click Scan Models."
+                        recommendation: rec,
+                        setupHint: "Runs 100% locally with zero API key. Open LM Studio → Developer tab → load a Qwen or any GGUF/MLX model → Start Server, then click Scan Models."
                     )
                 } else {
                     HStack(spacing: 6) {
@@ -428,6 +432,7 @@ public struct SettingsView: View {
         urlBinding: Binding<String>,
         modelBinding: Binding<String>,
         defaultURL: String,
+        recommendation: LocalModelRecommendation,
         setupHint: String
     ) -> some View {
         HStack(spacing: 8) {
@@ -445,6 +450,21 @@ public struct SettingsView: View {
                 .font(.caption.bold())
         }
 
+        // Hardware-aware Qwen recommendation banner
+        HStack(spacing: 8) {
+            Image(systemName: "memorychip")
+                .foregroundStyle(StudioPalette.gold)
+            Text(recommendation.note)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button("Use \(recommendation.modelId)") {
+                modelBinding.wrappedValue = recommendation.modelId
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+        }
+
         HStack {
             TextField("\(provider.shortLabel) Server URL", text: urlBinding)
             Button("Default") { urlBinding.wrappedValue = defaultURL }
@@ -452,7 +472,7 @@ public struct SettingsView: View {
         }
 
         HStack {
-            TextField("\(provider.shortLabel) Model", text: modelBinding)
+            TextField("\(provider.shortLabel) Model (or pick any installed model below)", text: modelBinding)
             Button(isFetchingModels ? "Scanning..." : "Scan Models") {
                 probeActiveLocalServer()
             }
@@ -461,11 +481,12 @@ public struct SettingsView: View {
 
         if provider == .ollama {
             HStack(spacing: 6) {
-                Text("Popular:").font(.caption).foregroundStyle(.secondary)
-                Button("llama3.2") { settings.ollamaModel = "llama3.2" }
-                Button("qwen3:8b") { settings.ollamaModel = "qwen3:8b" }
-                Button("gemma3:12b") { settings.ollamaModel = "gemma3:12b" }
-                Button("mistral") { settings.ollamaModel = "mistral" }
+                Text("Qwen Presets:").font(.caption).foregroundStyle(.secondary)
+                Button("qwen4:35b-a3b") { settings.ollamaModel = "qwen4:35b-a3b" }
+                Button("qwen3.8:27b") { settings.ollamaModel = "qwen3.8:27b" }
+                Button("qwen3.5:14b") { settings.ollamaModel = "qwen3.5:14b" }
+                Button("qwen3.5:9b") { settings.ollamaModel = "qwen3.5:9b" }
+                Button("qwen3.5:4b") { settings.ollamaModel = "qwen3.5:4b" }
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -489,16 +510,16 @@ public struct SettingsView: View {
                 localServerReachable = probe.reachable
                 fetchedModels = probe.models
                 if probe.reachable {
-                    if let first = probe.models.first {
-                        let current = (provider == .ollama) ? settings.ollamaModel : settings.lmStudioModel
-                        if current.isEmpty || current == "local-model" || !probe.models.contains(current) {
-                            if provider == .ollama { settings.ollamaModel = first }
-                            else { settings.lmStudioModel = first }
-                        }
+                    let current = (provider == .ollama) ? settings.ollamaModel : settings.lmStudioModel
+                    // If the saved model isn't installed locally yet, auto-select the best fitting Qwen 4 / Qwen / available model!
+                    if (current.isEmpty || current == "local-model" || !probe.models.contains(current)),
+                       let best = LocalModelRecommender.selectBestInstalled(from: probe.models) {
+                        if provider == .ollama { settings.ollamaModel = best }
+                        else { settings.lmStudioModel = best }
                     }
                     llmStatus = probe.models.isEmpty
                         ? "Connected to \(provider.shortLabel), but no models are loaded yet."
-                        : "Loaded \(probe.models.count) local \(provider.shortLabel) model\(probe.models.count == 1 ? "" : "s")."
+                        : "Loaded \(probe.models.count) local \(provider.shortLabel) model\(probe.models.count == 1 ? "" : "s"). Pick any model in the dropdown above."
                 } else {
                     llmStatus = provider == .ollama
                         ? "Ollama not detected at \(baseURL). Start Ollama (or run `ollama serve`) and click Scan Models."

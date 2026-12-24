@@ -355,8 +355,8 @@ public enum LLMProviderKind: String, Codable, CaseIterable, Sendable, Identifiab
         case .gemini: return "gemini-helium"
         case .openai: return "gpt-6.1-terra"
         case .anthropic: return "claude-sonnet-5-6"
-        case .ollama: return "llama3.2"
-        case .lmStudio: return "local-model"
+        case .ollama: return LocalModelRecommender.recommendedDefault(for: .ollama).modelId
+        case .lmStudio: return LocalModelRecommender.recommendedDefault(for: .lmStudio).modelId
         case .custom: return "meta-llama/Llama-3.3-70B-Instruct"
         }
     }
@@ -389,6 +389,134 @@ public enum LLMProviderKind: String, Codable, CaseIterable, Sendable, Identifiab
         case .ollama: return "Download Ollama ↗"
         case .lmStudio: return "Download LM Studio ↗"
         case .custom: return "Get Baseten Key ↗"
+        }
+    }
+}
+
+public struct LocalModelRecommendation: Sendable, Equatable {
+    public let modelId: String
+    public let memoryGB: Int
+    public let note: String
+}
+
+/// Hardware-aware Qwen 4 / Qwen local model recommender for Ollama & LM Studio.
+/// Defaults to the best Qwen 4 (or fitting Qwen) model for the current Mac's unified memory,
+/// while letting users freely pick any model they have installed.
+public enum LocalModelRecommender {
+    public static var currentMacMemoryGB: Int {
+        max(8, Int(round(Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824.0)))
+    }
+
+    public static func recommendedDefault(
+        for provider: LLMProviderKind,
+        memoryGB: Int = LocalModelRecommender.currentMacMemoryGB
+    ) -> LocalModelRecommendation {
+        let isLMStudio = (provider == .lmStudio)
+        if memoryGB >= 140 {
+            return LocalModelRecommendation(
+                modelId: isLMStudio ? "qwen/qwen4-35b-a3b" : "qwen4:35b-a3b-bf16",
+                memoryGB: memoryGB,
+                note: "\(memoryGB) GB RAM detected — fits Qwen 4 35B-A3B (full precision or Q4)."
+            )
+        } else if memoryGB >= 48 {
+            return LocalModelRecommendation(
+                modelId: isLMStudio ? "qwen/qwen4-35b-a3b" : "qwen4:35b-a3b",
+                memoryGB: memoryGB,
+                note: "\(memoryGB) GB RAM detected — fits Qwen 4 35B-A3B MoE (~37 GB Q4, 3B active)."
+            )
+        } else if memoryGB >= 32 {
+            return LocalModelRecommendation(
+                modelId: isLMStudio ? "qwen/qwen3.8-27b" : "qwen3.8:27b",
+                memoryGB: memoryGB,
+                note: "\(memoryGB) GB RAM detected — Qwen 4 35B-A3B needs ~42 GB; best fitting Qwen is 27B (~17 GB)."
+            )
+        } else if memoryGB >= 24 {
+            return LocalModelRecommendation(
+                modelId: isLMStudio ? "qwen/qwen3.5-14b" : "qwen3.5:14b",
+                memoryGB: memoryGB,
+                note: "\(memoryGB) GB RAM detected — Qwen 4 35B-A3B needs ~42 GB; best fitting Qwen is 14B (~9 GB)."
+            )
+        } else if memoryGB >= 16 {
+            return LocalModelRecommendation(
+                modelId: isLMStudio ? "qwen/qwen3.5-9b" : "qwen3.5:9b",
+                memoryGB: memoryGB,
+                note: "\(memoryGB) GB RAM detected — Qwen 4 35B-A3B needs ~42 GB; best fitting Qwen is 9B (~6 GB)."
+            )
+        } else {
+            return LocalModelRecommendation(
+                modelId: isLMStudio ? "qwen/qwen3.5-4b" : "qwen3.5:4b",
+                memoryGB: memoryGB,
+                note: "\(memoryGB) GB RAM detected — best fitting lightweight Qwen is 4B (~3 GB)."
+            )
+        }
+    }
+
+    /// Estimates memory footprint (GB) of a local model tag from its parameter size & quantization.
+    public static func estimatedMemoryGB(for modelId: String) -> Double {
+        let lower = modelId.lowercased()
+        let isBF16 = lower.contains("bf16") || lower.contains("fp16") || lower.contains("f16")
+        let isQ8 = lower.contains("q8") || lower.contains("fp8")
+
+        // Qwen4-35B-A3B includes a large PLE n-gram embedding table (~42 GB at Q4, ~128 GB at BF16)
+        if lower.contains("qwen4") && lower.contains("35b") {
+            if isBF16 { return 128.0 }
+            if isQ8 { return 68.0 }
+            return 42.0
+        }
+
+        // Parse parameter size like "35b", "27b", "14b", "9b", "8b", "4b", "0.8b"
+        if let regex = try? NSRegularExpression(pattern: #"(?:^|[^0-9])(\d+(?:\.\d+)?)b(?:\b|[^a-z])"#),
+           let match = regex.firstMatch(in: lower, range: NSRange(lower.startIndex..., in: lower)),
+           match.numberOfRanges >= 2,
+           let range = Range(match.range(at: 1), in: lower),
+           let paramsB = Double(lower[range]) {
+            let bytesPerParam = isBF16 ? 2.1 : (isQ8 ? 1.15 : 0.68)
+            return max(1.5, paramsB * bytesPerParam + 1.5)
+        }
+
+        // Default Qwen4 tag (`qwen4` / `qwen4:latest`) tracks 35b-a3b Q4 (~42 GB)
+        if lower == "qwen4" || lower == "qwen4:latest" {
+            return 42.0
+        }
+        return 6.0
+    }
+
+    /// Picks the best fitting Qwen 4 (or Qwen / available chat) model from a user's live installed models list.
+    public static func selectBestInstalled(
+        from models: [String],
+        memoryGB: Int = LocalModelRecommender.currentMacMemoryGB
+    ) -> String? {
+        guard !models.isEmpty else { return nil }
+        let usableBudget = Double(memoryGB) * 0.90
+
+        func score(_ id: String) -> (fits: Int, familyRank: Int, sizeScore: Double) {
+            let lower = id.lowercased()
+            let estGB = estimatedMemoryGB(for: lower)
+            let fits = estGB <= usableBudget ? 1 : 0
+
+            let familyRank: Int
+            if lower.contains("qwen4") || lower.contains("qwen-4") {
+                familyRank = 4
+            } else if lower.contains("qwen3.8") || lower.contains("qwen3.6") || lower.contains("qwen3.5") || lower.contains("qwen3") {
+                familyRank = 3
+            } else if lower.contains("qwen") {
+                familyRank = 2
+            } else {
+                familyRank = 1
+            }
+
+            // Among models that fit, prefer the largest/highest-quality one; if none fit, prefer the smallest!
+            let sizeScore = (fits == 1) ? estGB : -estGB
+            return (fits, familyRank, sizeScore)
+        }
+
+        return models.max { a, b in
+            let sa = score(a)
+            let sb = score(b)
+            if sa.fits != sb.fits { return sa.fits < sb.fits }
+            if sa.familyRank != sb.familyRank { return sa.familyRank < sb.familyRank }
+            if sa.sizeScore != sb.sizeScore { return sa.sizeScore < sb.sizeScore }
+            return a > b
         }
     }
 }
