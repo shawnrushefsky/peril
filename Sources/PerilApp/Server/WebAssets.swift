@@ -795,8 +795,8 @@ public enum WebAssets {
                       const remMs = state.activeClue.answerDeadlineEpochMs
                         ? Math.max(2000, state.activeClue.answerDeadlineEpochMs - (Date.now() + serverClockOffsetMs) - 150)
                         : 8000;
-                      // Stays open across the full timeout while thinking, and auto-submits 1.15s after you finish speaking!
-                      startRecording('answer', 1150, remMs);
+                      // Stays open across the full timeout while thinking, and auto-submits 0.9s after you finish speaking!
+                      startRecording('answer', 900, remMs);
                     }
                   }, 165);
                 }
@@ -820,16 +820,16 @@ public enum WebAssets {
                   if (state && state.phase === 'board' && state.selectingPlayerId === myPlayerId && !state.hostIsSpeaking && !recordingMode && autoMicEnabled) {
                     playPhoneBeep('click');
                     if (navigator.vibrate) navigator.vibrate(30);
-                    // Wait 140ms so the phone click chime finishes before mic capture begins!
+                    // Wait 110ms so the phone click chime finishes before mic capture begins!
                     autoMicTimer = setTimeout(() => {
                       autoMicTimer = null;
                       if (state && state.phase === 'board' && state.selectingPlayerId === myPlayerId && !state.hostIsSpeaking && !recordingMode && autoMicEnabled) {
-                        // Generous 1.8s post-speech pause & 20s window so reading a category + amount never cuts off!
-                        startRecording('board_pick', 1800, 20000);
+                        // Generous 1.6s post-speech pause & 20s window so reading a category + amount never cuts off!
+                        startRecording('board_pick', 1600, 20000);
                       }
-                    }, 140);
+                    }, 110);
                   }
-                }, 220);
+                }, 120);
               }
             } else if (!isMyBoardTurn) {
               if (recordingMode === 'board_pick') cancelRecording();
@@ -852,11 +852,11 @@ public enum WebAssets {
                     autoMicTimer = setTimeout(() => {
                       autoMicTimer = null;
                       if (state && state.phase === 'dailyDoubleWager' && state.activeClue && state.activeClue.dailyDoublePlayerId === myPlayerId && !state.hostIsSpeaking && !recordingMode && autoMicEnabled) {
-                        startRecording('wager', 1400, 18000);
+                        startRecording('wager', 1250, 18000);
                       }
-                    }, 140);
+                    }, 110);
                   }
-                }, 220);
+                }, 120);
               }
             } else if (!isMyDDWager && nextState.phase !== 'dailyDoubleIntro' && nextState.phase !== 'finalCategoryWager') {
               if (recordingMode === 'wager') cancelRecording();
@@ -1373,7 +1373,7 @@ public enum WebAssets {
             document.getElementById('voicePickBtn').onclick = () => {
               playPhoneBeep('click');
               if (recordingMode === 'board_pick') stopAndSendRecording();
-              else startRecording('board_pick', 1800, 20000);
+              else startRecording('board_pick', 1600, 20000);
             };
             container.querySelectorAll('.val-btn:not(:disabled)').forEach(btn => {
               btn.onclick = () => {
@@ -1429,7 +1429,7 @@ public enum WebAssets {
             document.getElementById('voiceWagerBtn').onclick = () => {
               playPhoneBeep('click');
               if (recordingMode === 'wager') stopAndSendRecording();
-              else startRecording('wager', 1400, 18000);
+              else startRecording('wager', 1250, 18000);
             };
             const slider = document.getElementById('ddSlider');
             const lbl = document.getElementById('ddValLabel');
@@ -1493,7 +1493,7 @@ public enum WebAssets {
                   const remMs = (state && state.activeClue && state.activeClue.answerDeadlineEpochMs)
                     ? Math.max(2000, state.activeClue.answerDeadlineEpochMs - (Date.now() + serverClockOffsetMs) - 150)
                     : 8000;
-                  startRecording('answer', 1150, remMs);
+                  startRecording('answer', 900, remMs);
                 }
               };
               const inp = document.getElementById('textAnsInput');

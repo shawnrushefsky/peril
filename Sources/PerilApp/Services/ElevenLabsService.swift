@@ -135,7 +135,7 @@ public final class ElevenLabsService: Sendable {
             }
 
             let encodedVoice = config.voiceId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? config.voiceId
-            guard let url = URL(string: "https://api.elevenlabs.io/v1/text-to-speech/\(encodedVoice)?output_format=mp3_44100_128&optimize_streaming_latency=2") else {
+            guard let url = URL(string: "https://api.elevenlabs.io/v1/text-to-speech/\(encodedVoice)?output_format=mp3_44100_128&optimize_streaming_latency=3") else {
                 throw LLMError.invalidResponse("Malformed ElevenLabs URL")
             }
 
@@ -251,6 +251,7 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
     private let speechSynthesizer = AVSpeechSynthesizer()
     private var playbackContinuation: CheckedContinuation<Void, Never>?
     private var speechContinuation: CheckedContinuation<Void, Never>?
+    private var prefetchTask: Task<Void, Never>?
 
     /// Thread-safe cache of recent MP3 clips served at `/audio/<clipId>.mp3` for Chromecast TV view.
     private final class ClipCache: @unchecked Sendable {
@@ -362,13 +363,60 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
         return nil
     }
 
-    public func prefetch(texts: [String], config: TTSConfig) {
-        guard config.isConfigured else { return }
+    public func cancelPrefetch() {
+        prefetchTask?.cancel()
+        prefetchTask = nil
+    }
+
+    /// Pre-generates TTS audio into the persistent disk cache using bounded concurrency (up to 3 parallel workers).
+    /// Skips any clips already cached on disk so repeated lines cost zero latency and zero credits.
+    public func prefetch(
+        texts: [String],
+        config: TTSConfig,
+        maxConcurrent: Int = 3,
+        replaceExisting: Bool = false
+    ) {
+        guard config.isConfigured, !texts.isEmpty else { return }
+        var seen = Set<String>()
+        let missing = texts.compactMap { raw -> String? in
+            let norm = ElevenLabsService.normalizedText(raw)
+            guard !norm.isEmpty, seen.insert(norm).inserted else { return nil }
+            guard !ElevenLabsService.hasCachedAudio(for: norm, config: config) else { return nil }
+            return norm
+        }
+        guard !missing.isEmpty else { return }
+
+        if replaceExisting {
+            prefetchTask?.cancel()
+        }
         let service = elevenLabs
-        Task.detached(priority: .utility) {
-            for text in texts {
-                _ = try? await service.synthesize(text: text, config: config)
+        let concurrency = max(1, min(maxConcurrent, 4))
+        let task = Task.detached(priority: .utility) {
+            await withTaskGroup(of: Void.self) { group in
+                var iterator = missing.makeIterator()
+                var active = 0
+                while active < concurrency, let next = iterator.next() {
+                    if Task.isCancelled { break }
+                    active += 1
+                    group.addTask {
+                        _ = try? await service.synthesize(text: next, config: config)
+                    }
+                }
+                while await group.next() != nil {
+                    if Task.isCancelled {
+                        group.cancelAll()
+                        break
+                    }
+                    if let next = iterator.next() {
+                        group.addTask {
+                            _ = try? await service.synthesize(text: next, config: config)
+                        }
+                    }
+                }
             }
+        }
+        if replaceExisting {
+            prefetchTask = task
         }
     }
 

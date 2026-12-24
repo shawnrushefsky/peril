@@ -47,6 +47,9 @@ public final class GameEngine: ObservableObject {
     private var timerTask: Task<Void, Never>?
     private var speechFlowTask: Task<Void, Never>?
     private var voiceCommandTask: Task<Void, Never>?
+    private var noWinnerPrefetchTask: Task<Void, Never>?
+    private var prefetchedDoubleAhead = false
+    private var prefetchedFinalAhead = false
     private var latestClipIdForWeb: String?
     private var streakByPlayerId: [String: Int] = [:]
 
@@ -255,6 +258,9 @@ public final class GameEngine: ObservableObject {
 
     public func resetToLobby(keepPlayers: Bool = true) {
         cancelTimersAndSpeech()
+        hostAudio.cancelPrefetch()
+        prefetchedDoubleAhead = false
+        prefetchedFinalAhead = false
         sfx.stopThinkingMusic()
         phase = .lobby
         round = .single
@@ -306,6 +312,8 @@ public final class GameEngine: ObservableObject {
         selectingPlayerId = players.first?.id
         lastCategoryIndex = nil
         streakByPlayerId = [:]
+        prefetchedDoubleAhead = false
+        prefetchedFinalAhead = false
         log("Starting game: \(selectedBoard.title)")
         beginRoundIntro(for: .single)
     }
@@ -346,15 +354,13 @@ public final class GameEngine: ObservableObject {
         playSFX(.boardFill)
         broadcast()
 
-        // Prefetch category introductions (including wordplay rule notes!) & common short studio reactions
+        // Pre-generate the entire round's category intros + clues (ordered top-to-bottom) concurrently in background
+        // so every category & clue plays with 0ms TTS wait once selected!
         let ttsCfg = currentTTSConfig()
-        hostAudio.prefetch(
-            texts: categories.map(\.spokenIntroduction) + [
-                "Buzzers are open.",
-                "Time is up!"
-            ],
-            config: ttsCfg
-        )
+        if settings.hostVoiceEnabled {
+            let roundQueue = buildRoundPrefetchQueue(includeCategoryIntros: true, categories: categories)
+            hostAudio.prefetch(texts: roundQueue, config: ttsCfg, maxConcurrent: 3, replaceExisting: true)
+        }
 
         speechFlowTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -380,7 +386,7 @@ public final class GameEngine: ObservableObject {
                 self.broadcast()
                 await self.speakHost(cat.spokenIntroduction)
                 if Task.isCancelled || self.phase != .roundIntro { return }
-                try? await Task.sleep(for: .milliseconds(250))
+                try? await Task.sleep(for: .milliseconds(120))
             }
 
             guard !Task.isCancelled, self.phase == .roundIntro else { return }
@@ -438,26 +444,58 @@ public final class GameEngine: ObservableObject {
         }
     }
 
+    private func buildRoundPrefetchQueue(includeCategoryIntros: Bool, categories: [TriviaCategory]) -> [String] {
+        var queue: [String] = []
+        if includeCategoryIntros {
+            queue.append(contentsOf: categories.map(\.spokenIntroduction))
+        }
+        let maxRows = categories.map(\.clues.count).max() ?? 0
+        for row in 0..<maxRows {
+            for cat in categories where row < cat.clues.count {
+                let clue = cat.clues[row]
+                if !clue.isUsed {
+                    queue.append(clue.prompt)
+                }
+            }
+        }
+        return queue
+    }
+
     private func prefetchLikelyNextClues() {
+        guard settings.hostVoiceEnabled else { return }
         let ttsCfg = currentTTSConfig()
         guard ttsCfg.isConfigured else { return }
+
+        // Prioritize the very next clues in the active category + top open rows first
         var upcoming: [String] = []
         if let lastCat = lastCategoryIndex, currentCategories.indices.contains(lastCat) {
-            for clue in currentCategories[lastCat].clues where !clue.isUsed && !clue.isDailyDouble {
+            for clue in currentCategories[lastCat].clues where !clue.isUsed {
                 upcoming.append(clue.prompt)
-                if upcoming.count >= 2 { break }
+                if upcoming.count >= 3 { break }
             }
         }
         for cat in currentCategories {
-            if let firstOpen = cat.clues.first(where: { !$0.isUsed && !$0.isDailyDouble }) {
+            if let firstOpen = cat.clues.first(where: { !$0.isUsed }) {
                 if !upcoming.contains(firstOpen.prompt) {
                     upcoming.append(firstOpen.prompt)
                 }
             }
-            if upcoming.count >= 4 { break }
         }
+
+        // Look ahead to the next round as the current board nears completion!
+        let remainingCount = currentCategories.flatMap(\.clues).filter { !$0.isUsed }.count
+        if round == .single && remainingCount <= 6 && !prefetchedDoubleAhead {
+            prefetchedDoubleAhead = true
+            upcoming.append(contentsOf: buildRoundPrefetchQueue(includeCategoryIntros: true, categories: activeDoubleCategories).prefix(12))
+        } else if round == .double && remainingCount <= 4 && !prefetchedFinalAhead {
+            prefetchedFinalAhead = true
+            let fc = selectedBoard.finalClue
+            upcoming.append("It is time for Final Peril! Tonight's category is: \(fc.category). Players, please lock in your wagers.")
+            upcoming.append("Here is your Final Peril clue: \(fc.prompt). Good luck—\(settings.finalPerilSeconds) seconds.")
+        }
+
         if !upcoming.isEmpty {
-            hostAudio.prefetch(texts: upcoming, config: ttsCfg)
+            hostAudio.prefetch(texts: upcoming, config: ttsCfg, maxConcurrent: 3, replaceExisting: false)
         }
     }
 
@@ -583,7 +621,7 @@ public final class GameEngine: ObservableObject {
                 self.broadcast()
 
                 // Snappy visual highlight on TV board so everyone sees the chosen tile pop!
-                try? await Task.sleep(for: .milliseconds(380))
+                try? await Task.sleep(for: .milliseconds(240))
                 guard !Task.isCancelled, self.phase == .board else { return }
                 self.selectClue(categoryIndex: match.categoryIndex, clueIndex: match.clueIndex, byPlayerId: playerId)
             } else {
@@ -820,16 +858,14 @@ public final class GameEngine: ObservableObject {
         log("Clue: [\(ctx.categoryTitle) $\(ctx.effectiveWager)] \(ctx.clue.prompt)")
         broadcast()
 
-        let speechText: String
-        if let prefix = prefixAnnouncement {
-            speechText = "\(prefix) Here is the clue: \(ctx.clue.prompt)"
-        } else {
-            speechText = ctx.clue.prompt
-        }
-
         speechFlowTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.speakHost(speechText)
+            // Speak Daily Double wager confirmation separately so ctx.clue.prompt hits our pre-generated 0ms audio cache!
+            if let prefix = prefixAnnouncement, !prefix.isEmpty {
+                await self.speakHost(prefix)
+                guard !Task.isCancelled, self.phase == .clueReading else { return }
+            }
+            await self.speakHost(ctx.clue.prompt)
             guard !Task.isCancelled, self.phase == .clueReading else { return }
 
             if let current = self.activeClue, current.isDailyDouble, let ddPlayer = current.dailyDoublePlayerId {
@@ -876,6 +912,33 @@ public final class GameEngine: ObservableObject {
             try? await Task.sleep(for: .seconds(windowSecs))
             guard let self, !Task.isCancelled, self.phase == .buzzersOpen else { return }
             self.finishClueNoWinner()
+        }
+
+        // Speculatively warm the no-winner trivia tidbit & its TTS halfway through the buzz window
+        // so if nobody buzzes in, the host speaks immediately with zero 2s dead-air pause!
+        let llmCfg = currentLLMConfig()
+        let ttsCfg = currentTTSConfig()
+        let hostProfile = settings.activeHostProfile
+        let voiceEnabled = settings.hostVoiceEnabled
+        let catTitle = ctx.categoryTitle
+        let promptText = ctx.clue.prompt
+        let answerText = ctx.clue.answer
+        let delayMs = max(1200, (windowSecs * 1000) / 2)
+        noWinnerPrefetchTask?.cancel()
+        noWinnerPrefetchTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(delayMs))
+            guard let self, !Task.isCancelled, self.phase == .buzzersOpen else { return }
+            let revealText = await self.judgeService.generateNoWinnerReveal(
+                category: catTitle,
+                cluePrompt: promptText,
+                expectedAnswer: answerText,
+                hostProfile: hostProfile,
+                llmConfig: llmCfg
+            )
+            guard !Task.isCancelled, self.phase == .buzzersOpen else { return }
+            if voiceEnabled && ttsCfg.isConfigured {
+                self.hostAudio.prefetch(texts: [revealText], config: ttsCfg, maxConcurrent: 1, replaceExisting: false)
+            }
         }
     }
 
@@ -1144,7 +1207,7 @@ public final class GameEngine: ObservableObject {
 
             await speakHost(result.hostResponse)
             guard !Task.isCancelled, phase == .clueResult else { return }
-            try? await Task.sleep(for: .milliseconds(750))
+            try? await Task.sleep(for: .milliseconds(420))
             guard !Task.isCancelled, phase == .clueResult else { return }
             enterBoardPhase(announceSelector: false)
         } else {
@@ -1169,7 +1232,7 @@ public final class GameEngine: ObservableObject {
                 broadcast()
                 await speakHost(revealLine)
                 guard !Task.isCancelled, phase == .clueResult else { return }
-                try? await Task.sleep(for: .milliseconds(900))
+                try? await Task.sleep(for: .milliseconds(550))
                 guard !Task.isCancelled, phase == .clueResult else { return }
                 enterBoardPhase(announceSelector: false)
             }
@@ -1230,7 +1293,7 @@ public final class GameEngine: ObservableObject {
             self.broadcast()
             await self.speakHost(revealText)
             guard !Task.isCancelled, self.phase == .clueResult else { return }
-            try? await Task.sleep(for: .milliseconds(900))
+            try? await Task.sleep(for: .milliseconds(550))
             guard !Task.isCancelled, self.phase == .clueResult else { return }
             self.enterBoardPhase(announceSelector: false)
         }
@@ -1364,6 +1427,11 @@ public final class GameEngine: ObservableObject {
 
         speechFlowTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            // Pre-generate the Final Peril clue audio while contestants lock in their secret wagers!
+            if self.settings.hostVoiceEnabled {
+                let clueSpeech = "Here is your Final Peril clue: \(fc.prompt). Good luck—\(self.settings.finalPerilSeconds) seconds."
+                self.hostAudio.prefetch(texts: [clueSpeech], config: self.currentTTSConfig(), maxConcurrent: 1, replaceExisting: false)
+            }
             await self.speakHost("It is time for Final Peril! Tonight's category is: \(fc.category). Players, please lock in your wagers.")
         }
     }
@@ -1532,12 +1600,54 @@ public final class GameEngine: ObservableObject {
             self.finalContext = updatedFC
             self.hostBannerText = "Pens down! Let's reveal each contestant's Final Peril response."
             self.broadcast()
+
+            // Pre-generate ALL contestants' reveal lines concurrently while the intro plays -> 0ms TTS wait down the line!
+            if self.settings.hostVoiceEnabled {
+                var revealQueue: [String] = []
+                var anyRight = false
+                for pid in orderedIds {
+                    let pName = self.player(id: pid)?.name ?? "Player"
+                    let baseScore = self.player(id: pid)?.score ?? 0
+                    let sub = updatedFC.submissions[pid]
+                    let wager = sub?.wager ?? 0
+                    let isRight = sub?.judgeResult?.verdict == .correct || sub?.judgeResult?.verdict == .phrasingWarning
+                    if isRight { anyRight = true }
+                    let wrote = sub?.responseText?.isEmpty == false ? sub!.responseText! : "nothing"
+                    let projectedScore = baseScore + (isRight ? wager : -wager)
+                    revealQueue.append(Self.finalRevealSpokenLine(
+                        playerName: pName,
+                        wrote: wrote,
+                        isCorrect: isRight,
+                        wager: wager,
+                        newScore: projectedScore
+                    ))
+                }
+                if !anyRight {
+                    revealQueue.append("Tough Final Peril! We were looking for: What is \(updatedFC.answer)?")
+                }
+                self.hostAudio.prefetch(texts: revealQueue, config: self.currentTTSConfig(), maxConcurrent: 3, replaceExisting: true)
+            }
+
             await self.speakHost("Time is up! Pens down — let's see what everyone wrote for Final Peril.")
             // Auto-reveal first player after short pause
-            try? await Task.sleep(for: .milliseconds(900))
+            try? await Task.sleep(for: .milliseconds(600))
             if !Task.isCancelled, self.phase == .finalReveal {
                 self.revealNextFinalPlayer()
             }
+        }
+    }
+
+    private static func finalRevealSpokenLine(
+        playerName: String,
+        wrote: String,
+        isCorrect: Bool,
+        wager: Int,
+        newScore: Int
+    ) -> String {
+        if isCorrect {
+            return "\(playerName), you wrote: \(wrote). That is correct! You wagered \(wager) dollars, bringing your total to \(newScore) dollars."
+        } else {
+            return "\(playerName), you wrote: \(wrote). Sorry, that's not it. That costs you \(wager) dollars, bringing your total to \(newScore) dollars."
         }
     }
 
@@ -1559,7 +1669,7 @@ public final class GameEngine: ObservableObject {
                 speechFlowTask = Task { @MainActor [weak self] in
                     guard let self else { return }
                     await self.speakHost("Tough Final Peril! We were looking for: What is \(fc.answer)?")
-                    try? await Task.sleep(for: .milliseconds(1400))
+                    try? await Task.sleep(for: .milliseconds(900))
                     guard !Task.isCancelled, self.phase == .finalReveal else { return }
                     self.finishGame()
                 }
@@ -1596,15 +1706,16 @@ public final class GameEngine: ObservableObject {
         speechFlowTask = Task { @MainActor [weak self] in
             guard let self else { return }
             let newScore = self.player(id: pid)?.score ?? 0
-            let spokenLine: String
-            if isCorrect {
-                spokenLine = "\(pName), you wrote: \(wrote). That is correct! You wagered \(wager) dollars, bringing your total to \(newScore) dollars."
-            } else {
-                spokenLine = "\(pName), you wrote: \(wrote). Sorry, that's not it. That costs you \(wager) dollars, bringing your total to \(newScore) dollars."
-            }
+            let spokenLine = Self.finalRevealSpokenLine(
+                playerName: pName,
+                wrote: wrote,
+                isCorrect: isCorrect,
+                wager: wager,
+                newScore: newScore
+            )
             await self.speakHost(spokenLine)
             // Automatically continue down the line to the next contestant (or final answer/champion)!
-            try? await Task.sleep(for: .milliseconds(1300))
+            try? await Task.sleep(for: .milliseconds(850))
             guard !Task.isCancelled, self.phase == .finalReveal else { return }
             self.revealNextFinalPlayer()
         }
@@ -1738,6 +1849,8 @@ public final class GameEngine: ObservableObject {
         speechFlowTask = nil
         voiceCommandTask?.cancel()
         voiceCommandTask = nil
+        noWinnerPrefetchTask?.cancel()
+        noWinnerPrefetchTask = nil
         isProcessingVoiceCommand = false
         hostAudio.stop()
     }
