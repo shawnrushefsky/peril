@@ -286,6 +286,21 @@ public final class LocalGameServer: ObservableObject {
             }
             return
         }
+        if path.hasPrefix("/media/") {
+            let filename = String(path.dropFirst("/media/".count))
+            Task { @MainActor in
+                if let media = self.engine.clueMedia.cachedData(for: filename) {
+                    conn.sendHTTPResponse(
+                        contentType: media.mimeType,
+                        body: media.data,
+                        extraHeaders: ["Cache-Control": "public, max-age=86400"]
+                    )
+                } else {
+                    conn.sendHTTPResponse(status: "404 Not Found", contentType: "text/plain", body: Data("Media not found".utf8))
+                }
+            }
+            return
+        }
 
         conn.sendHTTPResponse(status: "404 Not Found", contentType: "text/plain", body: Data("Not Found".utf8))
     }

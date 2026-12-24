@@ -8,6 +8,7 @@ public struct BoardGeneratorSheet: View {
     public var onBoardCreated: (GameBoard) -> Void
 
     @State private var mode: BoardGenerationMode = .hybridCurated
+    @State private var trulyRandom: Bool = false
     @State private var theme: String = ""
     @State private var difficulty: String = "Classic"
     @State private var extraNotes: String = ""
@@ -93,18 +94,46 @@ public struct BoardGeneratorSheet: View {
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("General Theme & Inspiration").font(.headline)
-                TextField("Loose vibe or starting topics (e.g. Science & Space, Classic Cinema, Cozy Night In)...", text: $theme)
-                    .textFieldStyle(.roundedBorder)
-                Text("Used as creative inspiration — Peril will riff freely with varied angles, wordplay, and surprise categories.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                HStack {
+                    Text("General Theme & Inspiration").font(.headline)
+                    Spacer()
+                    Toggle("🎲 Truly Random Categories", isOn: $trulyRandom)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                }
+                TextField(
+                    trulyRandom
+                        ? "Truly Random — all 12 categories will be chosen randomly!"
+                        : "Loose vibe or starting topics (e.g. Science & Space, Classic Cinema, Cozy Night In)...",
+                    text: $theme
+                )
+                .textFieldStyle(.roundedBorder)
+                .disabled(trulyRandom)
+                .opacity(trulyRandom ? 0.55 : 1.0)
+                Text(
+                    trulyRandom
+                        ? "Zero theme constraints — picks 12 completely random, unrelated categories (plus occasional Photo & Musical clues!)."
+                        : "Used as creative inspiration — Peril riffs freely with varied angles, wordplay, and occasional Photo & Musical clues."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
 
                 HStack(spacing: 8) {
+                    Button("🎲 Truly Random") {
+                        trulyRandom = true
+                        theme = ""
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(trulyRandom ? StudioPalette.gold : nil)
+                    .controlSize(.small)
+
                     ForEach(exampleThemes, id: \.self) { ex in
-                        Button(ex) { theme = ex }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                        Button(ex) {
+                            trulyRandom = false
+                            theme = ex
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     }
                 }
             }
@@ -172,11 +201,12 @@ public struct BoardGeneratorSheet: View {
         progressText = "Selecting top matching pre-validated clues..."
 
         let cfg: LLMConfig? = settings.hasConfiguredLLM ? settings.makeActiveLLMConfig() : nil
-        let topic = theme
+        let topic = trulyRandom ? "" : theme
+        let isRandom = trulyRandom
         let diff = difficulty
         let notes = extraNotes
         let chosenMode = mode
-        let candidates = questionBank.candidateSnapshot(forTheme: topic, difficulty: diff, limit: 190)
+        let candidates = questionBank.candidateSnapshot(forTheme: topic, difficulty: diff, limit: 190, trulyRandom: isRandom)
 
         Task {
             do {
@@ -185,6 +215,7 @@ public struct BoardGeneratorSheet: View {
                     difficulty: diff,
                     extraInstructions: notes,
                     mode: chosenMode,
+                    trulyRandom: isRandom,
                     bankCandidates: candidates,
                     config: cfg
                 ) { status in

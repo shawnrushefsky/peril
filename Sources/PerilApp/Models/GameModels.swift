@@ -32,6 +32,39 @@ public enum RoundKind: String, Codable, Sendable, CaseIterable {
     }
 }
 
+public enum ClueMediaKind: String, Codable, Sendable, Equatable {
+    case photo = "photo"
+    case audio = "audio"
+}
+
+public struct ClueMedia: Codable, Sendable, Equatable {
+    public var kind: ClueMediaKind
+    public var caption: String?
+    public var wikipediaTitle: String?
+    public var imageURL: String?
+    public var melodyNotes: String?
+    public var melodyInstrument: String?
+    public var audioPrompt: String?
+
+    public init(
+        kind: ClueMediaKind,
+        caption: String? = nil,
+        wikipediaTitle: String? = nil,
+        imageURL: String? = nil,
+        melodyNotes: String? = nil,
+        melodyInstrument: String? = nil,
+        audioPrompt: String? = nil
+    ) {
+        self.kind = kind
+        self.caption = caption
+        self.wikipediaTitle = wikipediaTitle
+        self.imageURL = imageURL
+        self.melodyNotes = melodyNotes
+        self.melodyInstrument = melodyInstrument
+        self.audioPrompt = audioPrompt
+    }
+}
+
 public struct Clue: Identifiable, Codable, Sendable, Equatable {
     public let id: String
     public var value: Int
@@ -40,6 +73,7 @@ public struct Clue: Identifiable, Codable, Sendable, Equatable {
     public var acceptableAnswers: [String]
     public var isDailyDouble: Bool
     public var isUsed: Bool
+    public var media: ClueMedia?
 
     public init(
         id: String = UUID().uuidString,
@@ -48,7 +82,8 @@ public struct Clue: Identifiable, Codable, Sendable, Equatable {
         answer: String,
         acceptableAnswers: [String] = [],
         isDailyDouble: Bool = false,
-        isUsed: Bool = false
+        isUsed: Bool = false,
+        media: ClueMedia? = nil
     ) {
         self.id = id
         self.value = value
@@ -57,6 +92,7 @@ public struct Clue: Identifiable, Codable, Sendable, Equatable {
         self.acceptableAnswers = acceptableAnswers
         self.isDailyDouble = isDailyDouble
         self.isUsed = isUsed
+        self.media = media
     }
 }
 

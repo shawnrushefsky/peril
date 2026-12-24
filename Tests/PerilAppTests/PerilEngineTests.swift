@@ -818,4 +818,46 @@ final class PerilEngineTests: XCTestCase {
         engine.revealNextFinalPlayer()
         XCTAssertEqual(engine.phase, .gameOver)
     }
+
+    func testPhotoAndMusicalClueMediaAndTrulyRandomSelection() async throws {
+        // 1. Note-to-frequency & offline studio melody WAV synthesis
+        let a4 = try XCTUnwrap(ClueMediaService.noteFrequency("A4"))
+        XCTAssertEqual(a4, 440.0, accuracy: 0.01)
+
+        let wav = ClueMediaService.synthesizeMelodyWAV(
+            notes: "G4:0.2,G4:0.2,G4:0.2,Eb4:0.85,R:0.15",
+            instrument: "strings"
+        )
+        XCTAssertGreaterThan(wav.count, 44_100, "Melody WAV should contain >0.5s of 44.1kHz PCM audio")
+        XCTAssertEqual(String(data: wav.prefix(4), encoding: .ascii), "RIFF")
+
+        // 2. Bundled boards include Photo and Musical clues, and ClueMediaService caches musical clues offline
+        let b1 = BundledBoards.openingNightBoard()
+        let b2 = BundledBoards.championsNightBoard()
+        let allClues = (b1.singleRound + b1.doubleRound + b2.singleRound + b2.doubleRound).flatMap(\.clues)
+        let photoClues = allClues.filter { $0.media?.kind == .photo }
+        let audioClues = allClues.filter { $0.media?.kind == .audio }
+        XCTAssertGreaterThanOrEqual(photoClues.count, 8)
+        XCTAssertGreaterThanOrEqual(audioClues.count, 2)
+
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("peril-media-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let mediaService = ClueMediaService(cacheDirectory: tmpDir)
+        let resolvedAudio = await mediaService.resolve(media: try XCTUnwrap(audioClues.first?.media), elevenLabsAPIKey: "")
+        XCTAssertNotNil(resolvedAudio)
+        XCTAssertEqual(resolvedAudio?.kind, .audio)
+        XCTAssertNotNil(mediaService.cachedData(for: try XCTUnwrap(resolvedAudio?.filename)))
+
+        // 3. Truly Random selection pulls across many categories with unique canonical answers
+        let bank: [BankClue] = (0..<18).flatMap { c in
+            (0..<10).map { q in
+                BankClue(id: "r-\(c)-\(q)", source: "Test", category: "TOPIC \(c)", prompt: "Clue \(c)-\(q).", answer: "Answer \(c)-\(q)")
+            }
+        }
+        let randomPick = QuestionBankStore.selectCandidates(from: bank, theme: "", difficulty: "Classic", limit: 150, trulyRandom: true)
+        XCTAssertEqual(randomPick.count, 150)
+        XCTAssertGreaterThanOrEqual(Set(randomPick.map(\.category)).count, 13)
+        let ansKeys = randomPick.map { OpenTriviaService.normalizedAnswerKey($0.answer) }
+        XCTAssertEqual(ansKeys.count, Set(ansKeys).count)
+    }
 }

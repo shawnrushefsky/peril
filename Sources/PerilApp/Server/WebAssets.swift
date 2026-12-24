@@ -1167,6 +1167,7 @@ public enum WebAssets {
             return [
               state.phase, state.round, state.selectingPlayerId, state.hostIsSpeaking ? 'S' : 'Q',
               ac.activeBuzzerPlayerId, ac.buzzedAtMs, ac.categoryTitle, ac.value, ac.effectiveWager, ac.verdict,
+              ac.mediaKind, ac.mediaURL, ac.isPlayingClueAudio ? 'A' : 'N',
               (state.phase === 'playerAnswering' ? '' : ac.liveTranscript),
               (fs.wagerLockedPlayerIds || []).includes(player.id),
               (fs.answerLockedPlayerIds || []).includes(player.id),
@@ -1466,6 +1467,8 @@ public enum WebAssets {
                   ${speedTag}
                   <div class="clue-preview">
                     <div class="clue-cat">${escapeHtml(ac.categoryTitle || '')} • ${formatMoney(ac.effectiveWager || 0)}</div>
+                    ${ac.mediaKind === 'photo' && ac.mediaURL ? `<img src="${escapeHtml(ac.mediaURL)}" alt="Clue photo" style="max-width:100%;max-height:155px;border-radius:10px;border:2px solid rgba(255,204,0,0.75);margin:8px auto;display:block;object-fit:contain;">` : ''}
+                    ${ac.mediaKind === 'audio' ? `<div style="margin:6px 0;font-size:12px;font-weight:900;color:${ac.isPlayingClueAudio ? '#78F7BA' : '#FFCC00'};">🎵 ${ac.isPlayingClueAudio ? 'PLAYING MUSICAL CLUE...' : 'MUSICAL CLUE'}</div>` : ''}
                     <div class="clue-text">${escapeHtml(ac.prompt || '')}</div>
                   </div>
                   <div class="voice-hero" style="width:100%;">
@@ -1558,6 +1561,8 @@ public enum WebAssets {
               <div class="buzzer-stage">
                 <div class="clue-preview">
                   <div class="clue-cat">${escapeHtml(ac.categoryTitle || '')} • ${formatMoney(ac.effectiveWager || 0)}</div>
+                  ${ac.mediaKind === 'photo' && ac.mediaURL ? `<img src="${escapeHtml(ac.mediaURL)}" alt="Clue photo" style="max-width:100%;max-height:155px;border-radius:10px;border:2px solid rgba(255,204,0,0.75);margin:8px auto;display:block;object-fit:contain;">` : ''}
+                  ${ac.mediaKind === 'audio' ? `<div style="margin:6px 0;font-size:12px;font-weight:900;color:${ac.isPlayingClueAudio ? '#78F7BA' : '#FFCC00'};">🎵 ${ac.isPlayingClueAudio ? 'PLAYING MUSICAL CLUE...' : 'MUSICAL CLUE'}</div>` : ''}
                   <div class="clue-text">${escapeHtml(ac.prompt || '')}</div>
                 </div>
                 <div class="plunger-housing ${haloClass}">
@@ -1835,12 +1840,14 @@ public enum WebAssets {
         </div>
         <button class="audio-banner" id="audioUnlock">🔊 Enable TV Audio & SFX (Chromecast)</button>
         <audio id="hostAudioEl" preload="auto"></audio>
+        <audio id="clueMediaAudioEl" preload="auto"></audio>
 
         <script>
         (() => {
           let state = null;
           let audioUnlocked = false;
           let lastPlayedAudioURL = null;
+          let lastPlayedClueMediaKey = null;
           let sfxCtx = null;
           let thinkTimer = null;
           let clockOffsetMs = 0;
@@ -1848,6 +1855,7 @@ public enum WebAssets {
           let timerEndMs = null;
 
           const audioEl = document.getElementById('hostAudioEl');
+          const clueAudioEl = document.getElementById('clueMediaAudioEl');
           const unlockBtn = document.getElementById('audioUnlock');
           unlockBtn.onclick = () => {
             audioUnlocked = true;
@@ -1955,6 +1963,23 @@ public enum WebAssets {
                 audioEl.play().catch(() => {});
               } else if (state && state.hostSpeechSpeed && !audioEl.paused) {
                 audioEl.playbackRate = state.hostSpeechSpeed;
+              }
+              if (state && state.activeClue && state.activeClue.mediaKind === 'audio' && state.activeClue.mediaURL) {
+                if (state.activeClue.isPlayingClueAudio && audioUnlocked) {
+                  const k = state.activeClue.mediaURL + '|' + state.activeClue.prompt;
+                  if (lastPlayedClueMediaKey !== k) {
+                    lastPlayedClueMediaKey = k;
+                    clueAudioEl.src = state.activeClue.mediaURL;
+                    clueAudioEl.currentTime = 0;
+                    clueAudioEl.play().catch(() => {});
+                  }
+                } else if (!state.activeClue.isPlayingClueAudio) {
+                  lastPlayedClueMediaKey = null;
+                  if (!clueAudioEl.paused) clueAudioEl.pause();
+                }
+              } else {
+                lastPlayedClueMediaKey = null;
+                if (!clueAudioEl.paused) clueAudioEl.pause();
               }
             };
             ws.onclose = () => setTimeout(connect, 1500);
@@ -2096,10 +2121,16 @@ public enum WebAssets {
               const answeringBadge = (state.phase === 'playerAnswering' && bp)
                 ? `<div style="margin-top:20px;background:rgba(0,0,0,0.5);border:2px solid var(--green);border-radius:999px;padding:8px 22px;font-size:22px;font-weight:800;">🎙️ ${esc(bp.name)} is answering...</div>`
                 : '';
+              const mediaBlock = ac.mediaKind === 'photo' && ac.mediaURL
+                ? `<div style="margin:12px 0 18px;text-align:center;"><div style="display:inline-block;margin-bottom:8px;padding:4px 16px;border-radius:999px;background:rgba(0,0,0,0.45);border:1.5px solid var(--gold);color:var(--gold);font-size:15px;font-weight:900;letter-spacing:2px;">📺 LOOK AT THE MONITOR</div><div><img src="${esc(ac.mediaURL)}" alt="Clue" style="max-width:680px;max-height:310px;border-radius:14px;border:3px solid var(--gold);box-shadow:0 12px 32px rgba(0,0,0,0.7);object-fit:contain;"></div></div>`
+                : (ac.mediaKind === 'audio'
+                  ? `<div style="margin-bottom:18px;padding:10px 26px;border-radius:999px;background:rgba(0,0,0,0.5);border:2px solid ${ac.isPlayingClueAudio ? 'var(--green)' : 'var(--gold)'};color:${ac.isPlayingClueAudio ? '#8CFFC8' : 'var(--gold)'};font-size:20px;font-weight:900;letter-spacing:2px;">🎵 ${ac.isPlayingClueAudio ? 'PLAYING MUSICAL CLUE...' : 'LISTEN TO THIS'}</div>`
+                  : '');
               stage.innerHTML = `
                 <div class="clue-stage">
                   <div class="clue-meta">${esc(ac.categoryTitle)} — ${money(ac.effectiveWager || 0)}</div>
-                  <div class="clue-prompt">${esc(ac.prompt)}</div>
+                  ${mediaBlock}
+                  <div class="clue-prompt" style="${ac.mediaKind === 'photo' ? 'font-size:clamp(22px,2.8vw,38px);' : ''}">${esc(ac.prompt)}</div>
                   ${answeringBadge}
                   ${ac.liveTranscript ? `<div class="transcript-pill ${verdictClass}">"${esc(ac.liveTranscript)}"</div>` : ''}
                   ${ac.revealedAnswer ? `<div class="answer-reveal">What is ${esc(ac.revealedAnswer)}?</div>` : ''}

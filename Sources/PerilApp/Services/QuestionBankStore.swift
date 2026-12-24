@@ -308,19 +308,15 @@ public final class QuestionBankStore: ObservableObject {
         return totalAdded
     }
 
-    /// Retrieves the most relevant pre-validated clues for a theme/difficulty so the AI Producer can curate them.
+    /// Retrieves pre-validated clues for a theme/difficulty — or a pure random spread across all categories when `trulyRandom` is true!
     public nonisolated static func selectCandidates(
         from allClues: [BankClue],
         theme: String,
         difficulty: String,
-        limit: Int = 180
+        limit: Int = 180,
+        trulyRandom: Bool = false
     ) -> [BankClue] {
         guard !allClues.isEmpty else { return [] }
-
-        let tokens = theme
-            .lowercased()
-            .components(separatedBy: CharacterSet.alphanumerics.inverted)
-            .filter { $0.count >= 3 && !["the", "and", "for", "with", "mix", "trivia", "board", "general", "knowledge", "classic"].contains($0) }
 
         let targetRank: Int
         switch difficulty.lowercased() {
@@ -328,6 +324,34 @@ public final class QuestionBankStore: ObservableObject {
         case "tournament": targetRank = 3
         default: targetRank = 2
         }
+
+        // Pure random mode: shuffle ALL bank categories uniformly and pull balanced slices from 16+ random categories!
+        if trulyRandom {
+            let grouped = Dictionary(grouping: allClues, by: \.category)
+            let shuffledCats = grouped.keys.shuffled()
+            var picked: [BankClue] = []
+            var seenAnswers = Set<String>()
+            let maxPerCat = 12
+            for cat in shuffledCats {
+                if picked.count >= limit { break }
+                guard let bucket = grouped[cat] else { continue }
+                var added = 0
+                for clue in bucket.shuffled() {
+                    if added >= maxPerCat || picked.count >= limit { break }
+                    let aKey = OpenTriviaService.normalizedAnswerKey(clue.answer)
+                    if !aKey.isEmpty && seenAnswers.insert(aKey).inserted {
+                        picked.append(clue)
+                        added += 1
+                    }
+                }
+            }
+            return picked.shuffled()
+        }
+
+        let tokens = theme
+            .lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { $0.count >= 3 && !["the", "and", "for", "with", "mix", "trivia", "board", "general", "knowledge", "classic", "random", "truly"].contains($0) }
 
         let scored: [(clue: BankClue, score: Double)] = allClues.map { clue in
             var score = Double.random(in: 0.0...0.35) // subtle variety across runs
@@ -391,10 +415,10 @@ public final class QuestionBankStore: ObservableObject {
         return picked
     }
 
-    public func candidateSnapshot(forTheme theme: String, difficulty: String, limit: Int = 180) -> [BankClue] {
+    public func candidateSnapshot(forTheme theme: String, difficulty: String, limit: Int = 180, trulyRandom: Bool = false) -> [BankClue] {
         let unplayed = clues.filter { !playedClueIds.contains($0.id) }
         let source = unplayed.count >= limit ? unplayed : clues
-        return Self.selectCandidates(from: source, theme: theme, difficulty: difficulty, limit: limit)
+        return Self.selectCandidates(from: source, theme: theme, difficulty: difficulty, limit: limit, trulyRandom: trulyRandom)
     }
 
     private static func dedupeKey(_ prompt: String) -> String {

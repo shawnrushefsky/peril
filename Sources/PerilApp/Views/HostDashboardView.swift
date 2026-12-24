@@ -744,7 +744,24 @@ public struct HostDashboardView: View {
                                     .background(gold, in: Capsule())
                                     .foregroundStyle(.black)
                             }
+                            if let mKind = ctx.resolvedMediaKind ?? ctx.clue.media?.kind {
+                                Label(mKind == .photo ? "PHOTO" : "AUDIO", systemImage: mKind == .photo ? "photo.fill" : "music.note")
+                                    .font(.system(size: 10, weight: .black))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(StudioPalette.cyanGlow.opacity(0.22), in: Capsule())
+                                    .foregroundStyle(StudioPalette.cyanGlow)
+                            }
                             Spacer()
+                            if ctx.resolvedMediaKind == .audio {
+                                Button {
+                                    engine.hostReplayClueAudio()
+                                } label: {
+                                    Label(ctx.isPlayingClueAudio ? "Playing..." : "Replay Clip", systemImage: "music.note")
+                                }
+                                .buttonStyle(StudioGlassButtonStyle(accent: StudioPalette.cyanGlow))
+                                .disabled(ctx.isPlayingClueAudio)
+                            }
                             Button {
                                 engine.hostRereadClue()
                             } label: {

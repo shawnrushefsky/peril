@@ -38,6 +38,9 @@ public struct ActiveClueContext: Codable, Sendable, Equatable {
     public var lastJudgeResult: JudgeResult?
     public var lastAwardedDelta: Int?
     public var lastAnsweredPlayerId: String?
+    public var resolvedMediaKind: ClueMediaKind?
+    public var resolvedMediaFilename: String?
+    public var isPlayingClueAudio: Bool = false
 
     public init(
         categoryIndex: Int,
@@ -121,6 +124,9 @@ public struct PublicActiveClue: Codable, Sendable, Equatable {
     public let revealedAnswer: String?
     public let lastAwardedDelta: Int?
     public let lastAnsweredPlayerId: String?
+    public let mediaKind: ClueMediaKind?
+    public let mediaURL: String?
+    public let isPlayingClueAudio: Bool
 }
 
 public struct PublicFinalState: Codable, Sendable, Equatable {

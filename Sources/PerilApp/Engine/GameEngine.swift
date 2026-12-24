@@ -35,6 +35,7 @@ public final class GameEngine: ObservableObject {
     public let settings: SettingsStore
     public let hostAudio: HostAudioService
     public let sfx: SoundEffectsEngine
+    public let clueMedia: ClueMediaService
     public let judgeService: JudgeService
     public let sttService: STTService
     public let voiceCommandParser: VoiceCommandParser
@@ -58,6 +59,7 @@ public final class GameEngine: ObservableObject {
         initialBoard: GameBoard = BundledBoards.openingNightBoard(),
         hostAudio: HostAudioService? = nil,
         sfx: SoundEffectsEngine? = nil,
+        clueMedia: ClueMediaService = ClueMediaService(),
         judgeService: JudgeService = JudgeService(),
         sttService: STTService = STTService(),
         voiceCommandParser: VoiceCommandParser = VoiceCommandParser()
@@ -66,6 +68,7 @@ public final class GameEngine: ObservableObject {
         self.selectedBoard = initialBoard
         self.hostAudio = hostAudio ?? HostAudioService()
         self.sfx = sfx ?? SoundEffectsEngine(customSoundsDirectory: settings.customSoundsDirectory)
+        self.clueMedia = clueMedia
         self.judgeService = judgeService
         self.sttService = sttService
         self.voiceCommandParser = voiceCommandParser
@@ -355,12 +358,13 @@ public final class GameEngine: ObservableObject {
         broadcast()
 
         // Pre-generate the entire round's category intros + clues (ordered top-to-bottom) concurrently in background
-        // so every category & clue plays with 0ms TTS wait once selected!
+        // AND prefetch any Photo / Musical clues into local MediaCache so they pop open instantaneously!
         let ttsCfg = currentTTSConfig()
         if settings.hostVoiceEnabled {
             let roundQueue = buildRoundPrefetchQueue(includeCategoryIntros: true, categories: categories)
             hostAudio.prefetch(texts: roundQueue, config: ttsCfg, maxConcurrent: 3, replaceExisting: true)
         }
+        clueMedia.prefetch(categories: categories, elevenLabsAPIKey: settings.elevenLabsAPIKey)
 
         speechFlowTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -487,6 +491,7 @@ public final class GameEngine: ObservableObject {
         if round == .single && remainingCount <= 6 && !prefetchedDoubleAhead {
             prefetchedDoubleAhead = true
             upcoming.append(contentsOf: buildRoundPrefetchQueue(includeCategoryIntros: true, categories: activeDoubleCategories).prefix(12))
+            clueMedia.prefetch(categories: activeDoubleCategories, elevenLabsAPIKey: settings.elevenLabsAPIKey)
         } else if round == .double && remainingCount <= 4 && !prefetchedFinalAhead {
             prefetchedFinalAhead = true
             let fc = selectedBoard.finalClue
@@ -860,6 +865,23 @@ public final class GameEngine: ObservableObject {
 
         speechFlowTask = Task { @MainActor [weak self] in
             guard let self else { return }
+
+            // Resolve Photo / Musical clue media (0ms if already prefetched!)
+            var resolvedAudioData: Data?
+            if let media = ctx.clue.media,
+               let resolved = await self.clueMedia.resolve(media: media, elevenLabsAPIKey: self.settings.elevenLabsAPIKey) {
+                guard !Task.isCancelled, self.phase == .clueReading else { return }
+                if var updated = self.activeClue {
+                    updated.resolvedMediaKind = resolved.kind
+                    updated.resolvedMediaFilename = resolved.filename
+                    self.activeClue = updated
+                    self.broadcast()
+                }
+                if resolved.kind == .audio {
+                    resolvedAudioData = try? Data(contentsOf: resolved.fileURL)
+                }
+            }
+
             // Speak Daily Double wager confirmation separately so ctx.clue.prompt hits our pre-generated 0ms audio cache!
             if let prefix = prefixAnnouncement, !prefix.isEmpty {
                 await self.speakHost(prefix)
@@ -868,10 +890,48 @@ public final class GameEngine: ObservableObject {
             await self.speakHost(ctx.clue.prompt)
             guard !Task.isCancelled, self.phase == .clueReading else { return }
 
+            // For Musical / Audio clues, play the full musical clip before opening buzzers!
+            if let audioData = resolvedAudioData, !audioData.isEmpty {
+                if var updated = self.activeClue {
+                    updated.isPlayingClueAudio = true
+                    self.activeClue = updated
+                    self.broadcast()
+                }
+                await self.hostAudio.playPreviewMP3(audioData, rate: 1.0)
+                if var updated = self.activeClue {
+                    updated.isPlayingClueAudio = false
+                    self.activeClue = updated
+                    self.broadcast()
+                }
+                guard !Task.isCancelled, self.phase == .clueReading else { return }
+            }
+
             if let current = self.activeClue, current.isDailyDouble, let ddPlayer = current.dailyDoublePlayerId {
                 self.beginPlayerAnswering(playerId: ddPlayer, buzzMs: nil)
             } else {
                 self.openBuzzers()
+            }
+        }
+    }
+
+    public func hostReplayClueAudio() {
+        guard let ctx = activeClue,
+              ctx.resolvedMediaKind == .audio,
+              let filename = ctx.resolvedMediaFilename,
+              let cached = clueMedia.cachedData(for: filename) else { return }
+        let data = cached.data
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if var updated = self.activeClue {
+                updated.isPlayingClueAudio = true
+                self.activeClue = updated
+                self.broadcast()
+            }
+            await self.hostAudio.playPreviewMP3(data, rate: 1.0)
+            if var updated = self.activeClue {
+                updated.isPlayingClueAudio = false
+                self.activeClue = updated
+                self.broadcast()
             }
         }
     }
@@ -1768,7 +1828,10 @@ public final class GameEngine: ObservableObject {
                 hostResponse: ctx.lastJudgeResult?.hostResponse,
                 revealedAnswer: revealAnswer,
                 lastAwardedDelta: ctx.lastAwardedDelta,
-                lastAnsweredPlayerId: ctx.lastAnsweredPlayerId
+                lastAnsweredPlayerId: ctx.lastAnsweredPlayerId,
+                mediaKind: ctx.resolvedMediaKind,
+                mediaURL: ctx.resolvedMediaFilename.map { "/media/\($0)" },
+                isPlayingClueAudio: ctx.isPlayingClueAudio
             )
         }
 

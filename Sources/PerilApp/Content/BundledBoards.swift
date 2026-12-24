@@ -105,7 +105,12 @@ public enum BundledBoards {
                 id: "d1-space",
                 title: "BEYOND THE ATMOSPHERE",
                 clues: [
-                    Clue(value: 400, prompt: "Olympus Mons, the tallest volcano in our solar system, towers over this reddish planet.", answer: "Mars"),
+                    Clue(
+                        value: 400,
+                        prompt: "Seen here, Olympus Mons, the tallest volcano in our solar system, towers over this reddish planet.",
+                        answer: "Mars",
+                        media: ClueMedia(kind: .photo, caption: "LOOK AT THE MONITOR", wikipediaTitle: "Mars")
+                    ),
                     Clue(value: 800, prompt: "Launched on Christmas Day 2021, this infrared space telescope orbits the Sun at the second Lagrange point.", answer: "The James Webb Space Telescope", acceptableAnswers: ["James Webb", "JWST"]),
                     Clue(value: 1200, prompt: "This largest moon of Saturn is the only moon in the solar system known to have a dense atmosphere and liquid lakes on its surface.", answer: "Titan"),
                     Clue(value: 1600, prompt: "In 2012, this NASA probe launched in 1977 became the first human-made object to enter interstellar space.", answer: "Voyager 1", acceptableAnswers: ["Voyager One"]),
@@ -116,10 +121,32 @@ public enum BundledBoards {
                 id: "d1-music",
                 title: "MAESTROS & MELODIES",
                 clues: [
-                    Clue(value: 400, prompt: "Despite losing his hearing, this German composer completed his Ninth Symphony, featuring \"Ode to Joy\".", answer: "Ludwig van Beethoven", acceptableAnswers: ["Beethoven"]),
+                    Clue(
+                        value: 400,
+                        prompt: "Listen to this stirring theme from the Ninth Symphony—completed despite losing his hearing by this German composer.",
+                        answer: "Ludwig van Beethoven",
+                        acceptableAnswers: ["Beethoven"],
+                        media: ClueMedia(
+                            kind: .audio,
+                            caption: "LISTEN TO THIS",
+                            melodyNotes: "E4:0.34,E4:0.34,F4:0.34,G4:0.34,G4:0.34,F4:0.34,E4:0.34,D4:0.34,C4:0.34,C4:0.34,D4:0.34,E4:0.34,E4:0.50,D4:0.18,D4:0.65",
+                            melodyInstrument: "strings"
+                        )
+                    ),
                     Clue(value: 800, prompt: "This 1969 Beatles album cover famously shows the Fab Four walking single-file across a London zebra crossing.", answer: "Abbey Road"),
                     Clue(value: 1200, prompt: "Miles Davis's 1959 landmark album \"Kind of Blue\" is one of the best-selling records in this musical genre.", answer: "Jazz"),
-                    Clue(value: 1600, prompt: "Composed by Antonio Vivaldi in the 1720s, this set of four violin concertos depicts spring, summer, autumn, and winter.", answer: "The Four Seasons", acceptableAnswers: ["Four Seasons"]),
+                    Clue(
+                        value: 1600,
+                        prompt: "Listen to this bright 1720s violin concerto opening from Antonio Vivaldi's beloved four-part masterpiece.",
+                        answer: "The Four Seasons",
+                        acceptableAnswers: ["Four Seasons", "Spring"],
+                        media: ClueMedia(
+                            kind: .audio,
+                            caption: "LISTEN TO THIS",
+                            melodyNotes: "E5:0.26,G#5:0.26,G#5:0.26,G#5:0.26,F#5:0.14,E5:0.14,B5:0.58,B5:0.14,A5:0.14,G#5:0.26,G#5:0.26,G#5:0.26,F#5:0.14,E5:0.14,B5:0.62",
+                            melodyInstrument: "strings"
+                        )
+                    ),
                     Clue(value: 2000, prompt: "This Russian composer's 1913 ballet \"The Rite of Spring\" sparked a legendary uproar at its Paris premiere.", answer: "Igor Stravinsky", acceptableAnswers: ["Stravinsky"])
                 ]
             ),
@@ -138,11 +165,28 @@ public enum BundledBoards {
                 id: "d1-art",
                 title: "CANVAS & CHISEL",
                 clues: [
-                    Clue(value: 400, prompt: "Vincent van Gogh painted this swirling nocturnal village scene from his asylum window in Saint-Remy in 1889.", answer: "The Starry Night", acceptableAnswers: ["Starry Night"]),
+                    Clue(
+                        value: 400,
+                        prompt: "Seen here, Vincent van Gogh painted this swirling nocturnal village scene from his asylum window in Saint-Remy in 1889.",
+                        answer: "The Starry Night",
+                        acceptableAnswers: ["Starry Night"],
+                        media: ClueMedia(kind: .photo, caption: "LOOK AT THE MONITOR", wikipediaTitle: "The Starry Night")
+                    ),
                     Clue(value: 800, prompt: "Between 1508 and 1512, Michelangelo painted the ceiling of this Vatican chapel.", answer: "The Sistine Chapel", acceptableAnswers: ["Sistine Chapel"]),
                     Clue(value: 1200, prompt: "Melting pocket watches drape over a barren landscape in this 1931 surrealist painting by Salvador Dali.", answer: "The Persistence of Memory", acceptableAnswers: ["Persistence of Memory"]),
-                    Clue(value: 1600, prompt: "Katsushika Hokusai created this iconic woodblock print featuring Mount Fuji framed by a towering crest of ocean spray.", answer: "The Great Wave off Kanagawa", acceptableAnswers: ["The Great Wave", "Great Wave off Kanagawa"]),
-                    Clue(value: 2000, prompt: "Johannes Vermeer's 1665 tronie painting of a young woman in an exotic turban is often called the \"Mona Lisa of the North\".", answer: "Girl with a Pearl Earring")
+                    Clue(
+                        value: 1600,
+                        prompt: "Pictured here, Katsushika Hokusai created this iconic woodblock print featuring Mount Fuji framed by a towering crest of ocean spray.",
+                        answer: "The Great Wave off Kanagawa",
+                        acceptableAnswers: ["The Great Wave", "Great Wave off Kanagawa"],
+                        media: ClueMedia(kind: .photo, caption: "LOOK AT THE MONITOR", wikipediaTitle: "The Great Wave off Kanagawa")
+                    ),
+                    Clue(
+                        value: 2000,
+                        prompt: "Seen here, Johannes Vermeer's 1665 tronie painting of a young woman in an exotic turban is often called the \"Mona Lisa of the North\".",
+                        answer: "Girl with a Pearl Earring",
+                        media: ClueMedia(kind: .photo, caption: "LOOK AT THE MONITOR", wikipediaTitle: "Girl with a Pearl Earring")
+                    )
                 ]
             )
         ]
@@ -178,18 +222,35 @@ public enum BundledBoards {
                     Clue(value: 400, prompt: "This Australian marsupial's diet consists almost exclusively of eucalyptus leaves.", answer: "The koala", acceptableAnswers: ["Koala", "Koala bear"]),
                     Clue(value: 600, prompt: "This eight-armed cephalopod has three hearts, blue copper-based blood, and remarkable camouflage abilities.", answer: "The octopus", acceptableAnswers: ["Octopus"]),
                     Clue(value: 800, prompt: "A collective noun for a group of crows is famously known as this ominous word.", answer: "A murder", acceptableAnswers: ["Murder"]),
-                    Clue(value: 1000, prompt: "Native to eastern Australia, this egg-laying mammal detects underwater prey using electroreception in its duck-like bill.", answer: "The platypus", acceptableAnswers: ["Platypus", "Duck-billed platypus"])
+                    Clue(
+                        value: 1000,
+                        prompt: "Seen here, this egg-laying mammal native to eastern Australia detects underwater prey using electroreception in its duck-like bill.",
+                        answer: "The platypus",
+                        acceptableAnswers: ["Platypus", "Duck-billed platypus"],
+                        media: ClueMedia(kind: .photo, caption: "LOOK AT THE MONITOR", wikipediaTitle: "Platypus")
+                    )
                 ]
             ),
             TriviaCategory(
                 id: "s2-usgeo",
                 title: "AMERICAN LANDMARKS",
                 clues: [
-                    Clue(value: 200, prompt: "Completed in 1937, this Art Deco suspension bridge spans the entrance to San Francisco Bay in \"International Orange\".", answer: "The Golden Gate Bridge", acceptableAnswers: ["Golden Gate Bridge", "Golden Gate"]),
+                    Clue(
+                        value: 200,
+                        prompt: "Pictured here and completed in 1937, this Art Deco suspension bridge spans the entrance to San Francisco Bay in \"International Orange\".",
+                        answer: "The Golden Gate Bridge",
+                        acceptableAnswers: ["Golden Gate Bridge", "Golden Gate"],
+                        media: ClueMedia(kind: .photo, caption: "LOOK AT THE MONITOR", wikipediaTitle: "Golden Gate Bridge")
+                    ),
                     Clue(value: 400, prompt: "Carved by the Colorado River, this Arizona gorge is roughly 277 miles long and over a mile deep.", answer: "The Grand Canyon", acceptableAnswers: ["Grand Canyon"]),
                     Clue(value: 600, prompt: "Designed by Eero Saarinen, this 630-foot stainless steel monument rises along the Mississippi River in St. Louis.", answer: "The Gateway Arch", acceptableAnswers: ["Gateway Arch", "St. Louis Arch"]),
                     Clue(value: 800, prompt: "Established in 1872 across Wyoming, Montana, and Idaho, this was the world's first national park.", answer: "Yellowstone", acceptableAnswers: ["Yellowstone National Park"], isDailyDouble: true),
-                    Clue(value: 1000, prompt: "Built by Frank Lloyd Wright over a Pennsylvania waterfall in 1935, this private residence is a masterpiece of organic architecture.", answer: "Fallingwater")
+                    Clue(
+                        value: 1000,
+                        prompt: "Seen here, this private residence built by Frank Lloyd Wright over a Pennsylvania waterfall in 1935 is a masterpiece of organic architecture.",
+                        answer: "Fallingwater",
+                        media: ClueMedia(kind: .photo, caption: "LOOK AT THE MONITOR", wikipediaTitle: "Fallingwater")
+                    )
                 ]
             ),
             TriviaCategory(
@@ -245,9 +306,25 @@ public enum BundledBoards {
                 id: "d2-world",
                 title: "WONDERS OF THE WORLD",
                 clues: [
-                    Clue(value: 400, prompt: "Built by Mughal emperor Shah Jahan in Agra as a mausoleum for his wife Mumtaz Mahal, this ivory-white marble structure shines along the Yamuna River.", answer: "The Taj Mahal", acceptableAnswers: ["Taj Mahal"]),
-                    Clue(value: 800, prompt: "High in the Peruvian Andes, this 15th-century Inca citadel was brought to international attention by Hiram Bingham in 1911.", answer: "Machu Picchu"),
-                    Clue(value: 1200, prompt: "Carved directly into rose-red sandstone cliffs in southern Jordan, this Nabataean archaeological city is famous for Al-Khazneh, the Treasury.", answer: "Petra"),
+                    Clue(
+                        value: 400,
+                        prompt: "Seen here, this ivory-white marble mausoleum along the Yamuna River in Agra was built by Mughal emperor Shah Jahan.",
+                        answer: "The Taj Mahal",
+                        acceptableAnswers: ["Taj Mahal"],
+                        media: ClueMedia(kind: .photo, caption: "LOOK AT THE MONITOR", wikipediaTitle: "Taj Mahal")
+                    ),
+                    Clue(
+                        value: 800,
+                        prompt: "Pictured here high in the Peruvian Andes, this 15th-century Inca citadel was brought to international attention by Hiram Bingham in 1911.",
+                        answer: "Machu Picchu",
+                        media: ClueMedia(kind: .photo, caption: "LOOK AT THE MONITOR", wikipediaTitle: "Machu Picchu")
+                    ),
+                    Clue(
+                        value: 1200,
+                        prompt: "Seen here carved directly into rose-red sandstone cliffs in southern Jordan, this Nabataean archaeological city is famous for Al-Khazneh, the Treasury.",
+                        answer: "Petra",
+                        media: ClueMedia(kind: .photo, caption: "LOOK AT THE MONITOR", wikipediaTitle: "Petra")
+                    ),
                     Clue(value: 1600, prompt: "This sprawling 12th-century temple complex in Cambodia is the largest religious monument in the world and appears on the nation's flag.", answer: "Angkor Wat", isDailyDouble: true),
                     Clue(value: 2000, prompt: "Of the Seven Wonders of the Ancient World, this Egyptian monument is the oldest and the only one still largely intact.", answer: "The Great Pyramid of Giza", acceptableAnswers: ["Great Pyramid", "Pyramids of Giza"])
                 ]

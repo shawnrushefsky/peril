@@ -43,8 +43,31 @@ public final class BoardGeneratorService: Sendable {
             let prompt: String?
             let answer: String?
             let acceptableAnswers: [String]?
+            let media: ClueMedia?
         }
         let categories: [GenCategory]
+    }
+
+    private static func sanitizeGeneratedMedia(_ media: ClueMedia?) -> ClueMedia? {
+        guard var m = media else { return nil }
+        switch m.kind {
+        case .photo:
+            let wiki = m.wikipediaTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let url = m.imageURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !wiki.isEmpty || url.hasPrefix("https://") else { return nil }
+            if m.caption?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+                m.caption = "LOOK AT THE MONITOR"
+            }
+            return m
+        case .audio:
+            let prompt = m.audioPrompt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let notes = m.melodyNotes?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !prompt.isEmpty || !notes.isEmpty else { return nil }
+            if m.caption?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+                m.caption = "LISTEN TO THIS"
+            }
+            return m
+        }
     }
 
     private struct GeneratedFinalPayload: Codable {
@@ -59,17 +82,20 @@ public final class BoardGeneratorService: Sendable {
         difficulty: String,
         extraInstructions: String,
         mode: BoardGenerationMode = .hybridCurated,
+        trulyRandom: Bool = false,
         bankCandidates: [BankClue] = [],
         config: LLMConfig?,
         onProgress: @escaping @Sendable (String) -> Void
     ) async throws -> GameBoard {
-        let cleanTheme = theme.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "General Knowledge Mix"
-            : theme.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedTheme = theme.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isRandom = trulyRandom || trimmedTheme.isEmpty || trimmedTheme.caseInsensitiveCompare("Truly Random") == .orderedSame
+        let cleanTheme = isRandom ? "Truly Random" : trimmedTheme
 
         // Bank-Only offline path if no LLM key is configured
         if mode == .bankOnly && (config == nil || config?.isConfigured == false) {
-            onProgress("Curating 61 pre-validated clues from local Question Bank...")
+            onProgress(isRandom
+                ? "Dealing 61 truly random pre-validated clues from local Question Bank..."
+                : "Curating 61 pre-validated clues from local Question Bank...")
             return try assembleLocalBankBoard(
                 candidates: bankCandidates,
                 theme: cleanTheme,
@@ -84,6 +110,7 @@ public final class BoardGeneratorService: Sendable {
         if mode == .fullAI || bankCandidates.count < 15 {
             return try await generateFullAIBoard(
                 theme: cleanTheme,
+                trulyRandom: isRandom,
                 difficulty: difficulty,
                 extraInstructions: extraInstructions,
                 config: config,
@@ -94,6 +121,7 @@ public final class BoardGeneratorService: Sendable {
         // Hybrid OR AI-Curated Bank-Only path!
         return try await generateCuratedBoard(
             theme: cleanTheme,
+            trulyRandom: isRandom,
             difficulty: difficulty,
             extraInstructions: extraInstructions,
             allowOriginalGapFill: (mode == .hybridCurated),
@@ -145,6 +173,7 @@ public final class BoardGeneratorService: Sendable {
 
     private func generateCuratedBoard(
         theme: String,
+        trulyRandom: Bool,
         difficulty: String,
         extraInstructions: String,
         allowOriginalGapFill: Bool,
@@ -162,6 +191,7 @@ public final class BoardGeneratorService: Sendable {
         let singleResult = try await curateRound(
             round: .single,
             theme: theme,
+            trulyRandom: trulyRandom,
             difficulty: difficulty,
             extraInstructions: extraInstructions,
             allowOriginalGapFill: allowOriginalGapFill,
@@ -190,6 +220,7 @@ public final class BoardGeneratorService: Sendable {
         let doubleResult = try await curateRound(
             round: .double,
             theme: theme,
+            trulyRandom: trulyRandom,
             difficulty: difficulty,
             extraInstructions: extraInstructions,
             allowOriginalGapFill: allowOriginalGapFill,
@@ -278,6 +309,7 @@ public final class BoardGeneratorService: Sendable {
     private func curateRound(
         round: RoundKind,
         theme: String,
+        trulyRandom: Bool,
         difficulty: String,
         extraInstructions: String,
         allowOriginalGapFill: Bool,
@@ -300,6 +332,10 @@ public final class BoardGeneratorService: Sendable {
             ? "PREFER selecting pre-validated clues from the catalog by setting \"bankId\". Polish \"prompt\" into crisp, authentic Jeopardy declarative style (an answer statement—NEVER a question with \"?\") while keeping the exact verified fact/answer. Only omit \"bankId\" and write an original declarative \"prompt\" + \"answer\" if the catalog lacks enough clues for a fresh category."
             : "EVERY clue MUST reference a valid \"bankId\" from the catalog below. Do NOT invent new clues or change factual answers. Group bank clues into clever ALL-CAPS category titles and ensure every \"prompt\" is phrased in crisp Jeopardy declarative style (a statement, NEVER a question ending in \"?\")."
 
+        let themeGuidance = trulyRandom
+            ? "- TRULY RANDOM EPISODE: There is NO overarching theme! Pick 6 wildly varied, completely unrelated classic Jeopardy categories at random (mixing history, pop culture, science, geography, food, music, wordplay, oddball trivia)."
+            : "- Treat the user's theme/topics as a LOOSE CREATIVE INSPIRATION — NOT a rigid checklist or literal category list! Riff freely on unexpected sub-angles, adjacent subjects, pop-culture twists, wordplay categories, and a couple of fun wildcard categories so the board feels like an authentic, varied Jeopardy episode rather than literal copies of the prompt words."
+
         let uniquenessRule: String
         if !avoidCategoryTitles.isEmpty {
             let listed = avoidCategoryTitles.joined(separator: ", ")
@@ -319,12 +355,16 @@ public final class BoardGeneratorService: Sendable {
         Build 6 punchy ALL-CAPS categories with 5 escalating clues each (\(valuesList)) for \(round.displayTitle).
         \(gapRule)
         Rules:
-        - Treat the user's theme/topics as a LOOSE CREATIVE INSPIRATION — NOT a rigid checklist or literal category list! Riff freely on unexpected sub-angles, adjacent subjects, pop-culture twists, wordplay categories, and a couple of fun wildcard categories so the board feels like an authentic, varied Jeopardy episode rather than literal copies of the prompt words.
+        \(themeGuidance)
         - EVERY clue prompt MUST be written as a declarative statement (the "answer" presented on screen so contestants respond in the form of a question like "What is...?" or "Who is...?"). NEVER phrase a clue as a question or end it with "?".
         \(uniquenessRule)
         - ZERO DUPLICATE ANSWERS: Every single clue across the entire board MUST have a completely unique canonical answer—NEVER use the same person, place, title, or answer twice in this round or repeat any answer from Single Peril!
         - Never reuse the same bankId twice.
         - Order the 5 clues in each category from easiest (\(values[0])) to hardest (\(values[4])).
+        - OCCASIONAL PHOTO OR MUSICAL CLUES (1-2 clues total in this round, optional):
+          * For a visual landmark, painting, animal, planet, or musical instrument with NO text spoilers in the image (NEVER movie posters, book covers, or logos with text!), you may set `"media": {"kind":"photo","caption":"LOOK AT THE MONITOR","wikipediaTitle":"<exact English Wikipedia article title>"}` and begin the clue with `"Seen here, ..."` or `"Pictured here, ..."`.
+          * For a musical/sound clue, you may set `"media": {"kind":"audio","caption":"LISTEN TO THIS","audioPrompt":"<5-second instrumental/sound description>","melodyNotes":"<optional public-domain note string like 'G4:0.2,G4:0.2,G4:0.2,Eb4:0.85'>","melodyInstrument":"piano|strings|brass|organ|chimes"}` and begin with `"Listen to this..."`.
+          * Leave `"media": null` on all other clues.
         - If a category is wordplay or letter-constrained (e.g. "\"PER\"-FECT WORDS", "BEFORE & AFTER", "4-LETTER WORDS"), include a crisp "subtitle" explaining the rule for the host to announce during category intros (e.g. "Each correct response contains the letters P, E, R."). Otherwise omit "subtitle" or set it to null.
         Return ONLY valid JSON:
         {
@@ -333,7 +373,7 @@ public final class BoardGeneratorService: Sendable {
               "title": "CLEVER CATEGORY TITLE",
               "subtitle": null,
               "clues": [
-                {"bankId": "<id or null>", "value": \(values[0]), "prompt": "<optional polished clue>", "answer": "<only if bankId is null>", "acceptableAnswers": []}
+                {"bankId": "<id or null>", "value": \(values[0]), "prompt": "<optional polished clue>", "answer": "<only if bankId is null>", "acceptableAnswers": [], "media": null}
               ]
             }
           ]
@@ -347,9 +387,12 @@ public final class BoardGeneratorService: Sendable {
         let avoidAnsNote = avoidAnswerLabels.isEmpty
             ? ""
             : "\nDO NOT REUSE ANY OF THESE ALREADY-USED ANSWERS: \(avoidAnswerLabels.joined(separator: ", "))"
+        let themeLine = trulyRandom
+            ? "Mode: TRULY RANDOM (no overarching theme — choose 6 eclectic, unrelated categories!)"
+            : "General Theme Inspiration (loose guide, not strict requirements): \(theme)"
         let userPrompt = """
         Round: \(round.displayTitle)
-        General Theme Inspiration (loose guide, not strict requirements): \(theme)
+        \(themeLine)
         Difficulty: \(difficulty)\(notes)\(avoidNote)\(avoidAnsNote)
         Pre-Validated Clue Catalog:
         \(catalogLines)
@@ -410,7 +453,8 @@ public final class BoardGeneratorService: Sendable {
                                 value: expectedVal,
                                 prompt: finalPrompt,
                                 answer: verified.answer,
-                                acceptableAnswers: g.acceptableAnswers ?? []
+                                acceptableAnswers: g.acceptableAnswers ?? [],
+                                media: Self.sanitizeGeneratedMedia(g.media)
                             )
                         }
                     } else if allowOriginalGapFill,
@@ -424,7 +468,8 @@ public final class BoardGeneratorService: Sendable {
                                 value: expectedVal,
                                 prompt: OpenTriviaService.toJeopardyClue(p),
                                 answer: a,
-                                acceptableAnswers: g.acceptableAnswers ?? []
+                                acceptableAnswers: g.acceptableAnswers ?? [],
+                                media: Self.sanitizeGeneratedMedia(g.media)
                             )
                         }
                     }
@@ -487,6 +532,7 @@ public final class BoardGeneratorService: Sendable {
 
     private func generateFullAIBoard(
         theme: String,
+        trulyRandom: Bool,
         difficulty: String,
         extraInstructions: String,
         config: LLMConfig,
@@ -497,6 +543,7 @@ public final class BoardGeneratorService: Sendable {
         var singleCategories = try await generateRound(
             round: .single,
             theme: theme,
+            trulyRandom: trulyRandom,
             difficulty: difficulty,
             extraInstructions: extraInstructions,
             avoidCategoryTitles: [],
@@ -510,6 +557,7 @@ public final class BoardGeneratorService: Sendable {
         var doubleCategories = try await generateRound(
             round: .double,
             theme: theme,
+            trulyRandom: trulyRandom,
             difficulty: difficulty,
             extraInstructions: extraInstructions,
             avoidCategoryTitles: singleTitles,
@@ -522,7 +570,7 @@ public final class BoardGeneratorService: Sendable {
         onProgress("Writing Final Peril & placing Daily Doubles...")
 
         let finalMeta = try await generateFinal(
-            theme: theme,
+            theme: trulyRandom ? "Eclectic General Trivia" : theme,
             difficulty: difficulty,
             extraInstructions: extraInstructions,
             avoidCategoryTitles: allTitles,
@@ -534,8 +582,8 @@ public final class BoardGeneratorService: Sendable {
         placeDailyDoubles(in: &doubleCategories, count: 2)
 
         return GameBoard(
-            title: finalMeta.title?.isEmpty == false ? finalMeta.title! : "\(theme) Peril",
-            description: finalMeta.description?.isEmpty == false ? finalMeta.description! : "AI-crafted \(difficulty) board on \(theme).",
+            title: finalMeta.title?.isEmpty == false ? finalMeta.title! : (trulyRandom ? "Random Mix Peril" : "\(theme) Peril"),
+            description: finalMeta.description?.isEmpty == false ? finalMeta.description! : "AI-crafted \(difficulty) board.",
             difficulty: difficulty,
             isBundled: false,
             createdAt: Date(),
@@ -548,6 +596,7 @@ public final class BoardGeneratorService: Sendable {
     private func generateRound(
         round: RoundKind,
         theme: String,
+        trulyRandom: Bool,
         difficulty: String,
         extraInstructions: String,
         avoidCategoryTitles: [String] = [],
@@ -557,6 +606,10 @@ public final class BoardGeneratorService: Sendable {
         let values = round.baseValues
         let valuesList = values.map { "$\($0)" }.joined(separator: ", ")
 
+        let themeGuidance = trulyRandom
+            ? "- TRULY RANDOM EPISODE: There is NO overarching theme! Pick 6 wildly varied, completely unrelated classic Jeopardy categories at random (mixing history, pop culture, science, geography, food, music, wordplay, oddball trivia)."
+            : "- Treat the user's theme/topics as a LOOSE CREATIVE INSPIRATION — NOT a rigid checklist or literal category list! Riff freely on clever sub-angles, adjacent topics, playful wordplay categories (like quoted letters, Before & After, or Rhyme Time), and fresh surprise angles so the show feels richly varied."
+
         let uniquenessRule = avoidCategoryTitles.isEmpty
             ? "- Make all 6 categories clearly distinct with zero topic overlap."
             : "- STRICT ROUND UNIQUENESS: Single Peril ALREADY used these 6 categories: [\(avoidCategoryTitles.joined(separator: ", "))]. Every Double Peril category MUST explore a completely different subject, sub-topic, or wordplay theme—NEVER repeat or create a \"More X / Part 2\" version of any Single Peril category!"
@@ -565,7 +618,7 @@ public final class BoardGeneratorService: Sendable {
         You are a head writer for "Peril!", a classic Jeopardy-style trivia show.
         Write 6 clever, crisp, distinct categories with 5 escalating clues each (values: \(valuesList)).
         Rules:
-        - Treat the user's theme/topics as a LOOSE CREATIVE INSPIRATION — NOT a rigid checklist or literal category list! Riff freely on clever sub-angles, adjacent topics, playful wordplay categories (like quoted letters, Before & After, or Rhyme Time), and fresh surprise angles so the show feels richly varied.
+        \(themeGuidance)
         - Every clue is written as a declarative statement (the "answer") that contestants respond to with a question ("What is ...?").
         - Every "answer" field must be the concise canonical answer (e.g. "Paris", "The Magna Carta", "Alan Turing")—do NOT include "What is".
         - Ensure 100% factual accuracy and unambiguous answers.
@@ -573,6 +626,10 @@ public final class BoardGeneratorService: Sendable {
         \(uniquenessRule)
         - Categories should have punchy ALL-CAPS titles (2-4 words).
         - Clues must escalate genuinely in difficulty from row 1 to row 5.
+        - OCCASIONAL PHOTO OR MUSICAL CLUES (1-2 clues total in this round, optional):
+          * For a visual landmark, painting, animal, planet, or instrument with NO text spoilers in the image (NEVER movie posters, book covers, or logos with text!), set `"media": {"kind":"photo","caption":"LOOK AT THE MONITOR","wikipediaTitle":"<exact English Wikipedia article title>"}` and begin with `"Seen here, ..."` or `"Pictured here, ..."`.
+          * For a musical/sound clue, set `"media": {"kind":"audio","caption":"LISTEN TO THIS","audioPrompt":"<5-second instrumental/sound description>","melodyNotes":"<optional public-domain melody like 'G4:0.2,G4:0.2,G4:0.2,Eb4:0.85'>","melodyInstrument":"piano|strings|brass|organ|chimes"}` and begin with `"Listen to this..."`.
+          * Leave `"media": null` on all other clues.
         - If a category uses wordplay or letter rules (like quoted letters, Before & After, or Rhyme Time), include a concise "subtitle" explaining the rule for the host to announce during category intros (spell out short letter sequences with commas, e.g. "P, E, R").
         Return ONLY valid JSON matching:
         {
@@ -581,7 +638,7 @@ public final class BoardGeneratorService: Sendable {
               "title": "CATEGORY TITLE",
               "subtitle": null,
               "clues": [
-                {"value": \(values[0]), "prompt": "...", "answer": "...", "acceptableAnswers": ["..."]}
+                {"value": \(values[0]), "prompt": "...", "answer": "...", "acceptableAnswers": ["..."], "media": null}
               ]
             }
           ]
@@ -595,9 +652,12 @@ public final class BoardGeneratorService: Sendable {
         let avoidAnsLine = avoidAnswers.isEmpty
             ? ""
             : "\nDO NOT REUSE ANY OF THESE ALREADY-USED ANSWERS: \(avoidAnswers.joined(separator: ", "))"
+        let themeLine = trulyRandom
+            ? "Mode: TRULY RANDOM (no overarching theme — choose 6 eclectic, completely unrelated categories!)"
+            : "General Theme Inspiration (loose guide, not strict requirements): \(theme)"
         let userPrompt = """
         Round: \(round.displayTitle)
-        General Theme Inspiration (loose guide, not strict requirements): \(theme)
+        \(themeLine)
         Difficulty: \(difficulty)\(notes)\(avoidLine)\(avoidAnsLine)
         Generate exactly 6 fresh categories with 5 clues each (30 clues total, 30 unique answers).
         """
@@ -606,7 +666,7 @@ public final class BoardGeneratorService: Sendable {
             systemPrompt: systemPrompt,
             userPrompt: userPrompt,
             config: config,
-            temperature: 0.7,
+            temperature: trulyRandom ? 0.85 : 0.7,
             maxTokens: 8192
         )
 
@@ -624,7 +684,8 @@ public final class BoardGeneratorService: Sendable {
                         value: expectedValue,
                         prompt: OpenTriviaService.toJeopardyClue(c.prompt ?? "Bonus clue in \(cat.title)."),
                         answer: c.answer ?? cat.title,
-                        acceptableAnswers: c.acceptableAnswers ?? []
+                        acceptableAnswers: c.acceptableAnswers ?? [],
+                        media: Self.sanitizeGeneratedMedia(c.media)
                     )
                 } else {
                     return Clue(
