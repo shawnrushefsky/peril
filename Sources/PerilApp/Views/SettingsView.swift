@@ -15,6 +15,7 @@ public struct SettingsView: View {
     @State private var isTestingVoice = false
     @State private var isTestingLLM = false
     @State private var isFetchingModels = false
+    @State private var localServerReachable: Bool? = nil
     @State private var isGeneratingAudioPack = false
     @State private var audioPackStatus: String?
     @State private var customCuePresence: [SoundCue: Bool] = [:]
@@ -71,7 +72,10 @@ public struct SettingsView: View {
         }
         .preferredColorScheme(.dark)
         .frame(width: 810, height: 650)
-        .onAppear { refreshCacheStats() }
+        .onAppear {
+            refreshCacheStats()
+            if settings.llmProvider.isLocal { probeActiveLocalServer() }
+        }
     }
 
     private func refreshCacheStats() {
@@ -249,13 +253,15 @@ public struct SettingsView: View {
             Section("Answer Judging & Board Generation LLM") {
                 Picker("Active LLM Provider", selection: $settings.llmProvider) {
                     ForEach(LLMProviderKind.allCases) { p in
-                        Text(p.displayName).tag(p)
+                        Text(p.shortLabel).tag(p)
                     }
                 }
                 .pickerStyle(.segmented)
-                .onChange(of: settings.llmProvider) { _, _ in
+                .onChange(of: settings.llmProvider) { _, newProvider in
                     fetchedModels = []
                     llmStatus = nil
+                    localServerReachable = nil
+                    if newProvider.isLocal { probeActiveLocalServer() }
                 }
 
                 if settings.llmProvider == .gemini {
@@ -288,6 +294,22 @@ public struct SettingsView: View {
                             .font(.callout.bold())
                     }
                     modelFieldRow(binding: $settings.anthropicModel, label: "Anthropic Model")
+                } else if settings.llmProvider == .ollama {
+                    localProviderControls(
+                        provider: .ollama,
+                        urlBinding: $settings.ollamaBaseURL,
+                        modelBinding: $settings.ollamaModel,
+                        defaultURL: "http://127.0.0.1:11434",
+                        setupHint: "Runs 100% locally with zero API key. Launch Ollama (or run `ollama serve`), pull a fast model like `ollama pull llama3.2` or `qwen3:8b`, then click Scan Models."
+                    )
+                } else if settings.llmProvider == .lmStudio {
+                    localProviderControls(
+                        provider: .lmStudio,
+                        urlBinding: $settings.lmStudioBaseURL,
+                        modelBinding: $settings.lmStudioModel,
+                        defaultURL: "http://127.0.0.1:1234/v1",
+                        setupHint: "Runs 100% locally with zero API key. Open LM Studio → Developer tab → load any GGUF/MLX chat model → click Start Server, then click Scan Models."
+                    )
                 } else {
                     HStack(spacing: 6) {
                         Text("Presets:").font(.caption).foregroundStyle(.secondary)
@@ -303,11 +325,6 @@ public struct SettingsView: View {
                         Button("Groq") {
                             settings.customLLMBaseURL = "https://api.groq.com/openai/v1"
                             settings.customLLMModel = "llama-3.3-70b-versatile"
-                            settings.customLLMAuthStyle = .bearer
-                        }
-                        Button("Ollama") {
-                            settings.customLLMBaseURL = "http://localhost:11434/v1"
-                            settings.customLLMModel = "llama3.2"
                             settings.customLLMAuthStyle = .bearer
                         }
                     }
@@ -405,6 +422,92 @@ public struct SettingsView: View {
         .formStyle(.grouped)
     }
 
+    @ViewBuilder
+    private func localProviderControls(
+        provider: LLMProviderKind,
+        urlBinding: Binding<String>,
+        modelBinding: Binding<String>,
+        defaultURL: String,
+        setupHint: String
+    ) -> some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(localServerReachable == true ? Color.green : (localServerReachable == false ? Color.orange : Color.secondary))
+                .frame(width: 9, height: 9)
+            Text(
+                localServerReachable == true
+                ? "\(provider.shortLabel) Server Connected (\(fetchedModels.count) model\(fetchedModels.count == 1 ? "" : "s"))"
+                : (localServerReachable == false ? "\(provider.shortLabel) Not Running" : "Checking local server...")
+            )
+            .font(.callout.bold())
+            Spacer()
+            Link(provider.apiKeyLinkLabel, destination: provider.apiKeyURL)
+                .font(.caption.bold())
+        }
+
+        HStack {
+            TextField("\(provider.shortLabel) Server URL", text: urlBinding)
+            Button("Default") { urlBinding.wrappedValue = defaultURL }
+                .controlSize(.small)
+        }
+
+        HStack {
+            TextField("\(provider.shortLabel) Model", text: modelBinding)
+            Button(isFetchingModels ? "Scanning..." : "Scan Models") {
+                probeActiveLocalServer()
+            }
+            .disabled(isFetchingModels)
+        }
+
+        if provider == .ollama {
+            HStack(spacing: 6) {
+                Text("Popular:").font(.caption).foregroundStyle(.secondary)
+                Button("llama3.2") { settings.ollamaModel = "llama3.2" }
+                Button("qwen3:8b") { settings.ollamaModel = "qwen3:8b" }
+                Button("gemma3:12b") { settings.ollamaModel = "gemma3:12b" }
+                Button("mistral") { settings.ollamaModel = "mistral" }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+
+        Text(setupHint + " Tip: Pair with Apple On-Device Speech (STT) + the bundled 6,106-clue offline bank for a 100% private, $0 setup.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+    }
+
+    private func probeActiveLocalServer() {
+        let provider = settings.llmProvider
+        guard provider.isLocal else { return }
+        let baseURL = (provider == .ollama) ? settings.ollamaBaseURL : settings.lmStudioBaseURL
+        isFetchingModels = true
+        localServerReachable = nil
+        Task {
+            let probe = await llmClient.probeLocalServer(provider: provider, baseURL: baseURL)
+            await MainActor.run {
+                isFetchingModels = false
+                localServerReachable = probe.reachable
+                fetchedModels = probe.models
+                if probe.reachable {
+                    if let first = probe.models.first {
+                        let current = (provider == .ollama) ? settings.ollamaModel : settings.lmStudioModel
+                        if current.isEmpty || current == "local-model" || !probe.models.contains(current) {
+                            if provider == .ollama { settings.ollamaModel = first }
+                            else { settings.lmStudioModel = first }
+                        }
+                    }
+                    llmStatus = probe.models.isEmpty
+                        ? "Connected to \(provider.shortLabel), but no models are loaded yet."
+                        : "Loaded \(probe.models.count) local \(provider.shortLabel) model\(probe.models.count == 1 ? "" : "s")."
+                } else {
+                    llmStatus = provider == .ollama
+                        ? "Ollama not detected at \(baseURL). Start Ollama (or run `ollama serve`) and click Scan Models."
+                        : "LM Studio not detected at \(baseURL). Open LM Studio → Developer tab → Start Server and click Scan Models."
+                }
+            }
+        }
+    }
+
     private func modelFieldRow(binding: Binding<String>, label: String) -> some View {
         HStack {
             TextField(label, text: binding)
@@ -420,6 +523,8 @@ public struct SettingsView: View {
         case .gemini: return $settings.geminiModel
         case .openai: return $settings.openAIModel
         case .anthropic: return $settings.anthropicModel
+        case .ollama: return $settings.ollamaModel
+        case .lmStudio: return $settings.lmStudioModel
         case .custom: return $settings.customLLMModel
         }
     }

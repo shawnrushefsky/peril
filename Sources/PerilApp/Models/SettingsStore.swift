@@ -9,6 +9,10 @@ private struct PersistedSettings: Codable {
     var openAIModel: String?
     var anthropicAPIKey: String?
     var anthropicModel: String?
+    var ollamaBaseURL: String?
+    var ollamaModel: String?
+    var lmStudioBaseURL: String?
+    var lmStudioModel: String?
     var customLLMBaseURL: String?
     var customLLMAPIKey: String?
     var customLLMModel: String?
@@ -65,6 +69,10 @@ public final class SettingsStore: ObservableObject {
     @Published public var openAIModel: String { didSet { save() } }
     @Published public var anthropicAPIKey: String { didSet { save() } }
     @Published public var anthropicModel: String { didSet { save() } }
+    @Published public var ollamaBaseURL: String { didSet { save() } }
+    @Published public var ollamaModel: String { didSet { save() } }
+    @Published public var lmStudioBaseURL: String { didSet { save() } }
+    @Published public var lmStudioModel: String { didSet { save() } }
     @Published public var customLLMBaseURL: String { didSet { save() } }
     @Published public var customLLMAPIKey: String { didSet { save() } }
     @Published public var customLLMModel: String { didSet { save() } }
@@ -158,6 +166,11 @@ public final class SettingsStore: ObservableObject {
         let loadedAnthropicModel = str(disk?.anthropicModel, "peril.anthropicModel", LLMProviderKind.anthropic.defaultModel)
         self.anthropicModel = (loadedAnthropicModel == "claude-sonnet-4-20250514") ? LLMProviderKind.anthropic.defaultModel : loadedAnthropicModel
 
+        self.ollamaBaseURL = str(disk?.ollamaBaseURL, "peril.ollamaBaseURL", env["OLLAMA_HOST"] ?? "http://127.0.0.1:11434")
+        self.ollamaModel = str(disk?.ollamaModel, "peril.ollamaModel", LLMProviderKind.ollama.defaultModel)
+        self.lmStudioBaseURL = str(disk?.lmStudioBaseURL, "peril.lmStudioBaseURL", env["LM_STUDIO_URL"] ?? "http://127.0.0.1:1234/v1")
+        self.lmStudioModel = str(disk?.lmStudioModel, "peril.lmStudioModel", LLMProviderKind.lmStudio.defaultModel)
+
         self.customLLMBaseURL = str(disk?.customLLMBaseURL, "peril.customLLMBaseURL", env["BASETEN_BASE_URL"] ?? "https://inference.baseten.co/v1")
         self.customLLMAPIKey = str(disk?.customLLMAPIKey, "peril.customLLMAPIKey", env["BASETEN_API_KEY"] ?? "")
         self.customLLMModel = str(disk?.customLLMModel, "peril.customLLMModel", LLMProviderKind.custom.defaultModel)
@@ -219,6 +232,10 @@ public final class SettingsStore: ObservableObject {
             openAIModel: openAIModel,
             anthropicAPIKey: anthropicAPIKey,
             anthropicModel: anthropicModel,
+            ollamaBaseURL: ollamaBaseURL,
+            ollamaModel: ollamaModel,
+            lmStudioBaseURL: lmStudioBaseURL,
+            lmStudioModel: lmStudioModel,
             customLLMBaseURL: customLLMBaseURL,
             customLLMAPIKey: customLLMAPIKey,
             customLLMModel: customLLMModel,
@@ -272,6 +289,7 @@ public final class SettingsStore: ObservableObject {
         case .gemini: return geminiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
         case .openai: return openAIAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
         case .anthropic: return anthropicAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        case .ollama, .lmStudio: return ""
         case .custom: return customLLMAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
         }
     }
@@ -281,28 +299,43 @@ public final class SettingsStore: ObservableObject {
         case .gemini: return geminiModel.isEmpty ? LLMProviderKind.gemini.defaultModel : geminiModel
         case .openai: return openAIModel.isEmpty ? LLMProviderKind.openai.defaultModel : openAIModel
         case .anthropic: return anthropicModel.isEmpty ? LLMProviderKind.anthropic.defaultModel : anthropicModel
+        case .ollama: return ollamaModel.isEmpty ? LLMProviderKind.ollama.defaultModel : ollamaModel
+        case .lmStudio: return lmStudioModel.isEmpty ? LLMProviderKind.lmStudio.defaultModel : lmStudioModel
         case .custom: return customLLMModel.isEmpty ? LLMProviderKind.custom.defaultModel : customLLMModel
         }
     }
 
     public var hasConfiguredLLM: Bool {
-        if llmProvider == .custom {
+        switch llmProvider {
+        case .ollama:
+            return !ollamaBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .lmStudio:
+            return !lmStudioBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .custom:
             let url = customLLMBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
             if url.hasPrefix("http://localhost") || url.hasPrefix("http://127.0.0.1") {
                 return !url.isEmpty
             }
             return !url.isEmpty && !activeLLMAPIKey.isEmpty
+        case .gemini, .openai, .anthropic:
+            return !activeLLMAPIKey.isEmpty
         }
-        return !activeLLMAPIKey.isEmpty
     }
 
     public func makeActiveLLMConfig() -> LLMConfig {
-        LLMConfig(
+        let baseURL: String?
+        switch llmProvider {
+        case .ollama: baseURL = ollamaBaseURL
+        case .lmStudio: baseURL = lmStudioBaseURL
+        case .custom: baseURL = customLLMBaseURL
+        default: baseURL = nil
+        }
+        return LLMConfig(
             provider: llmProvider,
             apiKey: activeLLMAPIKey,
             model: activeLLMModel,
-            customBaseURL: customLLMBaseURL,
-            customAuthStyle: customLLMAuthStyle
+            customBaseURL: baseURL,
+            customAuthStyle: llmProvider.isLocal ? .bearer : customLLMAuthStyle
         )
     }
 

@@ -635,4 +635,21 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertNil(normal.resolvedRuleNote)
         XCTAssertEqual(normal.spokenIntroduction, "WORLD CAPITALS")
     }
+
+    func testNativeOllamaAndLMStudioLocalProviders() throws {
+        // Both local providers work with ZERO API key
+        let ollamaCfg = LLMConfig(provider: .ollama, apiKey: "", model: "llama3.2", customBaseURL: "http://127.0.0.1:11434")
+        let lmCfg = LLMConfig(provider: .lmStudio, apiKey: "", model: "local-model", customBaseURL: "http://127.0.0.1:1234/v1")
+        XCTAssertTrue(ollamaCfg.isConfigured)
+        XCTAssertTrue(lmCfg.isConfigured)
+        XCTAssertTrue(LLMProviderKind.ollama.isLocal)
+        XCTAssertTrue(LLMProviderKind.lmStudio.isLocal)
+        XCTAssertFalse(LLMProviderKind.gemini.isLocal)
+
+        // Endpoint URL normalization (with and without http:// or /v1)
+        XCTAssertEqual(try LLMClient.resolveChatCompletionsURL(from: "127.0.0.1:11434").absoluteString, "http://127.0.0.1:11434/v1/chat/completions")
+        XCTAssertEqual(try LLMClient.resolveOllamaTagsURL(from: "http://127.0.0.1:11434/v1").absoluteString, "http://127.0.0.1:11434/api/tags")
+        XCTAssertEqual(try LLMClient.resolveChatCompletionsURL(from: "http://127.0.0.1:1234/v1").absoluteString, "http://127.0.0.1:1234/v1/chat/completions")
+        XCTAssertEqual(try LLMClient.resolveModelsURL(from: "http://127.0.0.1:1234/v1").absoluteString, "http://127.0.0.1:1234/v1/models")
+    }
 }

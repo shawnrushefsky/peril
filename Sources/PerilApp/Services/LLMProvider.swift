@@ -22,6 +22,10 @@ public struct LLMConfig: Sendable {
     }
 
     public var isConfigured: Bool {
+        if provider.isLocal {
+            let url = (customBaseURL ?? provider.defaultBaseURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return !url.isEmpty
+        }
         if provider == .custom {
             guard let url = customBaseURL, !url.isEmpty else { return false }
             if url.hasPrefix("http://localhost") || url.hasPrefix("http://127.0.0.1") { return true }
@@ -93,6 +97,45 @@ public final class LLMClient: Sendable {
                 temperature: temperature,
                 maxTokens: maxTokens,
                 expectJSON: true
+            )
+        case .ollama:
+            let base = (config.customBaseURL?.isEmpty == false) ? config.customBaseURL! : (LLMProviderKind.ollama.defaultBaseURL ?? "http://127.0.0.1:11434")
+            let endpoint = try Self.resolveChatCompletionsURL(from: base)
+            raw = try await callOpenAICompatible(
+                endpointURL: endpoint,
+                authStyle: .bearer,
+                systemPrompt: systemPrompt,
+                userPrompt: userPrompt,
+                config: config,
+                temperature: temperature,
+                maxTokens: maxTokens,
+                expectJSON: true
+            )
+        case .lmStudio:
+            let base = (config.customBaseURL?.isEmpty == false) ? config.customBaseURL! : (LLMProviderKind.lmStudio.defaultBaseURL ?? "http://127.0.0.1:1234/v1")
+            let endpoint = try Self.resolveChatCompletionsURL(from: base)
+            // LM Studio often rejects `response_format: {"type": "json_object"}` (requiring json_schema); prompt-enforced JSON + extractJSON works cleanly on all loaded GGUF/MLX models!
+            var effectiveConfig = config
+            if effectiveConfig.model.isEmpty || effectiveConfig.model == "local-model" {
+                if let discovered = try? await fetchAvailableModels(config: config), let first = discovered.first {
+                    effectiveConfig = LLMConfig(
+                        provider: .lmStudio,
+                        apiKey: config.apiKey,
+                        model: first,
+                        customBaseURL: base,
+                        customAuthStyle: .bearer
+                    )
+                }
+            }
+            raw = try await callOpenAICompatible(
+                endpointURL: endpoint,
+                authStyle: .bearer,
+                systemPrompt: systemPrompt,
+                userPrompt: userPrompt,
+                config: effectiveConfig,
+                temperature: temperature,
+                maxTokens: maxTokens,
+                expectJSON: false
             )
         case .custom:
             let endpoint = try Self.resolveChatCompletionsURL(from: config.customBaseURL ?? "")
@@ -174,11 +217,47 @@ public final class LLMClient: Sendable {
             request = URLRequest(url: URL(string: "https://api.anthropic.com/v1/models")!)
             request.setValue(config.apiKey, forHTTPHeaderField: "x-api-key")
             request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        case .ollama:
+            let base = (config.customBaseURL?.isEmpty == false) ? config.customBaseURL! : "http://127.0.0.1:11434"
+            // Try OpenAI-compatible /v1/models first, then fall back to native Ollama /api/tags
+            if let v1URL = try? Self.resolveModelsURL(from: base),
+               let v1Models = try? await fetchModelsArray(from: v1URL, timeout: 5), !v1Models.isEmpty {
+                return v1Models
+            }
+            let tagsURL = try Self.resolveOllamaTagsURL(from: base)
+            var tagsReq = URLRequest(url: tagsURL)
+            tagsReq.httpMethod = "GET"
+            tagsReq.timeoutInterval = 6
+            let (tagsData, tagsResp) = try await performLocalAwareRequest(tagsReq, provider: .ollama, baseURL: base)
+            guard let http = tagsResp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                throw LLMError.httpError((tagsResp as? HTTPURLResponse)?.statusCode ?? 0, String(data: tagsData, encoding: .utf8) ?? "")
+            }
+            if let root = try JSONSerialization.jsonObject(with: tagsData) as? [String: Any],
+               let modelsArr = root["models"] as? [[String: Any]] {
+                return modelsArr.compactMap { $0["name"] as? String }.sorted()
+            }
+            return []
+        case .lmStudio:
+            let base = (config.customBaseURL?.isEmpty == false) ? config.customBaseURL! : "http://127.0.0.1:1234/v1"
+            let modelsURL = try Self.resolveModelsURL(from: base)
+            var lmReq = URLRequest(url: modelsURL)
+            lmReq.httpMethod = "GET"
+            lmReq.timeoutInterval = 6
+            let (lmData, lmResp) = try await performLocalAwareRequest(lmReq, provider: .lmStudio, baseURL: base)
+            guard let http = lmResp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                throw LLMError.httpError((lmResp as? HTTPURLResponse)?.statusCode ?? 0, String(data: lmData, encoding: .utf8) ?? "")
+            }
+            if let root = try JSONSerialization.jsonObject(with: lmData) as? [String: Any],
+               let dataArr = root["data"] as? [[String: Any]] {
+                let all = dataArr.compactMap { $0["id"] as? String }
+                // Put chat/instruct models ahead of embedding models
+                let chat = all.filter { !$0.lowercased().contains("embed") }.sorted()
+                return chat.isEmpty ? all.sorted() : chat
+            }
+            return []
         case .custom:
-            let chatURL = try Self.resolveChatCompletionsURL(from: config.customBaseURL ?? "")
-            let modelsStr = chatURL.absoluteString.replacingOccurrences(of: "/chat/completions", with: "/models")
-            guard let url = URL(string: modelsStr) else { throw LLMError.invalidResponse("Invalid models URL") }
-            request = URLRequest(url: url)
+            let modelsURL = try Self.resolveModelsURL(from: config.customBaseURL ?? "")
+            request = URLRequest(url: modelsURL)
             config.customAuthStyle.apply(key: config.apiKey, to: &request)
         }
 
@@ -207,6 +286,71 @@ public final class LLMClient: Sendable {
             }.sorted()
         }
         return []
+    }
+
+    /// Fast non-throwing health check for local Ollama / LM Studio servers (used for live status lamps in Settings).
+    public func probeLocalServer(provider: LLMProviderKind, baseURL: String) async -> (reachable: Bool, models: [String]) {
+        guard provider.isLocal else { return (false, []) }
+        let cfg = LLMConfig(provider: provider, apiKey: "", model: provider.defaultModel, customBaseURL: baseURL)
+        do {
+            let models = try await fetchAvailableModels(config: cfg)
+            return (true, models)
+        } catch {
+            return (false, [])
+        }
+    }
+
+    private func fetchModelsArray(from url: URL, timeout: TimeInterval) async throws -> [String] {
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = timeout
+        let (data, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let dataArr = root["data"] as? [[String: Any]] else {
+            return []
+        }
+        return dataArr.compactMap { $0["id"] as? String }.sorted()
+    }
+
+    private func performLocalAwareRequest(_ request: URLRequest, provider: LLMProviderKind, baseURL: String) async throws -> (Data, URLResponse) {
+        do {
+            return try await session.data(for: request)
+        } catch {
+            if provider == .ollama {
+                throw LLMError.invalidResponse("Ollama isn't reachable at \(baseURL). Launch the Ollama app (or run `ollama serve`) and try again.")
+            } else if provider == .lmStudio {
+                throw LLMError.invalidResponse("LM Studio isn't reachable at \(baseURL). Open LM Studio → Developer tab → load a model & click Start Server.")
+            }
+            throw error
+        }
+    }
+
+    /// Normalizes a local or custom base URL into its `/models` endpoint URL.
+    public static func resolveModelsURL(from raw: String) throws -> URL {
+        let chatURL = try resolveChatCompletionsURL(from: raw)
+        let str = chatURL.absoluteString.replacingOccurrences(of: "/chat/completions", with: "/models")
+        guard let url = URL(string: str) else {
+            throw LLMError.invalidResponse("Invalid models URL: \(str)")
+        }
+        return url
+    }
+
+    /// Normalizes an Ollama host URL (e.g. `http://127.0.0.1:11434` or `http://localhost:11434/v1`) into `/api/tags`.
+    public static func resolveOllamaTagsURL(from raw: String) throws -> URL {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if trimmed.hasSuffix("/v1/chat/completions") {
+            trimmed = String(trimmed.dropLast("/v1/chat/completions".count))
+        } else if trimmed.hasSuffix("/v1") {
+            trimmed = String(trimmed.dropLast("/v1".count))
+        }
+        if !trimmed.hasPrefix("http://") && !trimmed.hasPrefix("https://") {
+            trimmed = "http://\(trimmed)"
+        }
+        guard let url = URL(string: "\(trimmed)/api/tags") else {
+            throw LLMError.invalidResponse("Invalid Ollama URL: \(trimmed)")
+        }
+        return url
     }
 
     public func transcribeWithGemini(
@@ -273,9 +417,12 @@ public final class LLMClient: Sendable {
     /// Accepts either a base URL (`https://inference.baseten.co/v1`, `https://model-xyz.api.baseten.co/environments/production/sync/v1`,
     /// `http://localhost:11434/v1`) OR a full `/chat/completions` endpoint URL.
     public static func resolveChatCompletionsURL(from raw: String) throws -> URL {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !trimmed.isEmpty else {
-            throw LLMError.invalidResponse("Custom endpoint URL is empty.")
+            throw LLMError.invalidResponse("Endpoint URL is empty.")
+        }
+        if !trimmed.hasPrefix("http://") && !trimmed.hasPrefix("https://") {
+            trimmed = "http://\(trimmed)"
         }
         let finalStr: String
         if trimmed.hasSuffix("/chat/completions") || trimmed.hasSuffix("/predict") || trimmed.hasSuffix("/sync") {
@@ -286,7 +433,7 @@ public final class LLMClient: Sendable {
             finalStr = "\(trimmed)/v1/chat/completions"
         }
         guard let url = URL(string: finalStr) else {
-            throw LLMError.invalidResponse("Invalid custom endpoint URL: \(finalStr)")
+            throw LLMError.invalidResponse("Invalid endpoint URL: \(finalStr)")
         }
         return url
     }
@@ -476,9 +623,14 @@ public final class LLMClient: Sendable {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             authStyle.apply(key: config.apiKey, to: &request)
             request.httpBody = try JSONSerialization.data(withJSONObject: payload)
-            request.timeoutInterval = 45
+            // Local Apple Silicon models (Ollama / LM Studio) may take extra seconds on cold weight load
+            request.timeoutInterval = config.provider.isLocal ? 95 : 45
 
-            let (data, response) = try await session.data(for: request)
+            let (data, response) = try await performLocalAwareRequest(
+                request,
+                provider: config.provider,
+                baseURL: config.customBaseURL ?? endpointURL.absoluteString
+            )
             guard let http = response as? HTTPURLResponse else {
                 throw LLMError.invalidResponse("No HTTP response")
             }
@@ -486,8 +638,8 @@ public final class LLMClient: Sendable {
         }
 
         var (data, http) = try await execute(withResponseFormat: expectJSON)
-        // Some custom endpoints (vLLM / Baseten Truss / Ollama models) reject `response_format` with 400/422; auto-retry cleanly!
-        if expectJSON && (http.statusCode == 400 || http.statusCode == 422) && config.provider == .custom {
+        // Some local/custom endpoints (Ollama, LM Studio, vLLM, Baseten Truss) reject `response_format` with 400/422; auto-retry cleanly!
+        if expectJSON && (http.statusCode == 400 || http.statusCode == 422) && (config.provider == .custom || config.provider.isLocal) {
             (data, http) = try await execute(withResponseFormat: false)
         }
 

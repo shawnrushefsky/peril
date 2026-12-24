@@ -55,8 +55,8 @@ Then copy `dist/Peril.app` to `/Applications/Peril.app` (or `~/Applications/Peri
 ## First-Launch Notes to Share with the User
 
 1. **No API Keys Required to Start**: Peril ships with 2 classic 61-clue boards + **6,106 pre-translated Jeopardy-style offline clues** (`Sources/PerilApp/Resources/bundled_trivia_bank.json`), a local answer judge fallback, macOS speech fallback, and synthesized studio SFX/music.
-2. **Optional BYO API Keys (Persisted Across Rebuilds)**:
-   - Open **Settings** (or **Host Studio**) inside Peril to add keys for **Google Gemini** (`gemini-helium` / `gemini-4-neon`), **OpenAI**, **Anthropic**, **Baseten / Custom OpenAI-compatible**, and **ElevenLabs** (host voice + Jeopardy studio SFX/music generator).
+2. **Optional Local or Cloud AI (Persisted Across Rebuilds)**:
+   - Open **Settings** (or **Host Studio**) inside Peril to connect **Ollama** or **LM Studio** locally (zero API keys, live server & model auto-detection!) or add BYO keys for **Google Gemini** (`gemini-helium` / `gemini-4-neon`), **OpenAI**, **Anthropic**, **Baseten / Custom OpenAI-compatible**, and **ElevenLabs** (host voice + Jeopardy studio SFX/music generator).
    - Settings & keys are stored in `~/Library/Application Support/Peril/settings.json` (`0600` owner-only permissions), so rebuilding or reinstalling `Peril.app` preserves all credentials, caches, custom boards, and audio packs.
 3. **macOS Local Network Permission**: On first launch, macOS will ask to allow Peril to find/communicate with devices on the local network. Click **Allow** so phones can connect over Wi-Fi.
 4. **Phone Microphone HTTPS Trust**: Mobile Safari/Chrome require HTTPS for `getUserMedia` on LAN IPs. Peril generates an in-memory self-signed TLS identity (`kSecImportToMemoryOnly: true` on macOS 15+, so it never prompts for the macOS login keychain!). On each phone's first scan, tap **Show Details → Visit This Website** (Safari) or **Advanced → Proceed** (Chrome) once.

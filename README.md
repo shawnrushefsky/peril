@@ -40,8 +40,9 @@ See [AGENTS.md](AGENTS.md) for sandbox-safe build flags, architecture details, a
   - Ships ready to play **100% offline with zero API keys**: 2 handcrafted classic boards + **6,106 pre-translated declarative Jeopardy clues** across 24 categories bundled inside `Peril.app`.
   - Click **Deal Offline** to deal fresh, non-repeating 61-clue shows instantaneously, or generate **Hybrid** / **Full AI** custom themed boards.
   - Also supports importing classic Jeopardy JSON (`JEOPARDY_QUESTIONS1.json`), `jwolle1` TSV, OpenTDB JSON, and OpenTriviaQA text files.
-- **Fast Provider-Agnostic AI + ElevenLabs Studio Audio & Lazy Caching**
-  - **BYO LLM Keys**: Google Gemini (`gemini-helium` / `gemini-4-neon` with **single-shot multimodal audio judging** & `minimal` thinking), OpenAI, Anthropic Claude, or any OpenAI-compatible endpoint (Baseten, Groq, Ollama).
+- **Fast Cloud & 100% Local AI + ElevenLabs Studio Audio & Lazy Caching**
+  - **Native Local LLMs (Zero API Keys, \$0)**: First-class **Ollama** (`:11434`, `/v1/models` + `/api/tags`) and **LM Studio** (`:1234`, auto-detects loaded GGUF/MLX models & skips incompatible `response_format`) support with live server detection in Settings. Pair with **Apple On-Device Speech** + the 6,106-clue offline bank for a completely private, zero-cloud setup!
+  - **BYO Cloud LLM Keys**: Google Gemini (`gemini-helium` / `gemini-4-neon` with **single-shot multimodal audio judging** & `minimal` thinking), OpenAI, Anthropic Claude, or any OpenAI-compatible endpoint (Baseten, Groq).
   - **ElevenLabs Voice + SFX & Music Pack**: Generate authentic *Jeopardy!*-homage SFX & 30-second thinking/lobby music via ElevenLabs `/v1/sound-generation` & `/v1/music` (plus a built-in multi-instrument procedural synth fallback).
   - **Persistent Lazy Caching**: Host voice clips, LLM judgments, AI-polished clues, and ElevenLabs studio SFX are cached permanently under `~/Library/Application Support/Peril/` so repeat lines replay instantaneously at \$0 cost.
 

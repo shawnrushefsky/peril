@@ -318,6 +318,8 @@ public enum LLMProviderKind: String, Codable, CaseIterable, Sendable, Identifiab
     case gemini = "gemini"
     case openai = "openai"
     case anthropic = "anthropic"
+    case ollama = "ollama"
+    case lmStudio = "lm_studio"
     case custom = "custom"
 
     public var id: String { rawValue }
@@ -327,8 +329,25 @@ public enum LLMProviderKind: String, Codable, CaseIterable, Sendable, Identifiab
         case .gemini: return "Google Gemini"
         case .openai: return "OpenAI"
         case .anthropic: return "Anthropic Claude"
+        case .ollama: return "Ollama (Local)"
+        case .lmStudio: return "LM Studio (Local)"
         case .custom: return "Custom / Baseten"
         }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .gemini: return "Gemini"
+        case .openai: return "OpenAI"
+        case .anthropic: return "Claude"
+        case .ollama: return "Ollama"
+        case .lmStudio: return "LM Studio"
+        case .custom: return "Custom"
+        }
+    }
+
+    public var isLocal: Bool {
+        self == .ollama || self == .lmStudio
     }
 
     public var defaultModel: String {
@@ -336,7 +355,18 @@ public enum LLMProviderKind: String, Codable, CaseIterable, Sendable, Identifiab
         case .gemini: return "gemini-helium"
         case .openai: return "gpt-6.1-terra"
         case .anthropic: return "claude-sonnet-5-6"
+        case .ollama: return "llama3.2"
+        case .lmStudio: return "local-model"
         case .custom: return "meta-llama/Llama-3.3-70B-Instruct"
+        }
+    }
+
+    public var defaultBaseURL: String? {
+        switch self {
+        case .ollama: return "http://127.0.0.1:11434"
+        case .lmStudio: return "http://127.0.0.1:1234/v1"
+        case .custom: return "https://inference.baseten.co/v1"
+        default: return nil
         }
     }
 
@@ -345,6 +375,8 @@ public enum LLMProviderKind: String, Codable, CaseIterable, Sendable, Identifiab
         case .gemini: return URL(string: "https://aistudio.google.com/apikey")!
         case .openai: return URL(string: "https://platform.openai.com/api-keys")!
         case .anthropic: return URL(string: "https://console.anthropic.com/settings/keys")!
+        case .ollama: return URL(string: "https://ollama.com/download")!
+        case .lmStudio: return URL(string: "https://lmstudio.ai")!
         case .custom: return URL(string: "https://app.baseten.co/settings/api_keys")!
         }
     }
@@ -354,6 +386,8 @@ public enum LLMProviderKind: String, Codable, CaseIterable, Sendable, Identifiab
         case .gemini: return "Get Gemini Key (AI Studio) ↗"
         case .openai: return "Get OpenAI Key ↗"
         case .anthropic: return "Get Anthropic Key ↗"
+        case .ollama: return "Download Ollama ↗"
+        case .lmStudio: return "Download LM Studio ↗"
         case .custom: return "Get Baseten Key ↗"
         }
     }
