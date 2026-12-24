@@ -1,0 +1,658 @@
+import SwiftUI
+
+/// Interactive Host Casting Studio: browse & audition ElevenLabs voices with one click
+/// right alongside editing your host's name, background, and Jeopardy personality.
+public struct HostStudioView: View {
+    @ObservedObject public var settings: SettingsStore
+    public let hostAudio: HostAudioService
+    public let engine: GameEngine
+    public var showHeaderBar: Bool = false
+    public var onDismiss: (() -> Void)? = nil
+
+    @State private var fetchedVoices: [ElevenLabsVoice] = []
+    @State private var isFetchingVoices = false
+    @State private var searchText = ""
+    @State private var auditioningVoiceId: String? = nil
+    @State private var isAuditioningIntro = false
+    @State private var statusBanner: String? = nil
+    @State private var customAuditionLine = ""
+    @State private var showAdvancedVoiceTuning = false
+    @State private var audioCacheStats = AudioCacheStats(clipCount: 0, totalBytes: 0)
+
+    private let elevenLabs = ElevenLabsService()
+    private let judgeService = JudgeService()
+    private let elevenLabsKeysURL = URL(string: "https://elevenlabs.io/app/developers/api-keys")!
+
+    private let flavorChips: [(label: String, snippet: String)] = [
+        ("+ Trivia tidbits", "Share brief 1-phrase trivia tidbits on right answers."),
+        ("+ Dry wit", "Use dry, deadpan raised-eyebrow wit."),
+        ("+ Always rhymes", "Speak every intro and ruling in a crisp rhyming couplet."),
+        ("+ Spooky poise", "Speak with polite, eerie Victorian theatricality."),
+        ("+ Pirate flair", "Sprinkle subtle Golden-Age nautical banter and treasure metaphors."),
+        ("+ Crisp Trebek pace", "Keep rulings brisk, authoritative, and broadcast-polished.")
+    ]
+
+    public init(
+        settings: SettingsStore,
+        hostAudio: HostAudioService,
+        engine: GameEngine,
+        showHeaderBar: Bool = false,
+        onDismiss: (() -> Void)? = nil
+    ) {
+        self.settings = settings
+        self.hostAudio = hostAudio
+        self.engine = engine
+        self.showHeaderBar = showHeaderBar
+        self.onDismiss = onDismiss
+    }
+
+    public var body: some View {
+        ZStack {
+            StudioBackdrop(animated: false)
+            VStack(spacing: 0) {
+                if showHeaderBar {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("HOST CASTING STUDIO")
+                                .font(.system(size: 20, weight: .black, design: .rounded))
+                                .tracking(1.6)
+                                .foregroundStyle(StudioPalette.goldGradient)
+                            Text("Audition ElevenLabs voices side-by-side while shaping your host's identity & Jeopardy personality.")
+                                .font(.caption)
+                                .foregroundStyle(StudioPalette.softText.opacity(0.85))
+                        }
+                        Spacer()
+                        if hostAudio.isSpeaking || auditioningVoiceId != nil || isAuditioningIntro {
+                            Button {
+                                stopAudition()
+                            } label: {
+                                Label("Stop Audio", systemImage: "stop.circle.fill")
+                            }
+                            .buttonStyle(StudioGlassButtonStyle(accent: StudioPalette.crimson))
+                        }
+                        Button("Done") {
+                            stopAudition()
+                            onDismiss?()
+                        }
+                        .buttonStyle(StudioGoldButtonStyle())
+                        .keyboardShortcut(.cancelAction)
+                    }
+                    .padding(16)
+                    .background(Color.black.opacity(0.26))
+                    Rectangle().fill(StudioPalette.gold.opacity(0.35)).frame(height: 1)
+                }
+
+                HSplitView {
+                    voiceDeckColumn
+                        .frame(minWidth: 300, idealWidth: 330, maxWidth: 390)
+                    personaWorkshopColumn
+                        .frame(minWidth: 370, idealWidth: 440, maxWidth: .infinity)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .onAppear {
+            refreshStats()
+            if settings.hasElevenLabsKey && fetchedVoices.isEmpty {
+                fetchAccountVoices(silent: true)
+            }
+        }
+    }
+
+    // MARK: - Left Column: Voice Audition Deck
+
+    private var voiceDeckColumn: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("Voice Audition Deck", systemImage: "waveform.circle.fill")
+                    .font(.headline)
+                Spacer()
+                Toggle("", isOn: $settings.hostVoiceEnabled)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .help("Enable Spoken Host Voice")
+            }
+
+            // API key quick bar (always visible if missing; compact if already configured)
+            HStack(spacing: 6) {
+                SecureField("ElevenLabs API Key", text: $settings.elevenLabsAPIKey)
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.small)
+                Link("Key ↗", destination: elevenLabsKeysURL)
+                    .font(.caption.bold())
+            }
+
+            // Search + Refresh Account Voices
+            HStack(spacing: 6) {
+                TextField("Filter voices (name, British, female...)", text: $searchText)
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.small)
+                Button {
+                    fetchAccountVoices(silent: false)
+                } label: {
+                    if isFetchingVoices {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Label("Sync", systemImage: "arrow.clockwise")
+                    }
+                }
+                .controlSize(.small)
+                .disabled(!settings.hasElevenLabsKey || isFetchingVoices)
+                .help("Load all voices (with free audio previews) from your ElevenLabs account")
+            }
+
+            // Scrollable Voice Cards
+            ScrollView {
+                LazyVStack(spacing: 8) {
+                    ForEach(displayedVoices) { voice in
+                        voiceCard(voice)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+
+            Divider()
+
+            // Expandable Voice Tuning & Cache
+            DisclosureGroup("Voice Tuning, Model & Audio Cache (\(audioCacheStats.clipCount) clips)", isExpanded: $showAdvancedVoiceTuning) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Voice ID").font(.caption).foregroundStyle(.secondary)
+                        TextField("Voice ID", text: $settings.elevenLabsVoiceId)
+                            .textFieldStyle(.roundedBorder)
+                            .controlSize(.small)
+                    }
+
+                    Picker("Model", selection: $settings.elevenLabsModelId) {
+                        Text("Flash v2.5 (~75ms, Fastest)").tag("eleven_flash_v2_5")
+                        Text("Turbo v2.5 (Balanced)").tag("eleven_turbo_v2_5")
+                        Text("Multilingual v2 (Richest)").tag("eleven_multilingual_v2")
+                    }
+                    .controlSize(.small)
+
+                    sliderRow("Stability", value: $settings.voiceStability, range: 0.1...1.0)
+                    sliderRow("Similarity", value: $settings.voiceSimilarityBoost, range: 0.1...1.0)
+                    sliderRow("Expressiveness", value: $settings.voiceStyle, range: 0.0...0.8)
+
+                    HStack {
+                        Text("Cache: \(audioCacheStats.clipCount) clips (\(ByteCountFormatter.string(fromByteCount: audioCacheStats.totalBytes, countStyle: .file)))")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Clear Cache") {
+                            ElevenLabsService.clearCache(in: settings.audioCacheDirectory)
+                            refreshStats()
+                        }
+                        .controlSize(.mini)
+                        .disabled(audioCacheStats.clipCount == 0)
+                    }
+                }
+                .padding(.top, 6)
+            }
+            .font(.caption.bold())
+        }
+        .padding(14)
+    }
+
+    private func voiceCard(_ voice: ElevenLabsVoice) -> some View {
+        let isSelected = settings.elevenLabsVoiceId == voice.id
+        let isPlayingThis = auditioningVoiceId == voice.id
+        let hasFreePreview = (voice.previewURL?.isEmpty == false)
+
+        return HStack(spacing: 10) {
+            // One-click Preview Play / Stop button
+            Button {
+                if isPlayingThis {
+                    stopAudition()
+                } else {
+                    auditionVoice(voice, useHostIntro: false)
+                }
+            } label: {
+                Image(systemName: isPlayingThis ? "stop.fill" : "play.fill")
+                    .font(.system(size: 12, weight: .bold))
+                    .frame(width: 28, height: 28)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(isPlayingThis ? .orange : (isSelected ? .green : .accentColor))
+            .clipShape(Circle())
+            .help(hasFreePreview ? "Play free built-in voice preview (0 credits)" : "Preview this voice")
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    Text(voice.name)
+                        .font(.callout.bold())
+                        .lineLimit(1)
+                    if isSelected {
+                        Text("ACTIVE")
+                            .font(.system(size: 9, weight: .black))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.green.opacity(0.20), in: Capsule())
+                            .foregroundStyle(.green)
+                    }
+                    if hasFreePreview {
+                        Text("FREE SAMPLE")
+                            .font(.system(size: 8, weight: .bold))
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Color.blue.opacity(0.14), in: Capsule())
+                            .foregroundStyle(.blue)
+                    }
+                }
+                if !voice.badgeSummary.isEmpty {
+                    Text(voice.badgeSummary)
+                        .font(.caption2.bold())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Text(voice.description)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+
+            Spacer(minLength: 4)
+
+            // Audition THIS voice speaking your actual host persona's intro!
+            Button {
+                settings.elevenLabsVoiceId = voice.id
+                auditionVoice(voice, useHostIntro: true)
+            } label: {
+                Image(systemName: "theatermasks")
+                    .font(.caption)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Cast \(voice.name) & read \(settings.hostName)'s in-character intro")
+        }
+        .padding(9)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(isSelected ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.07))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(isSelected ? Color.accentColor.opacity(0.7) : Color.clear, lineWidth: 1.5)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            settings.elevenLabsVoiceId = voice.id
+        }
+    }
+
+    // MARK: - Right Column: Host Identity & Personality Workshop
+
+    private var personaWorkshopColumn: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                // Live On-Air Casting Card
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(personaEmoji(settings.hostPersonaPreset))
+                                    .font(.title2)
+                                Text(settings.hostName.isEmpty ? "Unnamed Host" : settings.hostName)
+                                    .font(.title3.bold())
+                                Text("• \(settings.hostPersonaPreset.displayName)")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text("Voice: \(activeVoiceDisplayName)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button {
+                            auditionCurrentHostIntro()
+                        } label: {
+                            Label(isAuditioningIntro ? "Speaking..." : "Audition Intro", systemImage: "play.circle.fill")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(isAuditioningIntro)
+                    }
+
+                    if let status = statusBanner {
+                        Text(status)
+                            .font(.caption)
+                            .foregroundStyle(.primary)
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                            .textSelection(.enabled)
+                    }
+                }
+                .padding(12)
+                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+
+                // Persona Preset Cards Grid
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Host Archetype (Always Jeopardy Host Framing)")
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 8)], spacing: 8) {
+                        ForEach(HostPersonaPreset.allCases) { preset in
+                            let selected = settings.hostPersonaPreset == preset
+                            Button {
+                                settings.applyHostPreset(preset)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Text(personaEmoji(preset))
+                                    Text(preset.displayName)
+                                        .font(.caption.bold())
+                                        .lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 7)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .fill(selected ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.08))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .stroke(selected ? Color.accentColor : Color.clear, lineWidth: 1.5)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                // Name & Intro Toggle
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Host Name")
+                            .font(.caption.bold())
+                            .foregroundStyle(.secondary)
+                        TextField("e.g. Alex, Barnabas, Captain Sterling", text: $settings.hostName)
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    Toggle("Introduce at Game Start", isOn: $settings.hostIntroEnabled)
+                        .padding(.top, 16)
+                }
+
+                // Host Background
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Host Background / Lore")
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+                    TextEditor(text: $settings.hostBackground)
+                        .font(.callout)
+                        .frame(minHeight: 58, maxHeight: 74)
+                        .padding(4)
+                        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.25), lineWidth: 1))
+                }
+
+                // Personality & Delivery Style + Quick Flavor Chips
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Personality & Delivery Style")
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+                    TextEditor(text: $settings.hostPersonality)
+                        .font(.callout)
+                        .frame(minHeight: 64, maxHeight: 84)
+                        .padding(4)
+                        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.25), lineWidth: 1))
+
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 6)], spacing: 6) {
+                        ForEach(flavorChips, id: \.label) { chip in
+                            Button(chip.label) {
+                                appendPersonalitySnippet(chip.snippet)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                    }
+                }
+
+                Divider()
+
+                // Quick Sample Audition Bar
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Quick Line Audition")
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        TextField("Type any line to hear \(activeVoiceDisplayName) read it...", text: $customAuditionLine)
+                            .textFieldStyle(.roundedBorder)
+                        Button("Speak") {
+                            let line = customAuditionLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                            speakSampleText(line.isEmpty ? settings.activeHostProfile.fallbackIntro(boardTitle: engine.selectedBoard.title) : line)
+                        }
+                        .disabled(isAuditioningIntro)
+                    }
+                    HStack(spacing: 6) {
+                        Button("Sample: Daily Double") {
+                            let line = settings.activeHostProfile.fallbackDailyDoubleIntro(playerName: "Sam", category: "WORLD CAPITALS", maxWager: 2000)
+                            customAuditionLine = line
+                            speakSampleText(line)
+                        }
+                        Button("Sample: Correct + Tidbit") {
+                            let line = "Yes—opened in 1889 for the World's Fair. Your board, Sam."
+                            customAuditionLine = line
+                            speakSampleText(line)
+                        }
+                        Button("Sample: Be More Specific") {
+                            let line = "Be more specific, Sam."
+                            customAuditionLine = line
+                            speakSampleText(line)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+            }
+            .padding(14)
+        }
+    }
+
+    // MARK: - Helpers & Actions
+
+    private var displayedVoices: [ElevenLabsVoice] {
+        // Merge fetched account voices (which include free preview_urls!) with recommended presets, deduplicating by ID
+        var merged: [ElevenLabsVoice] = []
+        var seen = Set<String>()
+        let fetchedById = Dictionary(uniqueKeysWithValues: fetchedVoices.map { ($0.id, $0) })
+
+        for preset in ElevenLabsVoice.recommendedPresets {
+            if let live = fetchedById[preset.id] {
+                // Keep our rich host description while attaching the live free preview_url!
+                merged.append(ElevenLabsVoice(
+                    id: preset.id,
+                    name: live.name,
+                    description: preset.description,
+                    category: live.category ?? preset.category,
+                    accent: live.accent ?? preset.accent,
+                    gender: live.gender ?? preset.gender,
+                    previewURL: live.previewURL
+                ))
+            } else {
+                merged.append(preset)
+            }
+            seen.insert(preset.id)
+        }
+        for v in fetchedVoices where !seen.contains(v.id) {
+            merged.append(v)
+            seen.insert(v.id)
+        }
+
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return merged }
+        return merged.filter {
+            $0.name.lowercased().contains(q)
+            || $0.description.lowercased().contains(q)
+            || ($0.accent?.lowercased().contains(q) ?? false)
+            || ($0.gender?.lowercased().contains(q) ?? false)
+            || ($0.category?.lowercased().contains(q) ?? false)
+        }
+    }
+
+    private var activeVoiceDisplayName: String {
+        if let found = displayedVoices.first(where: { $0.id == settings.elevenLabsVoiceId }) {
+            return found.name
+        }
+        return settings.hasElevenLabsKey ? settings.elevenLabsVoiceId : "macOS System Voice (Fallback)"
+    }
+
+    private func personaEmoji(_ preset: HostPersonaPreset) -> String {
+        switch preset {
+        case .classic: return "🎙️"
+        case .ghost: return "👻"
+        case .pirate: return "🏴‍☠️"
+        case .rhyming: return "🎭"
+        case .noir: return "🕵️"
+        case .shakespeare: return "🪶"
+        case .custom: return "✨"
+        }
+    }
+
+    private func sliderRow(_ title: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(title).font(.caption2).foregroundStyle(.secondary)
+                Spacer()
+                Text(String(format: "%.2f", value.wrappedValue)).font(.caption2.monospacedDigit())
+            }
+            Slider(value: value, in: range).controlSize(.small)
+        }
+    }
+
+    private func appendPersonalitySnippet(_ snippet: String) {
+        if settings.hostPersonality.localizedCaseInsensitiveContains(snippet) { return }
+        let trimmed = settings.hostPersonality.trimmingCharacters(in: .whitespacesAndNewlines)
+        settings.hostPersonality = trimmed.isEmpty ? snippet : "\(trimmed) \(snippet)"
+    }
+
+    private func refreshStats() {
+        audioCacheStats = ElevenLabsService.cacheStats(in: settings.audioCacheDirectory)
+    }
+
+    private func stopAudition() {
+        hostAudio.stop()
+        auditioningVoiceId = nil
+        isAuditioningIntro = false
+    }
+
+    private func fetchAccountVoices(silent: Bool) {
+        guard settings.hasElevenLabsKey, !isFetchingVoices else { return }
+        isFetchingVoices = true
+        if !silent { statusBanner = "Loading voices & free samples from ElevenLabs..." }
+        let key = settings.elevenLabsAPIKey
+        Task {
+            do {
+                let voices = try await elevenLabs.fetchVoices(apiKey: key)
+                await MainActor.run {
+                    isFetchingVoices = false
+                    fetchedVoices = voices
+                    if !silent { statusBanner = "Loaded \(voices.count) voices from your ElevenLabs account (click ▶ on any voice to audition)." }
+                }
+            } catch {
+                await MainActor.run {
+                    isFetchingVoices = false
+                    if !silent { statusBanner = "Could not load voices: \(error.localizedDescription)" }
+                }
+            }
+        }
+    }
+
+    private func auditionVoice(_ voice: ElevenLabsVoice, useHostIntro: Bool) {
+        stopAudition()
+        auditioningVoiceId = voice.id
+
+        // If user clicked ▶ and we have a free built-in ElevenLabs sample URL, play it instantly (0 credits!)
+        if !useHostIntro, let previewURL = voice.previewURL, !previewURL.isEmpty {
+            statusBanner = "Auditioning \(voice.name)'s free voice sample..."
+            let cacheDir = settings.audioCacheDirectory
+            Task {
+                do {
+                    let mp3 = try await elevenLabs.fetchPreviewAudio(from: previewURL, voiceId: voice.id, cacheDirectory: cacheDir)
+                    await hostAudio.playPreviewMP3(mp3)
+                    await MainActor.run {
+                        if auditioningVoiceId == voice.id { auditioningVoiceId = nil }
+                    }
+                } catch {
+                    // Fallback to synthesizing a short line with this voice
+                    await speakWithSpecificVoice(voiceId: voice.id, voiceName: voice.name, text: "Good evening, and welcome to Peril! Here are tonight's categories.")
+                }
+            }
+            return
+        }
+
+        // Synthesize in-character host intro (or short classic sample) with this specific voice
+        let profile = settings.activeHostProfile
+        let llmCfg = settings.makeActiveLLMConfig()
+        let boardTitle = engine.selectedBoard.title
+        Task {
+            let line: String
+            if useHostIntro {
+                await MainActor.run { statusBanner = "Writing \(profile.name)'s intro for \(voice.name)..." }
+                line = await judgeService.generateHostIntro(
+                    hostProfile: profile,
+                    boardTitle: boardTitle,
+                    llmConfig: llmCfg.isConfigured ? llmCfg : nil
+                )
+            } else {
+                line = "Good evening, I'm \(profile.name), and welcome to Peril!"
+            }
+            await speakWithSpecificVoice(voiceId: voice.id, voiceName: voice.name, text: line)
+        }
+    }
+
+    private func auditionCurrentHostIntro() {
+        stopAudition()
+        isAuditioningIntro = true
+        let profile = settings.activeHostProfile
+        let llmCfg = settings.makeActiveLLMConfig()
+        let boardTitle = engine.selectedBoard.title
+        let voiceId = settings.elevenLabsVoiceId
+        let voiceName = activeVoiceDisplayName
+        statusBanner = "Writing \(profile.name)'s in-character intro..."
+
+        Task {
+            let line = await judgeService.generateHostIntro(
+                hostProfile: profile,
+                boardTitle: boardTitle,
+                llmConfig: llmCfg.isConfigured ? llmCfg : nil
+            )
+            await speakWithSpecificVoice(voiceId: voiceId, voiceName: voiceName, text: line)
+            await MainActor.run { isAuditioningIntro = false }
+        }
+    }
+
+    private func speakSampleText(_ text: String) {
+        stopAudition()
+        isAuditioningIntro = true
+        let voiceId = settings.elevenLabsVoiceId
+        let voiceName = activeVoiceDisplayName
+        Task {
+            await speakWithSpecificVoice(voiceId: voiceId, voiceName: voiceName, text: text)
+            await MainActor.run { isAuditioningIntro = false }
+        }
+    }
+
+    private func speakWithSpecificVoice(voiceId: String, voiceName: String, text: String) async {
+        await MainActor.run { statusBanner = "\(voiceName): \"\(text)\"" }
+        let cfg = TTSConfig(
+            apiKey: settings.elevenLabsAPIKey,
+            voiceId: voiceId,
+            modelId: settings.elevenLabsModelId,
+            stability: settings.voiceStability,
+            similarityBoost: settings.voiceSimilarityBoost,
+            style: settings.voiceStyle,
+            cacheDirectory: settings.audioCacheDirectory
+        )
+        _ = await hostAudio.speak(text, enabled: true, config: cfg)
+        await MainActor.run {
+            if auditioningVoiceId == voiceId { auditioningVoiceId = nil }
+            if let err = hostAudio.lastTTSError {
+                statusBanner = "ElevenLabs error (used macOS fallback): \(err)"
+            }
+            refreshStats()
+        }
+    }
+}

@@ -1,0 +1,66 @@
+import AppKit
+import SwiftUI
+
+@MainActor
+final class AppCoordinator: ObservableObject {
+    let settings: SettingsStore
+    let boardStore: BoardStore
+    let engine: GameEngine
+    let server: LocalGameServer
+    let tvManager: TVWindowManager
+
+    init() {
+        let settings = SettingsStore()
+        let boardStore = BoardStore(settings: settings)
+        let initialBoard = boardStore.boards.first ?? BundledBoards.openingNightBoard()
+        let engine = GameEngine(settings: settings, initialBoard: initialBoard)
+        let server = LocalGameServer(engine: engine, settings: settings)
+        let tvManager = TVWindowManager()
+
+        self.settings = settings
+        self.boardStore = boardStore
+        self.engine = engine
+        self.server = server
+        self.tvManager = tvManager
+
+        server.start()
+        boardStore.syncInitialOpenSetsIfNeeded()
+        engine.syncAudioSettings(autoStartLobby: true)
+    }
+}
+
+@main
+struct PerilApp: App {
+    @StateObject private var coordinator = AppCoordinator()
+
+    init() {
+        NSApplication.shared.setActivationPolicy(.regular)
+        NSApplication.shared.activate(ignoringOtherApps: true)
+    }
+
+    var body: some Scene {
+        WindowGroup("PERIL! — Host Console") {
+            HostDashboardView(
+                engine: coordinator.engine,
+                server: coordinator.server,
+                boardStore: coordinator.boardStore,
+                settings: coordinator.settings,
+                tvManager: coordinator.tvManager
+            )
+        }
+        .defaultSize(width: 1120, height: 740)
+        .commands {
+            CommandGroup(after: .newItem) {
+                Button("Open TV Stage Window") {
+                    coordinator.tvManager.openTVWindow(engine: coordinator.engine)
+                }
+                .keyboardShortcut("t", modifiers: [.command, .shift])
+
+                Button("Reset Game to Lobby") {
+                    coordinator.engine.resetToLobby(keepPlayers: true)
+                }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+            }
+        }
+    }
+}

@@ -1,0 +1,985 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+public struct HostDashboardView: View {
+    @ObservedObject public var engine: GameEngine
+    @ObservedObject public var server: LocalGameServer
+    @ObservedObject public var boardStore: BoardStore
+    @ObservedObject public var settings: SettingsStore
+    @ObservedObject public var tvManager: TVWindowManager
+
+    @State private var showSettings = false
+    @State private var showHostStudio = false
+    @State private var showGenerator = false
+    @State private var showOpenTrivia = false
+    @State private var copiedToast: String?
+    @State private var simVoiceInput: String = ""
+    @State private var simAnswerInput: String = ""
+
+    private let gold = StudioPalette.gold
+    private let emerald = StudioPalette.emerald
+    private let crimson = StudioPalette.crimson
+    private let softText = StudioPalette.softText
+
+    public var body: some View {
+        ZStack {
+            StudioBackdrop(animated: true)
+
+            VStack(spacing: 0) {
+                studioToolbar
+                Rectangle()
+                    .fill(
+                        LinearGradient(
+                            colors: [gold.opacity(0.65), StudioPalette.cyanGlow.opacity(0.25), gold.opacity(0.45)],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+                    .frame(height: 1.5)
+
+                HSplitView {
+                    leftSidebar
+                        .frame(minWidth: 280, maxWidth: 340)
+                    mainStageConsole
+                        .frame(minWidth: 580, maxWidth: .infinity)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .frame(minWidth: 980, minHeight: 660)
+        .sheet(isPresented: $showSettings) {
+            SettingsView(settings: settings, server: server, hostAudio: engine.hostAudio, engine: engine)
+        }
+        .sheet(isPresented: $showHostStudio) {
+            HostStudioView(
+                settings: settings,
+                hostAudio: engine.hostAudio,
+                engine: engine,
+                showHeaderBar: true,
+                onDismiss: { showHostStudio = false }
+            )
+            .frame(width: 820, height: 640)
+        }
+        .sheet(isPresented: $showGenerator) {
+            BoardGeneratorSheet(settings: settings, boardStore: boardStore, questionBank: boardStore.questionBank) { newBoard in
+                engine.selectBoard(newBoard)
+            }
+        }
+        .sheet(isPresented: $showOpenTrivia) {
+            OpenTriviaSheet(boardStore: boardStore, questionBank: boardStore.questionBank) { newBoard in
+                engine.selectBoard(newBoard)
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if let toast = copiedToast {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(emerald)
+                    Text(toast)
+                        .font(.callout.bold())
+                        .foregroundStyle(.white)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(StudioPalette.panelBgElevated, in: Capsule())
+                .overlay(Capsule().stroke(gold.opacity(0.6), lineWidth: 1.2))
+                .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
+                .padding(20)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+    }
+
+    // MARK: - Top Broadcast Control Bar
+
+    private var studioToolbar: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 9) {
+                Text("PERIL!")
+                    .font(.system(size: 23, weight: .black, design: .rounded))
+                    .tracking(2.2)
+                    .foregroundStyle(StudioPalette.goldGradient)
+                    .shadow(color: gold.opacity(0.45), radius: 8)
+
+                StudioBeaconPill(
+                    engine.phase == .lobby ? "STANDBY" : "ON AIR",
+                    color: engine.phase == .lobby ? emerald : crimson,
+                    pulsing: true
+                )
+            }
+
+            // Room Code Pill
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(server.isRunning ? emerald : crimson)
+                    .frame(width: 7, height: 7)
+                Text("ROOM \(engine.roomCode)")
+                    .font(.system(size: 12, weight: .black, design: .monospaced))
+                    .tracking(1.4)
+                    .foregroundStyle(gold)
+                Text("• \(server.lanIP)")
+                    .font(.caption2)
+                    .foregroundStyle(softText.opacity(0.78))
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 5)
+            .background(Color.black.opacity(0.32), in: Capsule())
+            .overlay(Capsule().stroke(gold.opacity(0.35), lineWidth: 1))
+
+            // Quick Host Persona Pill -> opens Host Casting Studio!
+            Button {
+                showHostStudio = true
+            } label: {
+                HStack(spacing: 5) {
+                    Text(personaEmoji(settings.hostPersonaPreset))
+                    Text(settings.hostName.isEmpty ? "Host" : settings.hostName)
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.white)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Color.white.opacity(0.08), in: Capsule())
+                .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .help("Open Host Casting Studio — cast voice & customize \(settings.hostName)'s persona")
+
+            Spacer()
+
+            // AirPlay Display / TV Stage Menu
+            Menu {
+                Button {
+                    tvManager.openTVWindow(engine: engine)
+                } label: {
+                    Label(tvManager.isTVWindowOpen ? "Focus TV Window" : "Open TV Stage Window", systemImage: "tv")
+                }
+
+                Divider()
+
+                ForEach(tvManager.availableScreens) { screen in
+                    Button {
+                        tvManager.openTVWindow(engine: engine, onScreenIndex: screen.id, enterFullScreen: true)
+                    } label: {
+                        Label("Full-Screen on \(screen.name)", systemImage: screen.isMain ? "laptopcomputer" : "airplayvideo")
+                    }
+                }
+
+                Divider()
+
+                Button {
+                    if let url = URL(string: engine.tvWebURL) {
+                        NSWorkspace.shared.open(url)
+                    }
+                } label: {
+                    Label("Open /tv in Browser (Chromecast)", systemImage: "safari")
+                }
+
+                Button {
+                    copyToPasteboard(engine.tvWebURL, label: "Copied Chromecast /tv URL!")
+                } label: {
+                    Label("Copy /tv URL for Chrome Cast", systemImage: "doc.on.doc")
+                }
+
+                if tvManager.isTVWindowOpen {
+                    Divider()
+                    Button("Close TV Window", role: .destructive) {
+                        tvManager.closeTVWindow()
+                    }
+                }
+            } label: {
+                Label(tvManager.isTVWindowOpen ? "TV Active" : "Launch TV", systemImage: "airplayvideo")
+                    .font(.system(size: 12, weight: .bold))
+            }
+            .menuStyle(.borderedButton)
+            .tint(tvManager.isTVWindowOpen ? emerald : StudioPalette.boardBlueTop)
+
+            // Quick Lobby Music Toggle
+            Button {
+                engine.toggleLobbyMusic()
+            } label: {
+                Image(systemName: settings.lobbyMusicEnabled ? "music.note" : "music.note.slash")
+                    .foregroundStyle(settings.lobbyMusicEnabled ? gold : Color.secondary)
+            }
+            .buttonStyle(StudioGlassButtonStyle(accent: settings.lobbyMusicEnabled ? gold : .gray))
+            .help(settings.lobbyMusicEnabled ? "Mute Lobby Theme Music" : "Unmute Lobby Theme Music")
+
+            // Native macOS AirPlay Audio Output Picker
+            HStack(spacing: 4) {
+                Text("AirPlay")
+                    .font(.caption2.bold())
+                    .foregroundStyle(softText)
+                AirPlayAudioPickerView()
+                    .frame(width: 26, height: 22)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.16), lineWidth: 1))
+            .help("Route host voice & sound effects via AirPlay to Apple TV / HomePod")
+
+            Button {
+                showHostStudio = true
+            } label: {
+                Label("Host Studio", systemImage: "theatermasks.fill")
+            }
+            .buttonStyle(StudioGlassButtonStyle(accent: gold))
+            .help("Cast your host's voice, preview voices, and customize host name & personality")
+
+            Button {
+                showSettings = true
+            } label: {
+                Label("Settings", systemImage: "gearshape.fill")
+            }
+            .buttonStyle(StudioGlassButtonStyle())
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Color(red: 0.02, green: 0.035, blue: 0.16).opacity(0.92))
+    }
+
+    // MARK: - Left Control Deck: Join QR, Contestant Podiums & Telemetry
+
+    private var leftSidebar: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                // Phone Join Box
+                StudioCard("Phone Podium Join", icon: "iphone.radiowaves.left.and.right", accent: gold) {
+                    VStack(spacing: 10) {
+                        QRCodeView(urlString: engine.joinURL, size: 148)
+                            .shadow(color: gold.opacity(0.22), radius: 10)
+
+                        Text(engine.joinURL)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(gold.opacity(0.92))
+                            .multilineTextAlignment(.center)
+                            .textSelection(.enabled)
+
+                        HStack(spacing: 8) {
+                            Button("Copy Link") {
+                                copyToPasteboard(engine.joinURL, label: "Copied phone join URL!")
+                            }
+                            .buttonStyle(StudioGlassButtonStyle(accent: gold))
+
+                            Button("Open") {
+                                if let u = URL(string: engine.joinURL) { NSWorkspace.shared.open(u) }
+                            }
+                            .buttonStyle(StudioGlassButtonStyle())
+                        }
+
+                        if server.tlsEnabled {
+                            HStack(spacing: 5) {
+                                Image(systemName: "lock.shield.fill")
+                                Text("HTTPS Auto-Mic Ready")
+                            }
+                            .font(.caption2.bold())
+                            .foregroundStyle(emerald)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 3)
+                            .background(emerald.opacity(0.14), in: Capsule())
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+
+                // Contestant Mini-Podiums
+                StudioCard("Contestants (\(engine.players.count)/\(settings.maxPlayers))", icon: "person.3.fill", accent: StudioPalette.cyanGlow) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text(engine.players.isEmpty ? "Scan QR on phones to join" : "Tap ⋯ for score or control")
+                                .font(.caption2)
+                                .foregroundStyle(softText.opacity(0.75))
+                            Spacer()
+                            Button {
+                                engine.addLocalTestPlayer()
+                            } label: {
+                                Label("Add Test", systemImage: "person.badge.plus")
+                                    .font(.caption2.bold())
+                            }
+                            .buttonStyle(StudioGlassButtonStyle(accent: StudioPalette.cyanGlow))
+                            .help("Add a local test contestant")
+                        }
+
+                        if engine.players.isEmpty {
+                            Text("Waiting for players to step up to their podiums...")
+                                .font(.caption)
+                                .foregroundStyle(softText.opacity(0.72))
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .padding(.vertical, 12)
+                                .background(Color.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 10))
+                        } else {
+                            ForEach(engine.players) { p in
+                                contestantPodiumRow(p)
+                            }
+                        }
+                    }
+                }
+
+                // Studio Telemetry Summary
+                StudioCard("Studio Status", icon: "dial.high.fill", accent: emerald) {
+                    VStack(alignment: .leading, spacing: 7) {
+                        statusRow(
+                            title: "Host",
+                            value: "\(settings.hostName) (\(settings.hasElevenLabsKey ? "11Labs" : "macOS"))",
+                            ok: settings.hasElevenLabsKey
+                        )
+                        statusRow(
+                            title: "AI Judge",
+                            value: settings.hasConfiguredLLM ? settings.llmProvider.displayName : "Local Fallback",
+                            ok: settings.hasConfiguredLLM
+                        )
+                        statusRow(
+                            title: "Voice STT",
+                            value: settings.fastJudgingEnabled && settings.llmProvider == .gemini ? "Gemini Single-Shot" : settings.sttProvider.displayName,
+                            ok: true
+                        )
+                        statusRow(
+                            title: "Offline Bank",
+                            value: "\(boardStore.questionBank.totalCount) clues",
+                            ok: boardStore.questionBank.totalCount > 0
+                        )
+                    }
+                    .font(.caption)
+                }
+            }
+            .padding(14)
+        }
+        .background(Color.black.opacity(0.18))
+    }
+
+    private func contestantPodiumRow(_ p: Player) -> some View {
+        let accent = Color(hex: p.colorHex) ?? gold
+        let hasControl = engine.selectingPlayerId == p.id
+        let isAnswering = engine.activeClue?.activeBuzzerPlayerId == p.id && engine.phase == .playerAnswering
+
+        return HStack(spacing: 10) {
+            RoundedRectangle(cornerRadius: 3)
+                .fill(accent)
+                .frame(width: 4, height: 36)
+                .shadow(color: accent.opacity(0.8), radius: 4)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    Text(p.name)
+                        .font(.callout.bold())
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    if isAnswering {
+                        Text("LIVE")
+                            .font(.system(size: 8.5, weight: .black))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(emerald, in: Capsule())
+                            .foregroundStyle(.black)
+                    } else if hasControl {
+                        Image(systemName: "mic.fill")
+                            .font(.caption2)
+                            .foregroundStyle(gold)
+                    }
+                }
+
+                // Miniature Jeopardy LED score box
+                Text(formatMoney(p.score))
+                    .font(.system(size: 12, weight: .black, design: .monospaced))
+                    .foregroundStyle(p.score < 0 ? crimson : gold)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Color(red: 0.02, green: 0.04, blue: 0.28), in: RoundedRectangle(cornerRadius: 5))
+                    .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.white.opacity(0.16), lineWidth: 0.8))
+            }
+
+            Spacer()
+
+            Menu {
+                Button("Give Board Control") { engine.hostGiveBoardControl(toPlayerId: p.id) }
+                Divider()
+                Button("+$200") { engine.hostAdjustScore(playerId: p.id, delta: 200) }
+                Button("+$400") { engine.hostAdjustScore(playerId: p.id, delta: 400) }
+                Button("-$200") { engine.hostAdjustScore(playerId: p.id, delta: -200) }
+                Button("-$400") { engine.hostAdjustScore(playerId: p.id, delta: -400) }
+                Divider()
+                Button("Remove Player", role: .destructive) { engine.removePlayer(p.id) }
+            } label: {
+                Image(systemName: "ellipsis.circle.fill")
+                    .font(.body)
+                    .foregroundStyle(softText.opacity(0.75))
+            }
+            .menuStyle(.borderlessButton)
+            .frame(width: 24)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(isAnswering ? emerald.opacity(0.14) : Color.black.opacity(0.28))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(isAnswering ? emerald : (hasControl ? gold.opacity(0.55) : Color.white.opacity(0.08)), lineWidth: isAnswering ? 1.5 : 1)
+        )
+    }
+
+    // MARK: - Right Main Console (Lobby Picker OR Live Director Desk)
+
+    private var mainStageConsole: some View {
+        VStack(spacing: 0) {
+            if engine.phase == .lobby {
+                lobbyConsole
+            } else {
+                liveGameConsole
+            }
+        }
+    }
+
+    private var lobbyConsole: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("TONIGHT'S GAME BOARD")
+                        .font(.system(size: 20, weight: .black, design: .rounded))
+                        .tracking(1.6)
+                        .foregroundStyle(gold)
+                    Text("Bundled classics, \(boardStore.questionBank.totalCount) pre-translated offline clues, imported datasets, or AI-curated boards.")
+                        .font(.subheadline)
+                        .foregroundStyle(softText.opacity(0.85))
+                }
+                Spacer()
+                Button {
+                    if let dealt = try? boardStore.dealOfflineBoard() {
+                        engine.selectBoard(dealt)
+                        showToast("Dealt 61-clue offline board!")
+                    }
+                } label: {
+                    Label("Deal Offline", systemImage: "shuffle")
+                }
+                .buttonStyle(StudioGlassButtonStyle(accent: emerald))
+
+                Button {
+                    showOpenTrivia = true
+                } label: {
+                    Label("Trivia Library", systemImage: "books.vertical")
+                }
+                .buttonStyle(StudioGlassButtonStyle())
+
+                Button {
+                    importBoardJSON()
+                } label: {
+                    Label("Import", systemImage: "square.and.arrow.down")
+                }
+                .buttonStyle(StudioGlassButtonStyle())
+
+                Button {
+                    showGenerator = true
+                } label: {
+                    Label("AI Board", systemImage: "sparkles")
+                }
+                .buttonStyle(StudioGoldButtonStyle())
+            }
+
+            if boardStore.isSyncingOpenSets {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(boardStore.openSyncStatus ?? "Loading open trivia sets...")
+                        .font(.caption.bold())
+                        .foregroundStyle(gold)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(StudioPalette.panelBgElevated, in: Capsule())
+                .overlay(Capsule().stroke(gold.opacity(0.4), lineWidth: 1))
+            }
+
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 270), spacing: 14)], spacing: 14) {
+                    ForEach(boardStore.boards) { board in
+                        boardEpisodeCard(board)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+
+            // Illuminated Launch Dock
+            HStack(spacing: 14) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text("SELECTED:")
+                            .font(.system(size: 10, weight: .black))
+                            .tracking(1.2)
+                            .foregroundStyle(gold)
+                        Text(engine.selectedBoard.title)
+                            .font(.headline.bold())
+                            .foregroundStyle(.white)
+                    }
+                    Text(engine.players.isEmpty
+                         ? "Scan the QR code on phones (or click Add Test in sidebar) to step up to a podium."
+                         : "\(engine.players.count) contestant\(engine.players.count == 1 ? "" : "s") ready • Hosted by \(settings.hostName) (\(settings.hostPersonaPreset.displayName))")
+                        .font(.caption)
+                        .foregroundStyle(softText.opacity(0.85))
+                }
+                Spacer()
+                Button {
+                    tvManager.openTVWindow(engine: engine)
+                    engine.startGame()
+                } label: {
+                    Label("Start Game & Open TV", systemImage: "play.fill")
+                        .font(.system(size: 15, weight: .black, design: .rounded))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                }
+                .buttonStyle(StudioGoldButtonStyle())
+                .disabled(engine.players.isEmpty)
+            }
+            .padding(14)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(StudioPalette.panelGradient)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(gold.opacity(0.45), lineWidth: 1.5)
+            )
+            .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+        }
+        .padding(18)
+    }
+
+    private func boardEpisodeCard(_ board: GameBoard) -> some View {
+        let isSelected = (engine.selectedBoard.id == board.id)
+        let sampleCats = board.singleRound.prefix(3).map(\.title)
+
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack(alignment: .top) {
+                Text(board.title)
+                    .font(.system(size: 15, weight: .black, design: .rounded))
+                    .foregroundStyle(isSelected ? gold : .white)
+                    .lineLimit(2)
+                Spacer(minLength: 6)
+                Text(board.difficulty.uppercased())
+                    .font(.system(size: 9, weight: .black))
+                    .tracking(0.8)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(isSelected ? gold.opacity(0.24) : Color.white.opacity(0.10), in: Capsule())
+                    .foregroundStyle(isSelected ? gold : softText)
+            }
+
+            Text(board.description)
+                .font(.caption)
+                .foregroundStyle(softText.opacity(0.82))
+                .lineLimit(2)
+
+            // Mini category preview chips
+            HStack(spacing: 4) {
+                ForEach(sampleCats, id: \.self) { cat in
+                    Text(cat)
+                        .font(.system(size: 8.5, weight: .bold))
+                        .lineLimit(1)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.black.opacity(0.32), in: RoundedRectangle(cornerRadius: 4))
+                        .foregroundStyle(Color.white.opacity(0.85))
+                }
+            }
+
+            HStack {
+                Label("\(board.totalClueCount) clues", systemImage: "square.grid.3x2.fill")
+                    .font(.caption2.bold())
+                    .foregroundStyle(gold.opacity(0.85))
+                Spacer()
+                if isSelected {
+                    Label("ACTIVE", systemImage: "checkmark.seal.fill")
+                        .font(.caption2.bold())
+                        .foregroundStyle(emerald)
+                }
+                if !board.isBundled {
+                    Button(role: .destructive) {
+                        boardStore.deleteCustomBoard(board)
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.caption)
+                            .foregroundStyle(crimson.opacity(0.85))
+                    }
+                    .buttonStyle(.borderless)
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .fill(
+                    isSelected
+                    ? LinearGradient(colors: [StudioPalette.boardBlueTop.opacity(0.75), StudioPalette.boardBlueBottom.opacity(0.85)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                    : StudioPalette.panelGradient
+                )
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .stroke(isSelected ? gold : Color.white.opacity(0.14), lineWidth: isSelected ? 2.2 : 1)
+        )
+        .shadow(color: isSelected ? gold.opacity(0.28) : .black.opacity(0.28), radius: isSelected ? 12 : 6, y: 3)
+        .scaleEffect(isSelected ? 1.01 : 1.0)
+        .animation(.spring(response: 0.24, dampingFraction: 0.8), value: isSelected)
+        .contentShape(Rectangle())
+        .onTapGesture { engine.selectBoard(board) }
+    }
+
+    // MARK: - Live Gameplay Broadcast Director Console
+
+    private var liveGameConsole: some View {
+        VStack(spacing: 14) {
+            // Phase & Round Controls Strip
+            HStack(spacing: 10) {
+                StudioBeaconPill(
+                    "\(engine.round.displayTitle) • \(phaseLabel(engine.phase))",
+                    color: phaseColor(engine.phase),
+                    pulsing: engine.phase == .buzzersOpen || engine.phase == .playerAnswering || engine.phase == .judging
+                )
+
+                Spacer()
+
+                if engine.phase == .roundIntro {
+                    Button("Skip Intro → Board") { engine.skipRoundIntro() }
+                        .buttonStyle(StudioGoldButtonStyle())
+                        .keyboardShortcut(.space, modifiers: [])
+                }
+                if engine.phase == .clueReading || engine.phase == .reboundPause {
+                    Button("Open Buzzers Now (Space)") { engine.hostForceOpenBuzzers() }
+                        .buttonStyle(StudioGoldButtonStyle())
+                        .keyboardShortcut(.space, modifiers: [])
+                }
+                if engine.phase == .finalCategoryWager {
+                    Button("Start Final Clue (\(settings.finalPerilSeconds)s)") { engine.startFinalPerilClue() }
+                        .buttonStyle(StudioGoldButtonStyle())
+                        .keyboardShortcut(.space, modifiers: [])
+                }
+                if engine.phase == .finalClueAnswering {
+                    Button("End Timer & Judge Now") { engine.finishFinalPerilAnswering() }
+                        .buttonStyle(StudioGoldButtonStyle())
+                        .keyboardShortcut(.space, modifiers: [])
+                }
+                if engine.phase == .finalReveal {
+                    Button("Reveal Next Player") { engine.revealNextFinalPlayer() }
+                        .buttonStyle(StudioGoldButtonStyle())
+                        .keyboardShortcut(.space, modifiers: [])
+                }
+
+                Menu("Jump Round") {
+                    Button("Return to Current Board") { engine.hostReturnToBoard() }
+                    Divider()
+                    Button("Jump to Double Peril") { engine.beginRoundIntro(for: .double) }
+                    Button("Jump to Final Peril") { engine.beginFinalPeril() }
+                    Divider()
+                    Button("Reset to Lobby", role: .destructive) { engine.resetToLobby(keepPlayers: true) }
+                }
+                .menuStyle(.borderedButton)
+            }
+
+            // Secret Host Teleprompter (Shows Canonical Answer ONLY on Mac!)
+            if let ctx = engine.activeClue {
+                StudioCard("Host Teleprompter • Hidden from TV", icon: "eye.slash.fill", accent: gold) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("\(ctx.categoryTitle) — $\(ctx.effectiveWager)")
+                                .font(.system(size: 14, weight: .black))
+                                .tracking(1.0)
+                                .foregroundStyle(gold)
+                            if ctx.isDailyDouble {
+                                Text("DAILY DOUBLE")
+                                    .font(.system(size: 10, weight: .black))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(gold, in: Capsule())
+                                    .foregroundStyle(.black)
+                            }
+                            Spacer()
+                            Button {
+                                engine.hostRereadClue()
+                            } label: {
+                                Label("Re-read", systemImage: "speaker.wave.2.fill")
+                            }
+                            .buttonStyle(StudioGlassButtonStyle())
+                        }
+
+                        Text(ctx.clue.prompt)
+                            .font(.custom("Georgia-Bold", size: 20))
+                            .foregroundStyle(.white)
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(StudioPalette.boardTileGradient, in: RoundedRectangle(cornerRadius: 10))
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.2), lineWidth: 1))
+
+                        HStack(spacing: 8) {
+                            Text("EXPECTED ANSWER:")
+                                .font(.caption.bold())
+                                .foregroundStyle(emerald.opacity(0.85))
+                            Text("What is \(ctx.clue.answer)?")
+                                .font(.title3.bold())
+                                .foregroundStyle(emerald)
+                        }
+                        .padding(11)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(emerald.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(emerald.opacity(0.45), lineWidth: 1.2))
+
+                        if let transcript = ctx.liveTranscript {
+                            HStack(spacing: 8) {
+                                Image(systemName: "waveform")
+                                    .foregroundStyle(StudioPalette.cyanGlow)
+                                Text("SPOKEN:")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(softText)
+                                Text("\"\(transcript)\"")
+                                    .font(.callout.bold())
+                                    .foregroundStyle(.white)
+                            }
+                        }
+
+                        if let res = ctx.lastJudgeResult {
+                            HStack(spacing: 10) {
+                                let ok = (res.verdict == .correct || res.verdict == .phrasingWarning)
+                                Text("JUDGE: \(res.verdict.rawValue.uppercased())")
+                                    .font(.caption2.bold())
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background((ok ? emerald : crimson).opacity(0.24), in: Capsule())
+                                    .foregroundStyle(ok ? emerald : crimson)
+                                Text(res.reasoning)
+                                    .font(.caption)
+                                    .foregroundStyle(softText)
+                                Spacer()
+                                Button("Override: Accept") { engine.hostOverrideLastVerdict(accept: true) }
+                                    .buttonStyle(StudioGlassButtonStyle(accent: emerald))
+                                    .keyboardShortcut("a", modifiers: [.command, .shift])
+                                Button("Override: Reject") { engine.hostOverrideLastVerdict(accept: false) }
+                                    .buttonStyle(StudioGlassButtonStyle(accent: crimson))
+                                    .keyboardShortcut("x", modifiers: [.command, .shift])
+                            }
+                        }
+
+                        // Quick simulator bar for solo testing on Mac
+                        if engine.phase == .buzzersOpen || engine.phase == .playerAnswering || engine.phase == .dailyDoubleWager || engine.phase == .dailyDoubleIntro {
+                            Divider().overlay(Color.white.opacity(0.12))
+                            HStack(spacing: 8) {
+                                if engine.phase == .dailyDoubleWager || engine.phase == .dailyDoubleIntro,
+                                   let ddPid = ctx.dailyDoublePlayerId {
+                                    TextField("Simulate spoken wager (e.g. 'True Daily Double' or '1200')", text: $simVoiceInput)
+                                        .textFieldStyle(.roundedBorder)
+                                    Button("Send Wager") {
+                                        engine.handleVoiceWager(playerId: ddPid, audioData: nil, mimeType: nil, textFallback: simVoiceInput)
+                                        simVoiceInput = ""
+                                    }
+                                    .buttonStyle(StudioGoldButtonStyle())
+                                } else if engine.phase == .buzzersOpen, let firstP = engine.players.first {
+                                    Button("Sim Buzz (\(firstP.name))") {
+                                        engine.handleBuzz(playerId: firstP.id)
+                                    }
+                                    .buttonStyle(StudioGlassButtonStyle(accent: gold))
+                                } else if engine.phase == .playerAnswering, let activePid = ctx.activeBuzzerPlayerId {
+                                    TextField("Simulate spoken answer (e.g. 'What is \(ctx.clue.answer)?')", text: $simAnswerInput)
+                                        .textFieldStyle(.roundedBorder)
+                                    Button("Submit") {
+                                        engine.evaluatePlayerResponse(playerId: activePid, audioData: nil, mimeType: nil, textAnswer: simAnswerInput)
+                                        simAnswerInput = ""
+                                    }
+                                    .buttonStyle(StudioGoldButtonStyle())
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if engine.phase == .board {
+                // Authentic Mini Jeopardy Host Board (with secret ★ Daily Double markers!)
+                StudioCard("Interactive Host Board • \(engine.player(id: engine.selectingPlayerId)?.name ?? "Player") controls the board", icon: "square.grid.3x2.fill", accent: gold) {
+                    VStack(spacing: 12) {
+                        HStack(spacing: 6) {
+                            ForEach(Array(engine.currentCategories.enumerated()), id: \.element.id) { cIdx, cat in
+                                VStack(spacing: 6) {
+                                    Text(cat.title)
+                                        .font(.system(size: 10, weight: .black))
+                                        .multilineTextAlignment(.center)
+                                        .lineLimit(2)
+                                        .minimumScaleFactor(0.75)
+                                        .frame(maxWidth: .infinity, minHeight: 38)
+                                        .padding(.horizontal, 4)
+                                        .background(StudioPalette.boardTileGradient, in: RoundedRectangle(cornerRadius: 6))
+                                        .foregroundStyle(.white)
+                                        .shadow(color: .black.opacity(0.6), radius: 2, y: 1)
+
+                                    ForEach(Array(cat.clues.enumerated()), id: \.element.id) { qIdx, q in
+                                        Button {
+                                            engine.selectClue(categoryIndex: cIdx, clueIndex: qIdx)
+                                        } label: {
+                                            miniBoardTile(q)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(q.isUsed)
+                                    }
+                                }
+                            }
+                        }
+                        .padding(8)
+                        .background(Color.black, in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.18), lineWidth: 1.5))
+
+                        if let selId = engine.selectingPlayerId {
+                            HStack(spacing: 8) {
+                                Image(systemName: "mic.fill").foregroundStyle(gold)
+                                TextField("Test voice pick (e.g. \"World Capitals for 600\")", text: $simVoiceInput)
+                                    .textFieldStyle(.roundedBorder)
+                                Button("Run Voice Pick") {
+                                    engine.handleVoiceClueSelection(playerId: selId, audioData: nil, mimeType: nil, textFallback: simVoiceInput)
+                                    simVoiceInput = ""
+                                }
+                                .buttonStyle(StudioGlassButtonStyle(accent: gold))
+                            }
+                        }
+                    }
+                }
+            } else if let fc = engine.finalContext {
+                StudioCard("Final Peril Host Card", icon: "crown.fill", accent: gold) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(fc.category)
+                            .font(.headline.bold())
+                            .foregroundStyle(gold)
+                        Text(fc.prompt)
+                            .font(.custom("Georgia-Bold", size: 19))
+                            .foregroundStyle(.white)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(StudioPalette.boardTileGradient, in: RoundedRectangle(cornerRadius: 10))
+                        Text("Expected Answer: What is \(fc.answer)?")
+                            .font(.headline.bold())
+                            .foregroundStyle(emerald)
+                    }
+                }
+            }
+
+            // Live Studio Event Log
+            StudioCard("Studio Broadcast Log", icon: "text.alignleft", accent: StudioPalette.cyanGlow) {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(engine.eventLog.enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(softText.opacity(0.85))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+                .frame(minHeight: 100, maxHeight: 150)
+            }
+        }
+        .padding(18)
+    }
+
+    // MARK: - Helpers
+
+    private func miniBoardTile(_ q: Clue) -> some View {
+        let borderColor = (q.isDailyDouble && !q.isUsed) ? gold.opacity(0.65) : Color.white.opacity(0.08)
+        return ZStack {
+            if q.isUsed {
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(StudioPalette.tileUsed)
+            } else {
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(StudioPalette.boardTileGradient)
+                HStack(spacing: 2) {
+                    Text("$\(q.value)")
+                        .font(.system(size: 14, weight: .black, design: .rounded))
+                        .foregroundStyle(gold)
+                        .shadow(color: .black.opacity(0.85), radius: 1, x: 1, y: 1)
+                    if q.isDailyDouble {
+                        Text("★")
+                            .font(.system(size: 10, weight: .black))
+                            .foregroundStyle(StudioPalette.goldBright)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 36)
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(borderColor, lineWidth: 1))
+    }
+
+    private func personaEmoji(_ preset: HostPersonaPreset) -> String {
+        switch preset {
+        case .classic: return "🎙️"
+        case .ghost: return "👻"
+        case .pirate: return "🏴‍☠️"
+        case .rhyming: return "🎭"
+        case .noir: return "🕵️"
+        case .shakespeare: return "🪶"
+        case .custom: return "✨"
+        }
+    }
+
+    private func phaseLabel(_ phase: GamePhase) -> String {
+        switch phase {
+        case .lobby: return "LOBBY"
+        case .roundIntro: return "CATEGORY INTRO"
+        case .board: return "SELECT CLUE"
+        case .dailyDoubleIntro, .dailyDoubleWager: return "DAILY DOUBLE"
+        case .clueReading: return "READING CLUE"
+        case .buzzersOpen: return "BUZZERS OPEN"
+        case .playerAnswering: return "CONTESTANT LIVE"
+        case .judging: return "JUDGING"
+        case .reboundPause: return "REBOUND"
+        case .clueResult: return "RESULT"
+        case .finalCategoryWager: return "FINAL WAGERS"
+        case .finalClueAnswering: return "FINAL COUNTDOWN"
+        case .finalReveal: return "FINAL REVEAL"
+        case .gameOver: return "CHAMPION"
+        }
+    }
+
+    private func phaseColor(_ phase: GamePhase) -> Color {
+        switch phase {
+        case .buzzersOpen, .playerAnswering: return emerald
+        case .dailyDoubleIntro, .dailyDoubleWager, .finalCategoryWager, .finalClueAnswering, .gameOver: return gold
+        case .judging: return StudioPalette.cyanGlow
+        case .reboundPause: return .orange
+        default: return StudioPalette.boardBlueTop
+        }
+    }
+
+    private func statusRow(title: String, value: String, ok: Bool) -> some View {
+        HStack {
+            Text(title).foregroundStyle(softText.opacity(0.78))
+            Spacer()
+            HStack(spacing: 5) {
+                Circle().fill(ok ? emerald : gold).frame(width: 7, height: 7)
+                Text(value).bold().foregroundStyle(.white).lineLimit(1)
+            }
+        }
+    }
+
+    private func formatMoney(_ value: Int) -> String {
+        let absStr = NumberFormatter.localizedString(from: NSNumber(value: abs(value)), number: .decimal)
+        return value < 0 ? "-$\(absStr)" : "$\(absStr)"
+    }
+
+    private func showToast(_ label: String) {
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) { copiedToast = label }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+            withAnimation { copiedToast = nil }
+        }
+    }
+
+    private func copyToPasteboard(_ text: String, label: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        showToast(label)
+    }
+
+    private func importBoardJSON() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json, .tabSeparatedText, .plainText]
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url {
+            if let imported = try? boardStore.importDataset(from: url), let first = imported.first {
+                engine.selectBoard(first)
+                showToast("Imported \(imported.count) board\(imported.count == 1 ? "" : "s")!")
+            }
+        }
+    }
+}

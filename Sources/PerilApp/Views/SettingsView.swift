@@ -1,0 +1,808 @@
+import AppKit
+import SwiftUI
+
+public struct SettingsView: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject public var settings: SettingsStore
+    @ObservedObject public var server: LocalGameServer
+    public let hostAudio: HostAudioService
+    public let engine: GameEngine
+
+    @State private var fetchedVoices: [ElevenLabsVoice] = []
+    @State private var fetchedModels: [String] = []
+    @State private var voiceStatus: String?
+    @State private var llmStatus: String?
+    @State private var isTestingVoice = false
+    @State private var isTestingLLM = false
+    @State private var isFetchingModels = false
+    @State private var isGeneratingAudioPack = false
+    @State private var audioPackStatus: String?
+    @State private var customCuePresence: [SoundCue: Bool] = [:]
+    @State private var audioCacheStats: AudioCacheStats = AudioCacheStats(clipCount: 0, totalBytes: 0)
+    @State private var genCacheStats: GenerativeCacheStats = GenerativeCacheStats(judgeEntries: 0, cluePolishEntries: 0, totalBytes: 0)
+
+    private let elevenLabs = ElevenLabsService()
+    private let studioAudioGen = StudioAudioGenerator()
+    private let llmClient = LLMClient()
+    private let judgeService = JudgeService()
+
+    private let elevenLabsKeysURL = URL(string: "https://elevenlabs.io/app/developers/api-keys")!
+    private let groqKeysURL = URL(string: "https://console.groq.com/keys")!
+
+    public var body: some View {
+        ZStack {
+            StudioBackdrop(animated: false)
+            VStack(spacing: 0) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("PERIL STUDIO SETTINGS")
+                            .font(.system(size: 20, weight: .black, design: .rounded))
+                            .tracking(1.6)
+                            .foregroundStyle(StudioPalette.goldGradient)
+                        Text("Saved automatically to ~/Library/Application Support/Peril/settings.json (preserved across updates)")
+                            .font(.caption)
+                            .foregroundStyle(StudioPalette.softText.opacity(0.82))
+                    }
+                    Spacer()
+                    Button("Done") { dismiss() }
+                        .buttonStyle(StudioGoldButtonStyle())
+                        .keyboardShortcut(.cancelAction)
+                }
+                .padding(18)
+                .background(Color.black.opacity(0.28))
+
+                Rectangle().fill(StudioPalette.gold.opacity(0.35)).frame(height: 1)
+
+                TabView {
+                    HostStudioView(settings: settings, hostAudio: hostAudio, engine: engine, showHeaderBar: false)
+                        .tabItem { Label("Host Studio", systemImage: "theatermasks.fill") }
+
+                    aiJudgeTab
+                        .tabItem { Label("AI Judge & STT", systemImage: "brain") }
+
+                    rulesTab
+                        .tabItem { Label("Game Rules & Audio", systemImage: "slider.horizontal.3") }
+
+                    networkTab
+                        .tabItem { Label("AirPlay & Network", systemImage: "airplayvideo") }
+                }
+                .padding(14)
+            }
+        }
+        .preferredColorScheme(.dark)
+        .frame(width: 810, height: 650)
+        .onAppear { refreshCacheStats() }
+    }
+
+    private func refreshCacheStats() {
+        audioCacheStats = ElevenLabsService.cacheStats(in: settings.audioCacheDirectory)
+        genCacheStats = GenerativeCache.shared.stats()
+        var presence: [SoundCue: Bool] = [:]
+        for spec in StudioAudioGenerator.studioPackSpecs {
+            presence[spec.cue] = StudioAudioGenerator.hasCachedCustomAudio(for: spec.cue, in: settings.customSoundsDirectory)
+        }
+        customCuePresence = presence
+    }
+
+    private func formatBytes(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
+    // MARK: - Host Voice (ElevenLabs)
+
+    private var hostVoiceTab: some View {
+        Form {
+            Section("Host Persona & Identity") {
+                Picker("Host Style Preset", selection: Binding(
+                    get: { settings.hostPersonaPreset },
+                    set: { settings.applyHostPreset($0) }
+                )) {
+                    ForEach(HostPersonaPreset.allCases) { preset in
+                        Text(preset.displayName).tag(preset)
+                    }
+                }
+
+                HStack {
+                    TextField("Host Name (e.g. Alex, Captain Sterling, Barnabas)", text: $settings.hostName)
+                        .textFieldStyle(.roundedBorder)
+                    Toggle("Self-Intro at Start", isOn: $settings.hostIntroEnabled)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Host Background")
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+                    TextField("Who is your host?", text: $settings.hostBackground, axis: .vertical)
+                        .lineLimit(2...4)
+                        .textFieldStyle(.roundedBorder)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Personality & Delivery Style (Always Jeopardy Host Framing)")
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+                    TextField("e.g. Always rhyme in crisp couplets, spooky Victorian ghost wit, pirate banter...", text: $settings.hostPersonality, axis: .vertical)
+                        .lineLimit(2...4)
+                        .textFieldStyle(.roundedBorder)
+                }
+
+                HStack {
+                    Button {
+                        testHostIntro()
+                    } label: {
+                        Label(isTestingVoice ? "Speaking..." : "Test Host Intro", systemImage: "person.wave.2.fill")
+                    }
+                    .disabled(isTestingVoice)
+                    Text("Speaks an in-character introduction as \(settings.hostName.isEmpty ? "Host" : settings.hostName).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Section("ElevenLabs Host Voice") {
+                Toggle("Enable Spoken Host Voice", isOn: $settings.hostVoiceEnabled)
+
+                HStack {
+                    SecureField("ElevenLabs API Key", text: $settings.elevenLabsAPIKey)
+                        .textFieldStyle(.roundedBorder)
+                    Link("Get Key ↗", destination: elevenLabsKeysURL)
+                        .font(.callout.bold())
+                }
+
+                HStack {
+                    TextField("Voice ID", text: $settings.elevenLabsVoiceId)
+                        .textFieldStyle(.roundedBorder)
+                    Button("Fetch My Voices") { fetchElevenLabsVoices() }
+                        .disabled(!settings.hasElevenLabsKey)
+                }
+
+                Picker("Recommended Classic Host Presets", selection: $settings.elevenLabsVoiceId) {
+                    ForEach(ElevenLabsVoice.recommendedPresets) { v in
+                        Text("\(v.name) — \(v.description)").tag(v.id)
+                    }
+                    if !fetchedVoices.isEmpty {
+                        Divider()
+                        ForEach(fetchedVoices) { v in
+                            Text("Account: \(v.name)").tag(v.id)
+                        }
+                    }
+                }
+
+                Picker("ElevenLabs Model (Latency)", selection: $settings.elevenLabsModelId) {
+                    Text("Flash v2.5 (Fastest ~75ms — Recommended)").tag("eleven_flash_v2_5")
+                    Text("Turbo v2.5 (Balanced)").tag("eleven_turbo_v2_5")
+                    Text("Multilingual v2 (Richest, Slower)").tag("eleven_multilingual_v2")
+                }
+
+                VStack(alignment: .leading) {
+                    HStack {
+                        Text("Stability (poised broadcast cadence)")
+                        Spacer()
+                        Text(String(format: "%.2f", settings.voiceStability)).monospacedDigit()
+                    }
+                    Slider(value: $settings.voiceStability, in: 0.1...1.0)
+                }
+
+                VStack(alignment: .leading) {
+                    HStack {
+                        Text("Similarity Boost")
+                        Spacer()
+                        Text(String(format: "%.2f", settings.voiceSimilarityBoost)).monospacedDigit()
+                    }
+                    Slider(value: $settings.voiceSimilarityBoost, in: 0.1...1.0)
+                }
+
+                VStack(alignment: .leading) {
+                    HStack {
+                        Text("Style Expressiveness")
+                        Spacer()
+                        Text(String(format: "%.2f", settings.voiceStyle)).monospacedDigit()
+                    }
+                    Slider(value: $settings.voiceStyle, in: 0.0...0.8)
+                }
+
+                HStack {
+                    Button {
+                        testHostVoice()
+                    } label: {
+                        Label(isTestingVoice ? "Speaking..." : "Test Host Voice", systemImage: "play.circle.fill")
+                    }
+                    .disabled(isTestingVoice)
+
+                    if let status = voiceStatus {
+                        Text(status)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Text("Without an ElevenLabs API key, Peril falls back cleanly to macOS native speech so you can play immediately.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Lazy Voice Audio Cache") {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(audioCacheStats.clipCount) cached host audio clips (\(formatBytes(audioCacheStats.totalBytes)))")
+                            .font(.callout.bold())
+                        Text("Every generated line is saved permanently by host voice + settings + clue text so repeat clues never regenerate.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Clear Audio Cache") {
+                        ElevenLabsService.clearCache(in: settings.audioCacheDirectory)
+                        refreshCacheStats()
+                    }
+                    .disabled(audioCacheStats.clipCount == 0)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    // MARK: - AI Judge & Speech-to-Text
+
+    private var aiJudgeTab: some View {
+        Form {
+            Section("Answer Judging & Board Generation LLM") {
+                Picker("Active LLM Provider", selection: $settings.llmProvider) {
+                    ForEach(LLMProviderKind.allCases) { p in
+                        Text(p.displayName).tag(p)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: settings.llmProvider) { _, _ in
+                    fetchedModels = []
+                    llmStatus = nil
+                }
+
+                if settings.llmProvider == .gemini {
+                    HStack {
+                        SecureField("Google Gemini API Key", text: $settings.geminiAPIKey)
+                        Link(LLMProviderKind.gemini.apiKeyLinkLabel, destination: LLMProviderKind.gemini.apiKeyURL)
+                            .font(.callout.bold())
+                    }
+                    modelFieldRow(binding: $settings.geminiModel, label: "Gemini Model")
+                    HStack(spacing: 6) {
+                        Text("Presets:").font(.caption).foregroundStyle(.secondary)
+                        Button("Helium (Fast)") { settings.geminiModel = "gemini-helium" }
+                        Button("Neon") { settings.geminiModel = "gemini-4-neon" }
+                        Button("Carbon") { settings.geminiModel = "gemini-4-carbon" }
+                        Button("Flash 3.8") { settings.geminiModel = "gemini-3.8-flash" }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                } else if settings.llmProvider == .openai {
+                    HStack {
+                        SecureField("OpenAI API Key", text: $settings.openAIAPIKey)
+                        Link(LLMProviderKind.openai.apiKeyLinkLabel, destination: LLMProviderKind.openai.apiKeyURL)
+                            .font(.callout.bold())
+                    }
+                    modelFieldRow(binding: $settings.openAIModel, label: "OpenAI Model")
+                } else if settings.llmProvider == .anthropic {
+                    HStack {
+                        SecureField("Anthropic API Key", text: $settings.anthropicAPIKey)
+                        Link(LLMProviderKind.anthropic.apiKeyLinkLabel, destination: LLMProviderKind.anthropic.apiKeyURL)
+                            .font(.callout.bold())
+                    }
+                    modelFieldRow(binding: $settings.anthropicModel, label: "Anthropic Model")
+                } else {
+                    HStack(spacing: 6) {
+                        Text("Presets:").font(.caption).foregroundStyle(.secondary)
+                        Button("Baseten Model API") {
+                            settings.customLLMBaseURL = "https://inference.baseten.co/v1"
+                            settings.customLLMModel = "meta-llama/Llama-3.3-70B-Instruct"
+                            settings.customLLMAuthStyle = .bearer
+                        }
+                        Button("Baseten Truss") {
+                            settings.customLLMBaseURL = "https://model-YOUR_MODEL_ID.api.baseten.co/environments/production/sync/v1"
+                            settings.customLLMAuthStyle = .apiKey
+                        }
+                        Button("Groq") {
+                            settings.customLLMBaseURL = "https://api.groq.com/openai/v1"
+                            settings.customLLMModel = "llama-3.3-70b-versatile"
+                            settings.customLLMAuthStyle = .bearer
+                        }
+                        Button("Ollama") {
+                            settings.customLLMBaseURL = "http://localhost:11434/v1"
+                            settings.customLLMModel = "llama3.2"
+                            settings.customLLMAuthStyle = .bearer
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    TextField("Base URL (or full /chat/completions URL)", text: $settings.customLLMBaseURL)
+                    HStack {
+                        SecureField("Endpoint API Key (optional for localhost)", text: $settings.customLLMAPIKey)
+                        Link("Baseten Keys ↗", destination: LLMProviderKind.custom.apiKeyURL)
+                            .font(.callout.bold())
+                        Link("Groq ↗", destination: groqKeysURL)
+                            .font(.callout.bold())
+                    }
+                    modelFieldRow(binding: $settings.customLLMModel, label: "Model Name / ID")
+                    Picker("Auth Header", selection: $settings.customLLMAuthStyle) {
+                        ForEach(CustomAuthHeaderStyle.allCases) { style in
+                            Text(style.displayName).tag(style)
+                        }
+                    }
+                }
+
+                if !fetchedModels.isEmpty {
+                    Picker("Select From Live Account Models", selection: activeModelBinding) {
+                        ForEach(fetchedModels, id: \.self) { m in
+                            Text(m).tag(m)
+                        }
+                    }
+                }
+
+                HStack {
+                    Button(isTestingLLM ? "Testing..." : "Test Active LLM") { testLLM() }
+                        .disabled(isTestingLLM || !settings.hasConfiguredLLM)
+                    Spacer()
+                }
+                if let llmStatus {
+                    Text(llmStatus)
+                        .font(.caption)
+                        .foregroundStyle(llmStatus.hasPrefix("Connected") || llmStatus.hasPrefix("Loaded") ? Color.green : Color.orange)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            Section("Player Voice Transcription (STT)") {
+                Picker("STT Provider", selection: $settings.sttProvider) {
+                    ForEach(STTProviderKind.allCases) { s in
+                        Text(s.displayName).tag(s)
+                    }
+                }
+                if settings.sttProvider == .openai {
+                    TextField("OpenAI STT Model", text: $settings.openAISTTModel)
+                } else if settings.sttProvider == .elevenLabs {
+                    TextField("ElevenLabs STT Model", text: $settings.elevenLabsSTTModel)
+                } else if settings.sttProvider == .custom || !settings.customSTTEndpointURL.isEmpty {
+                    TextField("Custom STT URL (e.g. Baseten Whisper / Groq /audio/transcriptions)", text: $settings.customSTTEndpointURL)
+                    SecureField("Custom STT API Key (blank = reuse Custom LLM key)", text: $settings.customSTTAPIKey)
+                    TextField("STT Model (e.g. whisper-large-v3-turbo)", text: $settings.customSTTModel)
+                    Picker("STT Auth Header", selection: $settings.customSTTAuthStyle) {
+                        ForEach(CustomAuthHeaderStyle.allCases) { style in
+                            Text(style.displayName).tag(style)
+                        }
+                    }
+                }
+                Text("Auto picks Custom/Baseten Whisper, OpenAI (\(settings.openAISTTModel)), Gemini Audio, ElevenLabs (\(settings.elevenLabsSTTModel)), or Apple On-Device Speech.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Judging Speed") {
+                Toggle("Ultra-Fast Judging (Single-Shot Gemini Audio + Instant Exact Matches)", isOn: $settings.fastJudgingEnabled)
+                Text("With Gemini, skips the separate STT round-trip by sending audio directly to Gemini with minimal thinking (~1.5–2s faster). Also resolves crystal-clear exact matches immediately.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Lazy Generative LLM Cache") {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(genCacheStats.judgeEntries) cached rulings • \(genCacheStats.cluePolishEntries) cached clue rewrites (\(formatBytes(genCacheStats.totalBytes)))")
+                            .font(.callout.bold())
+                        Text("LLM judgments and AI-polished clues are lazily cached on disk so repeated work returns instantly at zero cost.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Clear LLM Cache") {
+                        GenerativeCache.shared.clearAll()
+                        refreshCacheStats()
+                    }
+                    .disabled(genCacheStats.totalEntries == 0)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func modelFieldRow(binding: Binding<String>, label: String) -> some View {
+        HStack {
+            TextField(label, text: binding)
+            Button(isFetchingModels ? "Fetching..." : "Fetch Models") {
+                fetchProviderModels()
+            }
+            .disabled(isFetchingModels || !settings.hasConfiguredLLM)
+        }
+    }
+
+    private var activeModelBinding: Binding<String> {
+        switch settings.llmProvider {
+        case .gemini: return $settings.geminiModel
+        case .openai: return $settings.openAIModel
+        case .anthropic: return $settings.anthropicModel
+        case .custom: return $settings.customLLMModel
+        }
+    }
+
+    // MARK: - Game Rules & Studio Audio
+
+    private var rulesTab: some View {
+        Form {
+            Section("Jeopardy-Style Rules") {
+                Picker("\"Form of a Question\" Rule", selection: $settings.questionStrictness) {
+                    ForEach(QuestionStrictness.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+
+                Stepper("Early Buzz Lockout: \(settings.buzzerLockoutMs) ms", value: $settings.buzzerLockoutMs, in: 100...1000, step: 50)
+                Stepper("Buzz Window After Clue: \(settings.buzzWindowSeconds) sec", value: $settings.buzzWindowSeconds, in: 3...15)
+                Stepper("Spoken Answer Limit: \(settings.answerTimeSeconds) sec", value: $settings.answerTimeSeconds, in: 4...20)
+                Stepper("Final Peril Timer: \(settings.finalPerilSeconds) sec", value: $settings.finalPerilSeconds, in: 15...60, step: 5)
+                Stepper("Max Couch Players: \(settings.maxPlayers)", value: $settings.maxPlayers, in: 1...8)
+            }
+
+            Section("Studio Music & Sound Effects") {
+                Toggle("Enable Studio Sound Effects & Music", isOn: $settings.soundEffectsEnabled)
+                    .onChange(of: settings.soundEffectsEnabled) { _, _ in engine.syncAudioSettings(autoStartLobby: true) }
+
+                Toggle("Play Lobby Theme Music While Players Join", isOn: $settings.lobbyMusicEnabled)
+                    .disabled(!settings.soundEffectsEnabled)
+                    .onChange(of: settings.lobbyMusicEnabled) { _, _ in engine.syncAudioSettings(autoStartLobby: true) }
+
+                VStack(alignment: .leading) {
+                    HStack {
+                        Text("Sound Effects Volume")
+                        Spacer()
+                        Text("\(Int(settings.sfxVolume * 100))%").monospacedDigit()
+                    }
+                    Slider(value: $settings.sfxVolume, in: 0.0...1.0)
+                        .onChange(of: settings.sfxVolume) { _, _ in engine.syncAudioSettings(autoStartLobby: false) }
+                }
+
+                VStack(alignment: .leading) {
+                    HStack {
+                        Text("Music Volume (Lobby & Final Peril)")
+                        Spacer()
+                        Text("\(Int(settings.musicVolume * 100))%").monospacedDigit()
+                    }
+                    Slider(value: $settings.musicVolume, in: 0.0...1.0)
+                        .onChange(of: settings.musicVolume) { _, _ in engine.syncAudioSettings(autoStartLobby: false) }
+                }
+
+                HStack(spacing: 8) {
+                    Button("Preview Board Fill") { engine.sfx.play(.boardFill) }
+                    Button("Preview Daily Double") { engine.sfx.play(.dailyDouble) }
+                    Button("Preview Time's Up") { engine.sfx.play(.timesUp) }
+                    Button("Stop Music") {
+                        engine.sfx.stopLobbyMusic()
+                        engine.sfx.stopThinkingMusic()
+                    }
+                }
+                .controlSize(.small)
+
+                HStack {
+                    Button {
+                        NSWorkspace.shared.open(settings.customSoundsDirectory)
+                    } label: {
+                        Label("Open Custom Sounds Folder", systemImage: "folder")
+                    }
+                    Text("All ElevenLabs-generated & custom .mp3/.wav files live here and stay cached permanently.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Section("ElevenLabs Jeopardy Studio Sound & Music Pack") {
+                HStack(spacing: 10) {
+                    Button {
+                        generateStudioAudioPack(overwriteAll: false)
+                    } label: {
+                        Label(
+                            isGeneratingAudioPack ? "Generating..." : "Generate Missing Studio SFX & Music",
+                            systemImage: "wand.and.stars"
+                        )
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(isGeneratingAudioPack || !settings.hasElevenLabsKey)
+
+                    Button("Regenerate All") {
+                        generateStudioAudioPack(overwriteAll: true)
+                    }
+                    .disabled(isGeneratingAudioPack || !settings.hasElevenLabsKey)
+                }
+
+                if !settings.hasElevenLabsKey {
+                    Text("Add your ElevenLabs API key in the Host Voice tab to generate authentic TV quiz-show SFX & 30s thinking/lobby music.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                if let status = audioPackStatus {
+                    Text(status)
+                        .font(.caption)
+                        .foregroundStyle(status.hasPrefix("Error") ? Color.orange : Color.green)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                ForEach(StudioAudioGenerator.studioPackSpecs, id: \.cue) { spec in
+                    let hasCustom = customCuePresence[spec.cue] ?? false
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(spec.displayName).font(.callout.bold())
+                            Text(spec.isMusic ? "Music Track (\(Int(spec.durationSeconds))s)" : "SFX (\(String(format: "%.1f", spec.durationSeconds))s)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(hasCustom ? "ElevenLabs" : "Synth")
+                            .font(.caption2.bold())
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background((hasCustom ? Color.green : Color.secondary).opacity(0.16), in: Capsule())
+                            .foregroundStyle(hasCustom ? Color.green : Color.secondary)
+
+                        Button {
+                            previewStudioCue(spec.cue)
+                        } label: {
+                            Image(systemName: "play.fill")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Button(hasCustom ? "Regen" : "Gen") {
+                            generateSingleStudioCue(spec.cue)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(isGeneratingAudioPack || !settings.hasElevenLabsKey)
+
+                        if hasCustom {
+                            Button {
+                                StudioAudioGenerator.removeCustomAudio(for: spec.cue, in: settings.customSoundsDirectory)
+                                engine.sfx.invalidateCache()
+                                refreshCacheStats()
+                            } label: {
+                                Image(systemName: "arrow.uturn.backward")
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Revert to built-in synth")
+                        }
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    // MARK: - Network & Casting
+
+    private var networkTab: some View {
+        Form {
+            Section("Local Wi-Fi Server") {
+                LabeledContent("Mac LAN IP", value: server.lanIP)
+                LabeledContent("Server Status", value: server.statusMessage)
+                LabeledContent("HTTPS Phone Mic Mode", value: server.tlsEnabled ? "Active (:\(server.activeHTTPSPort ?? 8443))" : "Unavailable")
+
+                HStack {
+                    TextField("HTTP Port", value: $settings.httpPort, format: .number)
+                    TextField("HTTPS Port", value: $settings.httpsPort, format: .number)
+                    Button("Restart Server") { server.start() }
+                }
+
+                TextField("Optional Public HTTPS Tunnel URL (e.g. Cloudflare / Tailscale)", text: $settings.customPublicURL)
+                    .textFieldStyle(.roundedBorder)
+                    .onChange(of: settings.customPublicURL) { _, _ in server.refreshURLs() }
+
+                HStack {
+                    Button("Reveal settings.json in Finder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([settings.settingsFileURL])
+                    }
+                    Text("Owner-only (0600) config shared by Peril.app and CLI.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Section("Casting Guide") {
+                Text("• Apple TV (AirPlay): Connect your Apple TV in macOS Control Center → Screen Mirroring → Use as Separate Display. Click 'Launch TV Display' and send it to the Apple TV screen, then pick Apple TV in the AirPlay audio icon.")
+                    .font(.caption)
+                Text("• Chromecast: Open the local /tv URL in Google Chrome and choose Cast → Cast Tab → your Chromecast device, then click 'Enable TV Audio & SFX'.")
+                    .font(.caption)
+                Text("• Mobile Microphones: Phones scan the HTTPS QR code and accept the local certificate once in Safari/Chrome so the microphone works over Wi-Fi.")
+                    .font(.caption)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    // MARK: - Actions
+
+    private func fetchElevenLabsVoices() {
+        voiceStatus = "Loading voices..."
+        let key = settings.elevenLabsAPIKey
+        Task {
+            do {
+                let voices = try await elevenLabs.fetchVoices(apiKey: key)
+                await MainActor.run {
+                    fetchedVoices = voices
+                    voiceStatus = "Loaded \(voices.count) account voices."
+                }
+            } catch {
+                await MainActor.run {
+                    voiceStatus = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func fetchProviderModels() {
+        isFetchingModels = true
+        llmStatus = "Fetching models from \(settings.llmProvider.displayName)..."
+        let cfg = settings.makeActiveLLMConfig()
+        Task {
+            do {
+                let models = try await llmClient.fetchAvailableModels(config: cfg)
+                await MainActor.run {
+                    isFetchingModels = false
+                    fetchedModels = models
+                    llmStatus = models.isEmpty ? "No models returned by endpoint." : "Loaded \(models.count) live models."
+                }
+            } catch {
+                await MainActor.run {
+                    isFetchingModels = false
+                    llmStatus = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func testHostIntro() {
+        isTestingVoice = true
+        voiceStatus = "Preparing \(settings.hostName)'s intro..."
+        let profile = settings.activeHostProfile
+        let llmCfg = settings.makeActiveLLMConfig()
+        let ttsCfg = TTSConfig(
+            apiKey: settings.elevenLabsAPIKey,
+            voiceId: settings.elevenLabsVoiceId,
+            modelId: settings.elevenLabsModelId,
+            stability: settings.voiceStability,
+            similarityBoost: settings.voiceSimilarityBoost,
+            style: settings.voiceStyle,
+            cacheDirectory: settings.audioCacheDirectory
+        )
+        Task {
+            let line = await judgeService.generateHostIntro(
+                hostProfile: profile,
+                boardTitle: engine.selectedBoard.title,
+                llmConfig: llmCfg.isConfigured ? llmCfg : nil
+            )
+            await MainActor.run { voiceStatus = "Speaking: \"\(line)\"" }
+            _ = await hostAudio.speak(line, enabled: true, config: ttsCfg)
+            await MainActor.run {
+                isTestingVoice = false
+                voiceStatus = hostAudio.lastTTSError ?? "\"\(line)\""
+                refreshCacheStats()
+            }
+        }
+    }
+
+    private func previewStudioCue(_ cue: SoundCue) {
+        engine.sfx.invalidateCache()
+        if cue == .lobbyTheme {
+            engine.sfx.startLobbyMusic()
+        } else if cue == .finalThink {
+            engine.sfx.startThinkingMusic()
+        } else {
+            engine.sfx.stopLobbyMusic()
+            engine.sfx.stopThinkingMusic()
+            engine.sfx.play(cue)
+        }
+    }
+
+    private func generateSingleStudioCue(_ cue: SoundCue) {
+        guard !isGeneratingAudioPack else { return }
+        isGeneratingAudioPack = true
+        let name = StudioAudioGenerator.spec(for: cue)?.displayName ?? cue.rawValue
+        audioPackStatus = "Generating \(name) via ElevenLabs..."
+        let key = settings.elevenLabsAPIKey
+        let outDir = settings.customSoundsDirectory
+        Task {
+            do {
+                _ = try await studioAudioGen.generateCue(cue, apiKey: key, outputDirectory: outDir, overwrite: true)
+                await MainActor.run {
+                    isGeneratingAudioPack = false
+                    engine.sfx.invalidateCache()
+                    refreshCacheStats()
+                    audioPackStatus = "Generated & cached \(name)!"
+                    previewStudioCue(cue)
+                }
+            } catch {
+                await MainActor.run {
+                    isGeneratingAudioPack = false
+                    audioPackStatus = "Error (\(name)): \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func generateStudioAudioPack(overwriteAll: Bool) {
+        guard !isGeneratingAudioPack else { return }
+        isGeneratingAudioPack = true
+        audioPackStatus = "Starting ElevenLabs studio audio pack..."
+        let key = settings.elevenLabsAPIKey
+        let outDir = settings.customSoundsDirectory
+        Task {
+            do {
+                let count = try await studioAudioGen.generateMissingStudioPack(
+                    apiKey: key,
+                    outputDirectory: outDir,
+                    overwriteAll: overwriteAll
+                ) { current, total, label in
+                    Task { @MainActor in
+                        audioPackStatus = "[\(current)/\(total)] \(label)"
+                        refreshCacheStats()
+                    }
+                }
+                await MainActor.run {
+                    isGeneratingAudioPack = false
+                    engine.sfx.invalidateCache()
+                    refreshCacheStats()
+                    audioPackStatus = count > 0
+                        ? "Generated & cached \(count) ElevenLabs studio audio files!"
+                        : "All 11 studio audio files are already cached."
+                }
+            } catch {
+                await MainActor.run {
+                    isGeneratingAudioPack = false
+                    audioPackStatus = "Error: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func testHostVoice() {
+        isTestingVoice = true
+        voiceStatus = "Synthesizing..."
+        let cfg = TTSConfig(
+            apiKey: settings.elevenLabsAPIKey,
+            voiceId: settings.elevenLabsVoiceId,
+            modelId: settings.elevenLabsModelId,
+            stability: settings.voiceStability,
+            similarityBoost: settings.voiceSimilarityBoost,
+            style: settings.voiceStyle,
+            cacheDirectory: settings.audioCacheDirectory
+        )
+        Task {
+            _ = await hostAudio.speak(
+                "Good evening, and welcome to Peril! Here are tonight's categories.",
+                enabled: true,
+                config: cfg
+            )
+            await MainActor.run {
+                isTestingVoice = false
+                voiceStatus = hostAudio.lastTTSError ?? (cfg.isConfigured ? "Played via ElevenLabs!" : "Played via macOS voice fallback.")
+            }
+        }
+    }
+
+    private func testLLM() {
+        isTestingLLM = true
+        llmStatus = "Testing \(settings.llmProvider.displayName)..."
+        let cfg = settings.makeActiveLLMConfig()
+        Task {
+            do {
+                let resp = try await llmClient.testConnection(config: cfg)
+                await MainActor.run {
+                    isTestingLLM = false
+                    llmStatus = "Connected: \(resp.prefix(60))"
+                }
+            } catch {
+                await MainActor.run {
+                    isTestingLLM = false
+                    llmStatus = error.localizedDescription
+                }
+            }
+        }
+    }
+}

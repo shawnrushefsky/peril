@@ -1,0 +1,445 @@
+import AVFoundation
+import CryptoKit
+import Foundation
+
+public struct TTSConfig: Sendable {
+    public let apiKey: String
+    public let voiceId: String
+    public let modelId: String
+    public let stability: Double
+    public let similarityBoost: Double
+    public let style: Double
+    public let cacheDirectory: URL
+
+    public init(
+        apiKey: String,
+        voiceId: String,
+        modelId: String,
+        stability: Double,
+        similarityBoost: Double,
+        style: Double,
+        cacheDirectory: URL
+    ) {
+        self.apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.voiceId = voiceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.modelId = modelId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "eleven_flash_v2_5" : modelId
+        self.stability = stability
+        self.similarityBoost = similarityBoost
+        self.style = style
+        self.cacheDirectory = cacheDirectory
+    }
+
+    public var isConfigured: Bool { !apiKey.isEmpty && !voiceId.isEmpty }
+}
+
+public struct AudioCacheStats: Sendable, Equatable {
+    public let clipCount: Int
+    public let totalBytes: Int64
+}
+
+/// Coalesces concurrent TTS requests for the exact same voice + text so prefetch and live playback never pay twice.
+private actor TTSInFlightCoordinator {
+    private var inFlight: [String: Task<Data, Error>] = [:]
+
+    func run(key: String, work: @escaping @Sendable () async throws -> Data) async throws -> Data {
+        if let existing = inFlight[key] {
+            return try await existing.value
+        }
+        let task = Task { try await work() }
+        inFlight[key] = task
+        defer { inFlight.removeValue(forKey: key) }
+        return try await task.value
+    }
+}
+
+public final class ElevenLabsService: Sendable {
+    private let session: URLSession
+    private let inFlight = TTSInFlightCoordinator()
+
+    public init(session: URLSession = LLMClient.makeLowLatencySession()) {
+        self.session = session
+    }
+
+    public static func normalizedText(_ text: String) -> String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+    }
+
+    public static func cacheHash(text: String, config: TTSConfig) -> String {
+        let norm = normalizedText(text)
+        let key = "\(config.voiceId)|\(config.modelId)|\(String(format: "%.2f", config.stability))|\(String(format: "%.2f", config.similarityBoost))|\(String(format: "%.2f", config.style))|\(norm)"
+        let digest = SHA256.hash(data: Data(key.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    public static func cacheURL(for text: String, config: TTSConfig) -> URL {
+        config.cacheDirectory.appendingPathComponent("\(cacheHash(text: text, config: config)).mp3")
+    }
+
+    public static func hasCachedAudio(for text: String, config: TTSConfig) -> Bool {
+        let url = cacheURL(for: text, config: config)
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = attrs[.size] as? NSNumber else {
+            return false
+        }
+        return size.intValue > 0
+    }
+
+    public static func cacheStats(in directory: URL) -> AudioCacheStats {
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return AudioCacheStats(clipCount: 0, totalBytes: 0)
+        }
+        var count = 0
+        var bytes: Int64 = 0
+        for f in files where f.pathExtension.lowercased() == "mp3" {
+            count += 1
+            if let size = try? f.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                bytes += Int64(size)
+            }
+        }
+        return AudioCacheStats(clipCount: count, totalBytes: bytes)
+    }
+
+    public static func clearCache(in directory: URL) {
+        guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return }
+        for f in files where f.pathExtension.lowercased() == "mp3" {
+            try? FileManager.default.removeItem(at: f)
+        }
+    }
+
+    /// Synthesizes text to MP3 bytes with persistent disk caching keyed on host voice + settings + text
+    /// and in-flight request deduplication so a given voice+clue is never generated twice.
+    public func synthesize(text: String, config: TTSConfig) async throws -> Data {
+        guard config.isConfigured else {
+            throw LLMError.missingAPIKey("ElevenLabs")
+        }
+
+        let normText = Self.normalizedText(text)
+        let cacheKey = Self.cacheHash(text: normText, config: config)
+        let cacheURL = config.cacheDirectory.appendingPathComponent("\(cacheKey).mp3")
+        if let cached = try? Data(contentsOf: cacheURL), !cached.isEmpty {
+            return cached
+        }
+
+        let sessionRef = self.session
+        return try await inFlight.run(key: cacheKey) {
+            if let cached = try? Data(contentsOf: cacheURL), !cached.isEmpty {
+                return cached
+            }
+
+            let encodedVoice = config.voiceId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? config.voiceId
+            guard let url = URL(string: "https://api.elevenlabs.io/v1/text-to-speech/\(encodedVoice)?output_format=mp3_44100_128&optimize_streaming_latency=2") else {
+                throw LLMError.invalidResponse("Malformed ElevenLabs URL")
+            }
+
+            let payload: [String: Any] = [
+                "text": normText,
+                "model_id": config.modelId,
+                "voice_settings": [
+                    "stability": config.stability,
+                    "similarity_boost": config.similarityBoost,
+                    "style": config.style,
+                    "use_speaker_boost": true
+                ]
+            ]
+
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("audio/mpeg", forHTTPHeaderField: "Accept")
+            request.setValue(config.apiKey, forHTTPHeaderField: "xi-api-key")
+            request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+            request.timeoutInterval = 25
+
+            let (data, response) = try await sessionRef.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                throw LLMError.invalidResponse("No HTTP response from ElevenLabs")
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                let body = String(data: data, encoding: .utf8) ?? ""
+                throw LLMError.httpError(http.statusCode, body)
+            }
+
+            try? FileManager.default.createDirectory(at: config.cacheDirectory, withIntermediateDirectories: true)
+            try? data.write(to: cacheURL, options: .atomic)
+            return data
+        }
+    }
+
+    public func fetchVoices(apiKey: String) async throws -> [ElevenLabsVoice] {
+        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { throw LLMError.missingAPIKey("ElevenLabs") }
+
+        let url = URL(string: "https://api.elevenlabs.io/v1/voices")!
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue(key, forHTTPHeaderField: "xi-api-key")
+        request.timeoutInterval = 15
+
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw LLMError.httpError((response as? HTTPURLResponse)?.statusCode ?? 0, String(data: data, encoding: .utf8) ?? "")
+        }
+
+        struct VoicesResp: Codable {
+            struct V: Codable {
+                let voice_id: String
+                let name: String
+                let category: String?
+                let description: String?
+                let preview_url: String?
+                let labels: [String: String]?
+            }
+            let voices: [V]
+        }
+
+        let decoded = try JSONDecoder().decode(VoicesResp.self, from: data)
+        return decoded.voices.map { v in
+            let desc = v.description?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let labelDesc = v.labels?["description"] ?? v.labels?["use_case"]
+            return ElevenLabsVoice(
+                id: v.voice_id,
+                name: v.name,
+                description: (desc?.isEmpty == false ? desc! : (labelDesc?.capitalized ?? "ElevenLabs voice")),
+                category: v.category,
+                accent: v.labels?["accent"],
+                gender: v.labels?["gender"],
+                previewURL: v.preview_url
+            )
+        }
+    }
+
+    /// Downloads & lazily caches a voice's free built-in `preview_url` MP3 for instant zero-credit auditioning!
+    public func fetchPreviewAudio(from previewURLString: String, voiceId: String, cacheDirectory: URL) async throws -> Data {
+        let previewDir = cacheDirectory.appendingPathComponent("VoicePreviews", isDirectory: true)
+        let safeId = voiceId.filter { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
+        let fileURL = previewDir.appendingPathComponent("\(safeId).mp3")
+        if let cached = try? Data(contentsOf: fileURL), !cached.isEmpty {
+            return cached
+        }
+        guard let url = URL(string: previewURLString) else {
+            throw LLMError.invalidResponse("Invalid preview URL")
+        }
+        let (data, response) = try await session.data(from: url)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), !data.isEmpty else {
+            throw LLMError.httpError((response as? HTTPURLResponse)?.statusCode ?? 0, "Could not load voice sample")
+        }
+        try? FileManager.default.createDirectory(at: previewDir, withIntermediateDirectories: true)
+        try? data.write(to: fileURL, options: .atomic)
+        return data
+    }
+}
+
+/// Manages playing ElevenLabs MP3 audio on macOS (routes via AirPlay automatically),
+/// stores recent clips so the `/tv` Chromecast web view can also stream them,
+/// and provides a graceful AVSpeechSynthesizer fallback when no ElevenLabs key is set.
+@MainActor
+public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDelegate {
+    @Published public private(set) var isSpeaking: Bool = false
+    @Published public private(set) var latestClipId: String?
+    @Published public private(set) var lastTTSError: String?
+
+    private let elevenLabs = ElevenLabsService()
+    private var audioPlayer: AVAudioPlayer?
+    private let speechSynthesizer = AVSpeechSynthesizer()
+    private var playbackContinuation: CheckedContinuation<Void, Never>?
+    private var speechContinuation: CheckedContinuation<Void, Never>?
+
+    /// Thread-safe cache of recent MP3 clips served at `/audio/<clipId>.mp3` for Chromecast TV view.
+    private final class ClipCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var recentClips: [String: Data] = [:]
+        private var clipOrder: [String] = []
+
+        func data(forId id: String) -> Data? {
+            lock.lock()
+            defer { lock.unlock() }
+            return recentClips[id]
+        }
+
+        func store(_ data: Data) -> String {
+            let clipId = UUID().uuidString.lowercased()
+            lock.lock()
+            recentClips[clipId] = data
+            clipOrder.append(clipId)
+            if clipOrder.count > 24, let oldest = clipOrder.first {
+                clipOrder.removeFirst()
+                recentClips.removeValue(forKey: oldest)
+            }
+            lock.unlock()
+            return clipId
+        }
+    }
+
+    private let clipCache = ClipCache()
+
+    public override init() {
+        super.init()
+        speechSynthesizer.delegate = self
+    }
+
+    public nonisolated func clipData(forId id: String) -> Data? {
+        clipCache.data(forId: id)
+    }
+
+    private func storeClip(_ data: Data) -> String {
+        let clipId = clipCache.store(data)
+        latestClipId = clipId
+        return clipId
+    }
+
+    public func stop() {
+        audioPlayer?.stop()
+        audioPlayer = nil
+        if let cont = playbackContinuation {
+            playbackContinuation = nil
+            cont.resume()
+        }
+        if speechSynthesizer.isSpeaking {
+            speechSynthesizer.stopSpeaking(at: .immediate)
+        }
+        if let cont = speechContinuation {
+            speechContinuation = nil
+            cont.resume()
+        }
+        isSpeaking = false
+    }
+
+    /// Plays a raw MP3 preview buffer (e.g. an ElevenLabs voice's free `preview_url` sample).
+    public func playPreviewMP3(_ data: Data) async {
+        stop()
+        isSpeaking = true
+        defer { isSpeaking = false }
+        await playMP3(data)
+    }
+
+    /// Speaks a host line and awaits completion. Returns clipId if ElevenLabs MP3 was generated.
+    @discardableResult
+    public func speak(
+        _ text: String,
+        enabled: Bool,
+        config: TTSConfig,
+        onClipReady: ((String) -> Void)? = nil
+    ) async -> String? {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard enabled, !clean.isEmpty else { return nil }
+
+        stop()
+        isSpeaking = true
+        defer { isSpeaking = false }
+
+        if config.isConfigured {
+            do {
+                let mp3Data = try await elevenLabs.synthesize(text: clean, config: config)
+                lastTTSError = nil
+                let clipId = storeClip(mp3Data)
+                onClipReady?(clipId)
+                await playMP3(mp3Data)
+                return clipId
+            } catch {
+                lastTTSError = error.localizedDescription
+                // Fall back to macOS native voice so the show goes on!
+            }
+        }
+
+        await speakWithSystemVoice(clean)
+        return nil
+    }
+
+    public func prefetch(texts: [String], config: TTSConfig) {
+        guard config.isConfigured else { return }
+        let service = elevenLabs
+        Task.detached(priority: .utility) {
+            for text in texts {
+                _ = try? await service.synthesize(text: text, config: config)
+            }
+        }
+    }
+
+    private func playMP3(_ data: Data) async {
+        guard !Task.isCancelled else { return }
+        guard let player = try? AVAudioPlayer(data: data) else { return }
+        player.delegate = self
+        player.volume = 1.0
+        player.prepareToPlay()
+        self.audioPlayer = player
+
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                self.playbackContinuation = cont
+                if Task.isCancelled || !player.play() {
+                    self.playbackContinuation = nil
+                    cont.resume()
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in
+                self.stop()
+            }
+        }
+    }
+
+    private func speakWithSystemVoice(_ text: String) async {
+        guard !Task.isCancelled else { return }
+        let utterance = AVSpeechUtterance(string: text)
+        // Prefer a poised, warm English voice if available on macOS
+        let preferredNames = ["Daniel", "Alex", "Aaron", "Arthur", "Oliver", "Evan"]
+        let voices = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("en") }
+        if let match = preferredNames.compactMap({ name in voices.first(where: { $0.name.contains(name) }) }).first {
+            utterance.voice = match
+        } else {
+            utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
+        }
+        utterance.rate = 0.50
+        utterance.pitchMultiplier = 0.96
+
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                self.speechContinuation = cont
+                if Task.isCancelled {
+                    self.speechContinuation = nil
+                    cont.resume()
+                    return
+                }
+                self.speechSynthesizer.speak(utterance)
+            }
+        } onCancel: {
+            Task { @MainActor in
+                self.stop()
+            }
+        }
+    }
+
+    // MARK: - Delegates
+
+    public nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        Task { @MainActor in
+            if let cont = self.playbackContinuation {
+                self.playbackContinuation = nil
+                cont.resume()
+            }
+        }
+    }
+
+    public nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        Task { @MainActor in
+            if let cont = self.speechContinuation {
+                self.speechContinuation = nil
+                cont.resume()
+            }
+        }
+    }
+
+    public nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        Task { @MainActor in
+            if let cont = self.speechContinuation {
+                self.speechContinuation = nil
+                cont.resume()
+            }
+        }
+    }
+}

@@ -1,0 +1,771 @@
+import AppKit
+import SwiftUI
+
+/// Dedicated full-screen TV Board Window (designed for Apple TV AirPlay Extended Display / Mirroring).
+/// Uses explicit viewport-driven GeometryReader sizing so it fills 1080p / 4K / windowed displays cleanly.
+public struct TVBoardView: View {
+    @ObservedObject public var engine: GameEngine
+
+    private let stageDeep = Color(red: 0.015, green: 0.025, blue: 0.14)
+    private let boardBlueTop = Color(red: 0.04, green: 0.08, blue: 0.95)
+    private let boardBlueBottom = Color(red: 0.02, green: 0.05, blue: 0.68)
+    private let gold = Color(red: 1.0, green: 0.80, blue: 0.0)
+    private let emerald = Color(red: 0.09, green: 0.84, blue: 0.49)
+    private let crimson = Color(red: 1.0, green: 0.28, blue: 0.34)
+
+    public init(engine: GameEngine) {
+        self.engine = engine
+    }
+
+    public var body: some View {
+        GeometryReader { geo in
+            let w = max(geo.size.width, 640)
+            let h = max(geo.size.height, 400)
+            let scale = min(w / 1280.0, h / 720.0)
+            let padH = max(24, w * 0.025)
+            let padTop = max(18, h * 0.022)
+            let padBottom = max(16, h * 0.020)
+            let topBarHeight = max(44, h * 0.062)
+            let podiumHeight = max(92, h * 0.135)
+            let vGap = max(12, h * 0.016)
+            let stageHeight = max(200, h - padTop - padBottom - topBarHeight - podiumHeight - vGap * 2)
+            let stageWidth = max(400, w - padH * 2)
+
+            ZStack {
+                // Animated Primetime Studio Spotlights
+                StudioBackdrop(animated: true)
+                    .frame(width: w, height: h)
+
+                VStack(spacing: vGap) {
+                    topBar(scale: scale)
+                        .frame(width: stageWidth, height: topBarHeight)
+
+                    stageContent(width: stageWidth, height: stageHeight, scale: scale)
+                        .frame(width: stageWidth, height: stageHeight)
+                        .clipped()
+
+                    podiumStrip(width: stageWidth, height: podiumHeight, scale: scale)
+                        .frame(width: stageWidth, height: podiumHeight)
+                }
+                .padding(.horizontal, padH)
+                .padding(.top, padTop)
+                .padding(.bottom, padBottom)
+                .frame(width: w, height: h)
+
+                // Studio Edge Buzzer-Open Indicator Lights (authentic Jeopardy stage cue!)
+                if engine.phase == .buzzersOpen {
+                    Rectangle()
+                        .stroke(Color.white.opacity(0.95), lineWidth: max(12, 16 * scale))
+                        .shadow(color: gold.opacity(0.9), radius: 24 * scale)
+                        .frame(width: w, height: h)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
+            }
+            .frame(width: w, height: h)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(stageDeep)
+        .animation(.easeInOut(duration: 0.22), value: engine.phase)
+        .animation(.spring(response: 0.3, dampingFraction: 0.78), value: engine.highlightedClueIndex)
+    }
+
+    // MARK: - Top Studio Bar
+
+    private func topBar(scale: CGFloat) -> some View {
+        HStack(spacing: 16 * scale) {
+            Text(engine.round.displayTitle)
+                .font(.system(size: 30 * scale, weight: .black, design: .rounded))
+                .tracking(3.5 * scale)
+                .foregroundStyle(gold)
+                .shadow(color: .black.opacity(0.75), radius: 6, y: 3)
+
+            Spacer(minLength: 12)
+
+            if let banner = engine.hostBannerText, !banner.isEmpty {
+                HStack(spacing: 8 * scale) {
+                    if engine.isProcessingVoiceCommand {
+                        Image(systemName: "waveform")
+                            .foregroundStyle(emerald)
+                            .symbolEffect(.pulse)
+                    }
+                    Text(banner)
+                        .font(.system(size: 20 * scale, weight: .bold))
+                        .foregroundStyle(Color(red: 1.0, green: 0.95, blue: 0.72))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .padding(.horizontal, 20 * scale)
+                .padding(.vertical, 6 * scale)
+                .background(Color.black.opacity(0.38), in: Capsule())
+            }
+
+            Spacer(minLength: 12)
+
+            Text("ROOM \(engine.roomCode)")
+                .font(.system(size: 18 * scale, weight: .black, design: .monospaced))
+                .tracking(2 * scale)
+                .foregroundStyle(gold)
+                .padding(.horizontal, 16 * scale)
+                .padding(.vertical, 7 * scale)
+                .background(Color.white.opacity(0.10), in: Capsule())
+                .overlay(Capsule().stroke(gold.opacity(0.55), lineWidth: 1.5))
+        }
+    }
+
+    // MARK: - Main Stage Router
+
+    @ViewBuilder
+    private func stageContent(width: CGFloat, height: CGFloat, scale: CGFloat) -> some View {
+        switch engine.phase {
+        case .lobby:
+            lobbyStage(width: width, height: height, scale: scale)
+        case .roundIntro:
+            roundIntroStage(scale: scale)
+        case .board:
+            boardGridStage(width: width, height: height)
+        case .dailyDoubleIntro, .dailyDoubleWager:
+            dailyDoubleStage(scale: scale)
+        case .clueReading, .reboundPause, .buzzersOpen, .playerAnswering, .judging, .clueResult:
+            clueCardStage(scale: scale)
+        case .finalCategoryWager, .finalClueAnswering, .finalReveal:
+            finalPerilStage(scale: scale)
+        case .gameOver:
+            gameOverStage(scale: scale)
+        }
+    }
+
+    // MARK: - Lobby Stage
+
+    private func lobbyStage(width: CGFloat, height: CGFloat, scale: CGFloat) -> some View {
+        let qrSize = min(height * 0.52, width * 0.24)
+        return ZStack {
+            RoundedRectangle(cornerRadius: 22 * scale, style: .continuous)
+                .fill(LinearGradient(colors: [boardBlueTop.opacity(0.82), boardBlueBottom.opacity(0.92)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 22 * scale, style: .continuous)
+                        .stroke(gold.opacity(0.45), lineWidth: 2.5)
+                )
+
+            HStack(spacing: 48 * scale) {
+                VStack(alignment: .leading, spacing: 18 * scale) {
+                    Text("PERIL!")
+                        .font(.system(size: 86 * scale, weight: .black, design: .rounded))
+                        .tracking(7 * scale)
+                        .foregroundStyle(StudioPalette.goldGradient)
+                        .shadow(color: .black.opacity(0.75), radius: 14, y: 6)
+
+                    HStack(spacing: 10 * scale) {
+                        Text("HOSTED BY \(engine.settings.hostName.uppercased())")
+                            .font(.system(size: 15 * scale, weight: .black, design: .rounded))
+                            .tracking(2.2 * scale)
+                            .foregroundStyle(gold)
+                            .padding(.horizontal, 14 * scale)
+                            .padding(.vertical, 5 * scale)
+                            .background(Color.black.opacity(0.36), in: Capsule())
+                            .overlay(Capsule().stroke(gold.opacity(0.55), lineWidth: 1.5))
+                    }
+
+                    Text(engine.selectedBoard.title)
+                        .font(.system(size: 32 * scale, weight: .bold))
+                        .foregroundStyle(.white)
+
+                    Text(engine.selectedBoard.description)
+                        .font(.system(size: 20 * scale))
+                        .foregroundStyle(Color.white.opacity(0.84))
+                        .lineLimit(3)
+
+                    Rectangle()
+                        .fill(Color.white.opacity(0.22))
+                        .frame(height: 1.5)
+                        .padding(.vertical, 4 * scale)
+
+                    VStack(alignment: .leading, spacing: 11 * scale) {
+                        Label("Scan the QR code to join from the couch on your phone", systemImage: "iphone.radiowaves.left.and.right")
+                        Label("Pick categories & wagers by voice or tap", systemImage: "mic.fill")
+                        Label("Buzz in and answer in the form of a question!", systemImage: "bell.badge.fill")
+                    }
+                    .font(.system(size: 21 * scale, weight: .semibold))
+                    .foregroundStyle(Color(red: 0.85, green: 0.90, blue: 1.0))
+
+                    Text(engine.joinURL)
+                        .font(.system(size: 22 * scale, weight: .bold, design: .monospaced))
+                        .foregroundStyle(gold)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .padding(.top, 8 * scale)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                VStack(spacing: 16 * scale) {
+                    QRCodeView(urlString: engine.joinURL, size: qrSize)
+                    Text("CODE: \(engine.roomCode)")
+                        .font(.system(size: 36 * scale, weight: .black, design: .monospaced))
+                        .tracking(6 * scale)
+                        .foregroundStyle(gold)
+                    Text("\(engine.players.count) contestant\(engine.players.count == 1 ? "" : "s") ready")
+                        .font(.system(size: 19 * scale, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.85))
+                }
+            }
+            .padding(.horizontal, 48 * scale)
+            .padding(.vertical, 36 * scale)
+        }
+        .frame(width: width, height: height)
+    }
+
+    // MARK: - Round Intro Stage
+
+    private func roundIntroStage(scale: CGFloat) -> some View {
+        let categories = engine.currentCategories
+        let activeCat = (engine.roundIntroCategoryIndex >= 0 && engine.roundIntroCategoryIndex < categories.count)
+            ? categories[engine.roundIntroCategoryIndex]
+            : nil
+
+        return ZStack {
+            clueCardBackground
+            VStack(spacing: 24 * scale) {
+                Text(engine.round == .double ? "DOUBLE PERIL CATEGORIES" : "TONIGHT'S CATEGORIES")
+                    .font(.system(size: 28 * scale, weight: .black))
+                    .tracking(3.5 * scale)
+                    .foregroundStyle(gold)
+
+                Text(activeCat?.title ?? engine.round.displayTitle)
+                    .font(.system(size: 72 * scale, weight: .black))
+                    .multilineTextAlignment(.center)
+                    .minimumScaleFactor(0.55)
+                    .foregroundStyle(activeCat == nil ? gold : .white)
+                    .shadow(color: .black.opacity(0.85), radius: 8, y: 4)
+                    .padding(.horizontal, 48 * scale)
+                    .id(activeCat?.id ?? "intro")
+                    .transition(.scale(scale: 0.92).combined(with: .opacity))
+
+                if let ruleNote = activeCat?.resolvedRuleNote {
+                    Text(ruleNote)
+                        .font(.system(size: 30 * scale, weight: .semibold, design: .serif))
+                        .italic()
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(gold.opacity(0.95))
+                        .shadow(color: .black.opacity(0.85), radius: 4, y: 2)
+                        .padding(.horizontal, 80 * scale)
+                        .transition(.opacity)
+                }
+            }
+        }
+    }
+
+    // MARK: - Classic 6x5 Board Grid
+
+    private func boardGridStage(width: CGFloat, height: CGFloat) -> some View {
+        let cats = engine.currentCategories
+        let cols = max(1, cats.count)
+        let pad: CGFloat = 10
+        let spacing: CGFloat = 8
+        let cellWidth = max(40, (width - CGFloat(cols - 1) * spacing - pad * 2) / CGFloat(cols))
+        let headerHeight = max(40, (height - pad * 2 - spacing * 5) * 0.21)
+        let rowHeight = max(30, (height - pad * 2 - headerHeight - spacing * 5) / 5.0)
+
+        return VStack(spacing: spacing) {
+            // Category Headers
+            HStack(spacing: spacing) {
+                ForEach(Array(cats.enumerated()), id: \.element.id) { _, cat in
+                    Text(cat.title)
+                        .font(.system(size: min(28, max(14, cellWidth * 0.115)), weight: .black))
+                        .multilineTextAlignment(.center)
+                        .minimumScaleFactor(0.55)
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.9), radius: 2, x: 2, y: 2)
+                        .padding(.horizontal, 8)
+                        .frame(width: cellWidth, height: headerHeight)
+                        .background(
+                            LinearGradient(colors: [boardBlueTop, boardBlueBottom], startPoint: .top, endPoint: .bottom)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                }
+            }
+
+            // 5 Dollar Value Rows
+            ForEach(0..<5, id: \.self) { row in
+                HStack(spacing: spacing) {
+                    ForEach(Array(cats.enumerated()), id: \.element.id) { col, cat in
+                        if row < cat.clues.count {
+                            let clue = cat.clues[row]
+                            let isHighlighted = (engine.highlightedCategoryIndex == col && engine.highlightedClueIndex == row)
+                            clueTileView(clue: clue, isHighlighted: isHighlighted, width: cellWidth, height: rowHeight)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(pad)
+        .frame(width: width, height: height)
+        .background(Color.black)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.20), lineWidth: 2))
+    }
+
+    @ViewBuilder
+    private func clueTileView(clue: Clue, isHighlighted: Bool, width: CGFloat, height: CGFloat) -> some View {
+        ZStack {
+            if clue.isUsed {
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(Color(red: 0.02, green: 0.03, blue: 0.30))
+            } else {
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(LinearGradient(colors: [boardBlueTop, boardBlueBottom], startPoint: .top, endPoint: .bottom))
+                // Subtle CRT/LED top glass sheen
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.18), Color.clear],
+                            startPoint: .top,
+                            endPoint: .center
+                        )
+                    )
+                Text("$\(clue.value)")
+                    .font(.system(size: min(64, max(24, height * 0.52)), weight: .black))
+                    .foregroundStyle(StudioPalette.goldGradient)
+                    .shadow(color: .black.opacity(0.9), radius: 2, x: 3, y: 3)
+            }
+        }
+        .frame(width: width, height: height)
+        .overlay(
+            RoundedRectangle(cornerRadius: 5)
+                .stroke(isHighlighted ? Color.white : Color.clear, lineWidth: 4)
+        )
+        .shadow(color: isHighlighted ? gold.opacity(0.95) : .clear, radius: 18)
+        .scaleEffect(isHighlighted ? 1.05 : 1.0)
+        .zIndex(isHighlighted ? 10 : 0)
+    }
+
+    // MARK: - Daily Double Splash
+
+    private func dailyDoubleStage(scale: CGFloat) -> some View {
+        let ddPlayer = engine.player(id: engine.activeClue?.dailyDoublePlayerId)
+        return ZStack {
+            RadialGradient(
+                colors: [Color(red: 0.14, green: 0.22, blue: 1.0), Color(red: 0.03, green: 0.05, blue: 0.45)],
+                center: .center,
+                startRadius: 40 * scale,
+                endRadius: 680 * scale
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 20 * scale))
+
+            DailyDoubleBurstView()
+                .clipShape(RoundedRectangle(cornerRadius: 20 * scale))
+
+            RoundedRectangle(cornerRadius: 20 * scale)
+                .stroke(StudioPalette.goldGradient, lineWidth: 4.5)
+                .shadow(color: gold.opacity(0.65), radius: 16 * scale)
+
+            VStack(spacing: 24 * scale) {
+                Text("DAILY DOUBLE!")
+                    .font(.system(size: 92 * scale, weight: .black, design: .rounded))
+                    .tracking(5 * scale)
+                    .foregroundStyle(StudioPalette.goldGradient)
+                    .shadow(color: .black.opacity(0.85), radius: 14, y: 6)
+
+                if let cat = engine.activeClue?.categoryTitle {
+                    Text(cat)
+                        .font(.system(size: 36 * scale, weight: .black))
+                        .foregroundStyle(.white)
+                }
+
+                if let p = ddPlayer {
+                    Text("\(p.name) — Speak or lock in your wager on your phone (up to $\(engine.currentMaxDailyDoubleWager ?? 1000))")
+                        .font(.system(size: 26 * scale, weight: .semibold))
+                        .foregroundStyle(Color(red: 0.85, green: 0.90, blue: 1.0))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 48 * scale)
+                }
+            }
+        }
+    }
+
+    // MARK: - Active Clue Stage
+
+    private func clueCardStage(scale: CGFloat) -> some View {
+        let ctx = engine.activeClue
+        let buzzedPlayer = engine.player(id: ctx?.activeBuzzerPlayerId)
+        let verdict = ctx?.lastJudgeResult?.verdict
+
+        return ZStack {
+            clueCardBackground
+
+            VStack(spacing: 22 * scale) {
+                HStack(spacing: 14 * scale) {
+                    Text(ctx?.categoryTitle ?? "")
+                        .font(.system(size: 26 * scale, weight: .black))
+                        .tracking(1.8 * scale)
+                        .foregroundStyle(gold)
+                    Text("•")
+                        .foregroundStyle(.white.opacity(0.6))
+                    Text("$\(ctx?.effectiveWager ?? 0)")
+                        .font(.system(size: 28 * scale, weight: .black))
+                        .foregroundStyle(.white)
+                    if ctx?.isDailyDouble == true {
+                        Text("DAILY DOUBLE")
+                            .font(.system(size: 15 * scale, weight: .black))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 12 * scale)
+                            .padding(.vertical, 4 * scale)
+                            .background(gold, in: Capsule())
+                    }
+                }
+                .shadow(color: .black.opacity(0.8), radius: 4, y: 2)
+
+                Spacer()
+
+                Text((ctx?.clue.prompt ?? "").uppercased())
+                    .font(.custom("Georgia-Bold", size: 48 * scale))
+                    .minimumScaleFactor(0.45)
+                    .multilineTextAlignment(.center)
+                    .lineSpacing(8 * scale)
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.9), radius: 3, x: 3, y: 3)
+                    .padding(.horizontal, 68 * scale)
+
+                Spacer()
+
+                // Iconic symmetrical 9-segment Jeopardy timing lights during buzzersOpen / playerAnswering!
+                if let deadline = ctx?.answerDeadlineEpochMs,
+                   (engine.phase == .buzzersOpen || engine.phase == .playerAnswering) {
+                    let totalMs = Double((engine.phase == .buzzersOpen ? engine.settings.buzzWindowSeconds : engine.settings.answerTimeSeconds) * 1000)
+                    studioCountdownLights(deadlineEpochMs: deadline, totalDurationMs: totalMs, scale: scale)
+                }
+
+                VStack(spacing: 12 * scale) {
+                    if engine.phase == .reboundPause {
+                        HStack(spacing: 10 * scale) {
+                            Image(systemName: "bolt.fill")
+                                .foregroundStyle(gold)
+                            Text("REBOUND COMING UP — GET READY!")
+                                .font(.system(size: 24 * scale, weight: .black))
+                                .foregroundStyle(gold)
+                        }
+                        .padding(.horizontal, 24 * scale)
+                        .padding(.vertical, 10 * scale)
+                        .background(Color.black.opacity(0.5), in: Capsule())
+                        .overlay(Capsule().stroke(gold, lineWidth: 2))
+                    } else if engine.phase == .playerAnswering, let bp = buzzedPlayer {
+                        HStack(spacing: 12 * scale) {
+                            Image(systemName: "mic.fill")
+                                .font(.system(size: 26 * scale))
+                                .foregroundStyle(emerald)
+                            Text("\(bp.name) is answering...")
+                                .font(.system(size: 28 * scale, weight: .bold))
+                                .foregroundStyle(.white)
+                        }
+                        .padding(.horizontal, 28 * scale)
+                        .padding(.vertical, 12 * scale)
+                        .background(Color.black.opacity(0.48), in: Capsule())
+                        .overlay(Capsule().stroke(emerald, lineWidth: 2.5))
+                    } else if let transcript = ctx?.liveTranscript, !transcript.isEmpty {
+                        let accent: Color = (verdict == .correct || verdict == .phrasingWarning) ? emerald : (verdict == .incorrect ? crimson : gold)
+                        Text("\"\(transcript)\"")
+                            .font(.system(size: 28 * scale, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 30 * scale)
+                            .padding(.vertical, 12 * scale)
+                            .background(Color.black.opacity(0.48), in: RoundedRectangle(cornerRadius: 14 * scale))
+                            .overlay(RoundedRectangle(cornerRadius: 14 * scale).stroke(accent, lineWidth: 3))
+                    }
+
+                    if engine.phase == .clueResult, let ans = ctx?.clue.answer {
+                        Text("What is \(ans)?")
+                            .font(.system(size: 38 * scale, weight: .black))
+                            .foregroundStyle(gold)
+                            .shadow(color: .black.opacity(0.9), radius: 4, y: 2)
+                    }
+                }
+                .padding(.bottom, 12 * scale)
+            }
+            .padding(.vertical, 28 * scale)
+        }
+    }
+
+    // MARK: - Final Peril Stage
+
+    private func finalPerilStage(scale: CGFloat) -> some View {
+        let fc = engine.finalContext
+        return ZStack {
+            clueCardBackground
+            VStack(spacing: 24 * scale) {
+                Text("FINAL PERIL — \(fc?.category ?? "")")
+                    .font(.system(size: 30 * scale, weight: .black))
+                    .tracking(2.5 * scale)
+                    .foregroundStyle(gold)
+
+                Spacer()
+
+                if engine.phase == .finalCategoryWager {
+                    Text("LOCK IN YOUR WAGERS")
+                        .font(.system(size: 56 * scale, weight: .black))
+                        .foregroundStyle(.white)
+                    HStack(spacing: 16 * scale) {
+                        ForEach(engine.players) { p in
+                            let locked = fc?.submissions[p.id]?.wager != nil
+                            Label(p.name, systemImage: locked ? "checkmark.circle.fill" : "clock")
+                                .font(.system(size: 22 * scale, weight: .bold))
+                                .foregroundStyle(locked ? emerald : .white.opacity(0.7))
+                                .padding(.horizontal, 18 * scale)
+                                .padding(.vertical, 8 * scale)
+                                .background(Color.black.opacity(0.35), in: Capsule())
+                        }
+                    }
+                } else if engine.phase == .finalClueAnswering {
+                    Text((fc?.prompt ?? "").uppercased())
+                        .font(.custom("Georgia-Bold", size: 44 * scale))
+                        .minimumScaleFactor(0.5)
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.85), radius: 3, x: 3, y: 3)
+                        .padding(.horizontal, 68 * scale)
+
+                    if let deadline = fc?.answerDeadlineEpochMs {
+                        studioCountdownLights(
+                            deadlineEpochMs: deadline,
+                            totalDurationMs: Double(engine.settings.finalPerilSeconds * 1000),
+                            scale: scale
+                        )
+                    }
+
+                    HStack(spacing: 16 * scale) {
+                        ForEach(engine.players) { p in
+                            let done = fc?.submissions[p.id]?.responseText != nil
+                            Label(p.name, systemImage: done ? "checkmark.circle.fill" : "pencil")
+                                .font(.system(size: 20 * scale, weight: .bold))
+                                .foregroundStyle(done ? emerald : .white.opacity(0.7))
+                                .padding(.horizontal, 16 * scale)
+                                .padding(.vertical, 6 * scale)
+                                .background(Color.black.opacity(0.35), in: Capsule())
+                        }
+                    }
+                } else if engine.phase == .finalReveal {
+                    Text("Correct Response: What is \(fc?.answer ?? "")?")
+                        .font(.system(size: 32 * scale, weight: .black))
+                        .foregroundStyle(gold)
+
+                    if let fc, fc.currentRevealIndex >= 0, fc.currentRevealIndex < fc.eligiblePlayerIds.count {
+                        let pid = fc.eligiblePlayerIds[fc.currentRevealIndex]
+                        let pName = engine.player(id: pid)?.name ?? "Contestant"
+                        let sub = fc.submissions[pid]
+                        let isRight = sub?.judgeResult?.verdict == .correct || sub?.judgeResult?.verdict == .phrasingWarning
+                        VStack(spacing: 14 * scale) {
+                            Text(pName)
+                                .font(.system(size: 40 * scale, weight: .black))
+                                .foregroundStyle(.white)
+                            Text("\"\(sub?.responseText?.isEmpty == false ? sub!.responseText! : "(No response)")\"")
+                                .font(.custom("Georgia-Bold", size: 36 * scale))
+                                .foregroundStyle(isRight ? emerald : crimson)
+                            Text("Wager: $\(sub?.wager ?? 0)")
+                                .font(.system(size: 30 * scale, weight: .bold))
+                                .foregroundStyle(gold)
+                        }
+                        .padding(32 * scale)
+                        .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 18 * scale))
+                        .overlay(RoundedRectangle(cornerRadius: 18 * scale).stroke(isRight ? emerald : crimson, lineWidth: 3))
+                    }
+                }
+
+                Spacer()
+            }
+            .padding(32 * scale)
+        }
+    }
+
+    // MARK: - Game Over Winner Stage
+
+    private func gameOverStage(scale: CGFloat) -> some View {
+        let ranked = engine.players.sorted { $0.score > $1.score }
+        let winner = ranked.first
+        return ZStack {
+            clueCardBackground
+            DailyDoubleBurstView()
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            StudioConfettiView(count: 85)
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+
+            VStack(spacing: 20 * scale) {
+                Image(systemName: "trophy.fill")
+                    .font(.system(size: 62 * scale))
+                    .foregroundStyle(StudioPalette.goldGradient)
+                    .shadow(color: gold.opacity(0.6), radius: 14)
+
+                Text("TONIGHT'S PERIL CHAMPION")
+                    .font(.system(size: 28 * scale, weight: .black))
+                    .tracking(3 * scale)
+                    .foregroundStyle(gold)
+
+                if let winner {
+                    Text(winner.name)
+                        .font(.system(size: 76 * scale, weight: .black, design: .rounded))
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.8), radius: 10, y: 5)
+                    Text(formatMoney(winner.score))
+                        .font(.system(size: 56 * scale, weight: .black, design: .monospaced))
+                        .foregroundStyle(gold)
+                }
+
+                HStack(spacing: 20 * scale) {
+                    ForEach(Array(ranked.enumerated()), id: \.element.id) { idx, p in
+                        VStack(spacing: 6 * scale) {
+                            Text("#\(idx + 1) \(p.name)")
+                                .font(.system(size: 22 * scale, weight: .bold))
+                            Text(formatMoney(p.score))
+                                .font(.system(size: 24 * scale, weight: .black, design: .monospaced))
+                                .foregroundStyle(p.score < 0 ? crimson : gold)
+                            Text("\(p.stats.correctCount) right • \(p.stats.incorrectCount) wrong")
+                                .font(.system(size: 14 * scale))
+                                .foregroundStyle(.white.opacity(0.75))
+                        }
+                        .padding(16 * scale)
+                        .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 14 * scale))
+                    }
+                }
+            }
+            .padding(32 * scale)
+        }
+    }
+
+    // MARK: - Player Lecterns / Podium Strip
+
+    private func podiumStrip(width: CGFloat, height: CGFloat, scale: CGFloat) -> some View {
+        HStack(spacing: 14 * scale) {
+            if engine.players.isEmpty {
+                Text("Waiting for couch players to scan the QR code...")
+                    .font(.system(size: 22 * scale, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.75))
+            } else {
+                ForEach(engine.players) { player in
+                    let isSelector = (engine.selectingPlayerId == player.id && engine.phase == .board)
+                    let isBuzzed = (engine.activeClue?.activeBuzzerPlayerId == player.id && (engine.phase == .playerAnswering || engine.phase == .judging))
+                    let accent = Color(hex: player.colorHex) ?? gold
+                    let showDelta = (engine.phase == .clueResult || engine.phase == .reboundPause)
+                        && engine.activeClue?.lastAnsweredPlayerId == player.id
+                        && engine.activeClue?.lastAwardedDelta != nil
+                    let deltaVal = engine.activeClue?.lastAwardedDelta ?? 0
+
+                    VStack(spacing: 5 * scale) {
+                        Text(formatMoney(player.score))
+                            .font(.system(size: 28 * scale, weight: .black, design: .monospaced))
+                            .foregroundStyle(player.score < 0 ? crimson : .white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4 * scale)
+                            .background(Color(red: 0.01, green: 0.02, blue: 0.16), in: RoundedRectangle(cornerRadius: 8 * scale))
+
+                        if let sigImage = decodeSignatureImage(player.signatureDataURL) {
+                            Image(nsImage: sigImage)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(height: 24 * scale)
+                        }
+
+                        HStack(spacing: 6 * scale) {
+                            Circle()
+                                .fill(player.isConnected ? emerald : Color.gray)
+                                .frame(width: 9 * scale, height: 9 * scale)
+                            Text(player.name)
+                                .font(.system(size: 18 * scale, weight: .black))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            if isSelector {
+                                Image(systemName: "mic.fill")
+                                    .font(.system(size: 14 * scale))
+                                    .foregroundStyle(gold)
+                            }
+                        }
+                    }
+                    .padding(10 * scale)
+                    .frame(maxWidth: 280 * scale, maxHeight: height)
+                    .background(
+                        LinearGradient(
+                            colors: [Color(red: 0.05, green: 0.09, blue: 0.56), Color(red: 0.02, green: 0.04, blue: 0.30)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        in: RoundedRectangle(cornerRadius: 12 * scale)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12 * scale)
+                            .stroke(isBuzzed ? emerald : (isSelector ? gold : accent.opacity(0.65)), lineWidth: isBuzzed ? 4 : (isSelector ? 3 : 2))
+                    )
+                    .overlay(alignment: .topTrailing) {
+                        if showDelta {
+                            Text("\(deltaVal >= 0 ? "+" : "")\(formatMoney(deltaVal))")
+                                .font(.system(size: 17 * scale, weight: .black, design: .monospaced))
+                                .foregroundStyle(deltaVal >= 0 ? Color.black : Color.white)
+                                .padding(.horizontal, 10 * scale)
+                                .padding(.vertical, 4 * scale)
+                                .background(deltaVal >= 0 ? emerald : crimson, in: Capsule())
+                                .shadow(color: .black.opacity(0.45), radius: 6, y: 2)
+                                .offset(x: -8 * scale, y: -16 * scale)
+                                .transition(.scale.combined(with: .opacity))
+                        }
+                    }
+                    .shadow(color: isBuzzed ? emerald.opacity(0.85) : (isSelector ? gold.opacity(0.45) : .clear), radius: 14)
+                    .offset(y: isBuzzed ? -6 : 0)
+                }
+            }
+        }
+        .frame(width: width, height: height)
+    }
+
+    /// Iconic symmetrical 9-segment Jeopardy podium countdown lights (extinguish inward from both ends!).
+    private func studioCountdownLights(deadlineEpochMs: Int64, totalDurationMs: Double, scale: CGFloat) -> some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+            let nowMs = timeline.date.timeIntervalSince1970 * 1000.0
+            let remaining = max(0, Double(deadlineEpochMs) - nowMs)
+            let fraction = min(1.0, max(0.0, remaining / max(500.0, totalDurationMs)))
+            let litHalfSteps = Int(ceil(fraction * 5.0)) // 0...5
+
+            HStack(spacing: 8 * scale) {
+                ForEach(0..<9, id: \.self) { idx in
+                    let distFromCenter = abs(idx - 4)
+                    let isLit = (5 - distFromCenter) <= litHalfSteps && litHalfSteps > 0
+                    let segColor: Color = fraction < 0.28 ? crimson : (fraction < 0.55 ? Color.orange : gold)
+
+                    RoundedRectangle(cornerRadius: 4 * scale)
+                        .fill(isLit ? segColor : Color.white.opacity(0.12))
+                        .frame(width: 44 * scale, height: 14 * scale)
+                        .shadow(color: isLit ? segColor.opacity(0.85) : .clear, radius: 8 * scale)
+                }
+            }
+            .padding(.horizontal, 16 * scale)
+            .padding(.vertical, 8 * scale)
+            .background(Color.black.opacity(0.35), in: Capsule())
+        }
+    }
+
+    private var clueCardBackground: some View {
+        RoundedRectangle(cornerRadius: 20, style: .continuous)
+            .fill(RadialGradient(colors: [boardBlueTop, boardBlueBottom], center: .center, startRadius: 60, endRadius: 900))
+            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.white.opacity(0.22), lineWidth: 2.5))
+    }
+
+    private func formatMoney(_ value: Int) -> String {
+        let absStr = NumberFormatter.localizedString(from: NSNumber(value: abs(value)), number: .decimal)
+        return value < 0 ? "-$\(absStr)" : "$\(absStr)"
+    }
+
+    private func decodeSignatureImage(_ dataURL: String?) -> NSImage? {
+        guard let dataURL,
+              let comma = dataURL.firstIndex(of: ",") else { return nil }
+        let b64 = String(dataURL[dataURL.index(after: comma)...])
+        guard let data = Data(base64Encoded: b64) else { return nil }
+        return NSImage(data: data)
+    }
+}
+
+public extension Color {
+    init?(hex: String) {
+        var cleaned = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.hasPrefix("#") { cleaned.removeFirst() }
+        guard cleaned.count == 6, let val = UInt64(cleaned, radix: 16) else { return nil }
+        self.init(
+            red: Double((val >> 16) & 0xFF) / 255.0,
+            green: Double((val >> 8) & 0xFF) / 255.0,
+            blue: Double(val & 0xFF) / 255.0
+        )
+    }
+}

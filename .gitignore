@@ -1,0 +1,16 @@
+# SwiftPM & Xcode build artifacts
+.build/
+.swiftpm/
+dist/
+DerivedData/
+*.xcuserdata
+*.xcworkspace
+
+# macOS & Python caches
+.DS_Store
+__pycache__/
+*.pyc
+
+# Local secrets / env files
+.env
+.env.*

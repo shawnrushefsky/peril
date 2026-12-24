@@ -1,0 +1,1871 @@
+import Foundation
+
+public enum WebAssets {
+    // MARK: - Mobile Phone Controller PWA (`/`) — 3D Handheld Buzzer & Contestant Lectern
+
+    public static func phoneControllerHTML() -> String {
+        #"""
+        <!DOCTYPE html>
+        <html lang="en">
+        <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+        <meta name="apple-mobile-web-app-capable" content="yes">
+        <meta name="theme-color" content="#04072E">
+        <title>PERIL! Podium</title>
+        <style>
+          :root {
+            --bg-deep: #030624;
+            --blue-board: #060CE9;
+            --blue-panel: #0B146B;
+            --gold: #FFCC00;
+            --gold-bright: #FFE678;
+            --green: #16D67D;
+            --red: #FF4757;
+            --text: #FFFFFF;
+            --muted: #A9B5F5;
+            --accent: #FFCC00;
+          }
+          * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+          html, body {
+            margin: 0; padding: 0; width: 100%; min-height: 100%;
+            background: radial-gradient(circle at 50% 0%, #101E8C 0%, #04072E 68%, #020317 100%);
+            color: var(--text);
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+            touch-action: manipulation;
+            overflow-x: hidden;
+          }
+          #confettiCanvas {
+            position: fixed; inset: 0; width: 100vw; height: 100vh;
+            pointer-events: none; z-index: 999;
+          }
+          .app {
+            max-width: 520px;
+            margin: 0 auto;
+            min-height: 100dvh;
+            padding: max(12px, env(safe-area-inset-top)) 14px max(20px, env(safe-area-inset-bottom));
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            position: relative;
+          }
+
+          /* Personal Contestant Lectern Header */
+          .lectern-header {
+            background: linear-gradient(180deg, #132294 0%, #070E4F 100%);
+            border: 2px solid rgba(255, 255, 255, 0.22);
+            border-top: 5px solid var(--accent);
+            border-radius: 16px;
+            padding: 10px 14px;
+            box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255,255,255,0.22);
+            position: relative;
+            overflow: hidden;
+          }
+          .lectern-top-row {
+            display: flex; align-items: center; justify-content: space-between; gap: 10px;
+          }
+          .logo-sm {
+            font-weight: 900; letter-spacing: 2px; font-size: 16px; color: var(--gold);
+            text-shadow: 0 2px 6px rgba(0,0,0,0.7);
+          }
+          .rank-pill {
+            font-size: 12px; font-weight: 800; color: #DCE6FF;
+            background: rgba(255,255,255,0.10);
+            border: 1px solid rgba(255,255,255,0.16);
+            padding: 3px 10px; border-radius: 999px;
+            white-space: nowrap;
+          }
+          .sfx-toggle {
+            background: rgba(255,255,255,0.10); border: 1px solid rgba(255,255,255,0.18);
+            color: white; border-radius: 999px; padding: 3px 9px; font-size: 13px; cursor: pointer;
+          }
+          .lectern-body {
+            display: flex; align-items: center; justify-content: space-between; gap: 12px;
+            margin-top: 8px;
+          }
+          .led-screen {
+            flex: 1;
+            background: linear-gradient(180deg, #02051F 0%, #050B38 100%);
+            border: 2px solid rgba(110, 145, 255, 0.35);
+            border-radius: 10px;
+            padding: 6px 12px;
+            text-align: center;
+            box-shadow: inset 0 3px 10px rgba(0,0,0,0.85);
+            position: relative;
+          }
+          .led-score {
+            font-size: 28px; font-weight: 900; letter-spacing: 1px;
+            font-variant-numeric: tabular-nums;
+            color: #FFFFFF;
+            text-shadow: 0 0 12px rgba(255, 255, 255, 0.45);
+          }
+          .led-score.neg { color: #FF6B7B; text-shadow: 0 0 12px rgba(255, 71, 87, 0.55); }
+          .score-delta-pop {
+            position: absolute; top: -10px; right: 8px;
+            font-size: 12px; font-weight: 900; padding: 2px 8px; border-radius: 999px;
+            animation: popFade 1.8s forwards;
+          }
+          .score-delta-pop.pos { background: var(--green); color: #032615; }
+          .score-delta-pop.neg { background: var(--red); color: white; }
+          @keyframes popFade {
+            0% { opacity: 0; transform: translateY(8px) scale(0.8); }
+            15% { opacity: 1; transform: translateY(0) scale(1.08); }
+            80% { opacity: 1; transform: translateY(-4px) scale(1); }
+            100% { opacity: 0; transform: translateY(-14px); }
+          }
+          .lectern-id {
+            display: flex; flex-direction: column; align-items: flex-end; justify-content: center;
+            max-width: 44%;
+          }
+          .lectern-sig {
+            height: 28px; max-width: 120px; object-fit: contain;
+            filter: drop-shadow(0 0 6px rgba(255,255,255,0.5));
+          }
+          .lectern-name {
+            font-size: 14px; font-weight: 900; letter-spacing: 0.5px; color: var(--gold-bright);
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
+          }
+
+          /* Countdown Bar */
+          .countdown-wrap {
+            width: 100%; height: 9px; border-radius: 999px;
+            background: rgba(255,255,255,0.12); overflow: hidden; display: none;
+          }
+          .countdown-wrap.active { display: block; }
+          .countdown-fill {
+            height: 100%; width: 100%;
+            background: linear-gradient(90deg, #FF4757, #FFCC00, #16D67D);
+            transition: width 0.08s linear;
+          }
+
+          /* Cards & Banners */
+          .card {
+            background: rgba(11, 20, 107, 0.90);
+            border: 1.5px solid rgba(255, 255, 255, 0.16);
+            border-radius: 18px;
+            padding: 18px;
+            box-shadow: 0 12px 32px rgba(0,0,0,0.48);
+          }
+          .banner {
+            background: rgba(255, 204, 0, 0.14);
+            border: 1px solid rgba(255, 204, 0, 0.45);
+            color: var(--gold-bright);
+            border-radius: 12px;
+            padding: 9px 14px;
+            font-size: 13px; font-weight: 700; text-align: center;
+          }
+          .warn-banner {
+            background: rgba(255, 71, 87, 0.18);
+            border: 1px solid rgba(255, 71, 87, 0.6);
+            color: #FFD0D6;
+            border-radius: 12px;
+            padding: 10px 14px;
+            font-size: 13px; text-align: center;
+          }
+          h1, h2, h3 { margin: 0 0 8px; }
+          label { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: 1.1px; color: var(--muted); margin: 12px 0 6px; font-weight: 800; }
+          input[type="text"], input[type="number"] {
+            width: 100%; padding: 14px; border-radius: 12px;
+            border: 1.5px solid rgba(255,255,255,0.22);
+            background: rgba(4, 7, 46, 0.85); color: white;
+            font-size: 17px; font-weight: 600; outline: none;
+          }
+          input:focus { border-color: var(--gold); }
+          .btn {
+            width: 100%; padding: 15px 18px; border: none; border-radius: 14px;
+            font-size: 17px; font-weight: 900; cursor: pointer;
+            transition: transform 0.08s ease;
+          }
+          .btn:active { transform: scale(0.97); }
+          .btn-gold {
+            background: linear-gradient(180deg, #FFE055 0%, #E6A400 100%);
+            color: #06093A; box-shadow: 0 6px 20px rgba(255, 204, 0, 0.35);
+          }
+          .btn-blue {
+            background: linear-gradient(180deg, #1E32D8 0%, #0C1896 100%);
+            color: white; border: 1px solid rgba(255,255,255,0.22);
+          }
+          .btn-green {
+            background: linear-gradient(180deg, #25E58C 0%, #0EAE62 100%);
+            color: #032615;
+          }
+          .swatches { display: flex; gap: 10px; margin-top: 6px; }
+          .swatch { width: 36px; height: 36px; border-radius: 50%; border: 3px solid transparent; cursor: pointer; }
+          .swatch.selected { border-color: white; transform: scale(1.12); box-shadow: 0 0 12px rgba(255,255,255,0.5); }
+          .sig-wrap {
+            background: #040840; border: 1.5px dashed rgba(130, 175, 255, 0.45);
+            border-radius: 12px; overflow: hidden; position: relative;
+          }
+          #sigCanvas { width: 100%; height: 96px; display: block; touch-action: none; }
+          .sig-clear {
+            position: absolute; top: 6px; right: 6px;
+            background: rgba(255,255,255,0.16); color: white;
+            border: none; border-radius: 8px; padding: 4px 8px; font-size: 11px;
+          }
+
+          /* 3D Handheld Studio Buzzer Stage */
+          .buzzer-stage {
+            flex: 1; display: flex; flex-direction: column;
+            justify-content: center; align-items: center; gap: 14px; padding: 4px 0;
+          }
+          .clue-preview {
+            background: radial-gradient(circle at center, #0E1AFF 0%, #060BB8 90%);
+            border: 2px solid rgba(255,255,255,0.24);
+            border-radius: 16px; padding: 14px 16px; width: 100%; text-align: center;
+            box-shadow: 0 10px 24px rgba(0,0,0,0.45);
+          }
+          .clue-cat { font-size: 12px; font-weight: 900; letter-spacing: 1.4px; color: var(--gold); text-transform: uppercase; }
+          .clue-text { font-family: Georgia, "Times New Roman", serif; font-size: 16px; line-height: 1.35; margin-top: 7px; text-transform: uppercase; text-shadow: 1px 1px 0 rgba(0,0,0,0.7); }
+
+          /* Metallic Plunger Housing + LED Halo */
+          .plunger-housing {
+            width: 266px; height: 266px;
+            border-radius: 50%;
+            background: radial-gradient(circle at 30% 25%, #5A6482 0%, #1F2538 55%, #0B0E1A 100%);
+            padding: 16px;
+            display: flex; align-items: center; justify-content: center;
+            position: relative;
+            box-shadow: 0 18px 42px rgba(0,0,0,0.75), inset 0 2px 3px rgba(255,255,255,0.35);
+          }
+          .plunger-housing.open-halo {
+            box-shadow: 0 0 0 4px #FFF4B8, 0 0 45px rgba(255, 204, 0, 0.9), 0 18px 42px rgba(0,0,0,0.75);
+            animation: haloPulse 0.85s infinite alternate;
+          }
+          .plunger-housing.rebound-halo {
+            box-shadow: 0 0 0 3px rgba(255, 204, 0, 0.65), 0 0 26px rgba(255, 204, 0, 0.45), 0 16px 36px rgba(0,0,0,0.75);
+          }
+          .plunger-housing.locked-halo {
+            box-shadow: 0 0 0 4px #FF6B7B, 0 0 34px rgba(255, 71, 87, 0.85);
+            animation: lockShake 0.34s ease;
+          }
+          .plunger-housing.active-halo {
+            box-shadow: 0 0 0 4px #A7FFD6, 0 0 42px rgba(22, 214, 125, 0.9);
+          }
+          @keyframes haloPulse {
+            from { transform: scale(1); }
+            to { transform: scale(1.03); }
+          }
+          @keyframes lockShake {
+            0%, 100% { transform: translateX(0); }
+            20% { transform: translateX(-10px); }
+            40% { transform: translateX(10px); }
+            60% { transform: translateX(-7px); }
+            80% { transform: translateX(7px); }
+          }
+          .plunger-cap {
+            width: 100%; height: 100%;
+            border-radius: 50%;
+            border: 4px solid rgba(255,255,255,0.28);
+            cursor: pointer; user-select: none;
+            display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+            text-transform: uppercase; font-weight: 900; letter-spacing: 1.4px;
+            position: relative;
+            transition: transform 0.06s ease, box-shadow 0.06s ease;
+          }
+          .plunger-cap::before {
+            content: '';
+            position: absolute; top: 10px; left: 22%; width: 56%; height: 30%;
+            border-radius: 50%;
+            background: linear-gradient(180deg, rgba(255,255,255,0.42), rgba(255,255,255,0));
+            pointer-events: none;
+          }
+          .plunger-cap:not(:disabled):active {
+            transform: translateY(7px) scale(0.96);
+          }
+          .cap-wait {
+            background: radial-gradient(circle at 38% 28%, #34449E, #161F5E 68%, #0C123B 100%);
+            color: #A7B4F2;
+            box-shadow: 0 9px 0 #090D2B, inset 0 -6px 14px rgba(0,0,0,0.5);
+          }
+          .cap-rebound {
+            background: radial-gradient(circle at 38% 28%, #5F54E8, #281F91 70%, #150F59 100%);
+            color: #FFF0A8;
+            box-shadow: 0 9px 0 #0F0A42, inset 0 -6px 14px rgba(0,0,0,0.45);
+          }
+          .cap-open {
+            background: radial-gradient(circle at 38% 28%, #FFF08A, #FFBD00 62%, #C98200 100%);
+            color: #06093A;
+            border-color: #FFF7C2;
+            box-shadow: 0 10px 0 #8F5B00, inset 0 -6px 14px rgba(140, 80, 0, 0.45);
+          }
+          .cap-open:active { box-shadow: 0 3px 0 #8F5B00 !important; }
+          .cap-locked {
+            background: radial-gradient(circle at 38% 28%, #FF6B7B, #C71B2E 68%, #7D0D1A 100%);
+            color: white; border-color: #FFB0B9;
+            box-shadow: 0 9px 0 #5C0812;
+          }
+          .cap-active {
+            background: radial-gradient(circle at 38% 28%, #5CFFB3, #12B86A 68%, #087A44 100%);
+            color: #032615; border-color: #C4FFE3;
+            box-shadow: 0 9px 0 #04542E;
+          }
+          .speed-pill {
+            background: rgba(22, 214, 125, 0.18);
+            border: 1.5px solid var(--green);
+            color: #8CFFC8;
+            font-size: 14px; font-weight: 900; letter-spacing: 0.6px;
+            padding: 5px 14px; border-radius: 999px;
+          }
+
+          /* Daily Double Shimmer Takeover */
+          .dd-card {
+            background: radial-gradient(circle at top, #2032FF 0%, #070D6B 75%);
+            border: 2.5px solid var(--gold);
+            border-radius: 20px; padding: 18px;
+            box-shadow: 0 0 38px rgba(255, 204, 0, 0.35), 0 14px 36px rgba(0,0,0,0.6);
+            position: relative; overflow: hidden;
+          }
+          .dd-title {
+            font-size: 28px; font-weight: 900; letter-spacing: 2px;
+            background: linear-gradient(90deg, #FFE066, #FFFFFF, #FFCC00, #FFE066);
+            background-size: 220% auto;
+            -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+            animation: shimmer 2.2s linear infinite;
+          }
+          @keyframes shimmer { to { background-position: 220% center; } }
+
+          /* Classic Blue Light-Pen Final Peril Tablet */
+          .lightpen-card {
+            background: linear-gradient(180deg, #071485 0%, #030948 100%);
+            border: 3px solid #69B4FF;
+            border-radius: 18px; padding: 18px;
+            box-shadow: 0 0 28px rgba(105, 180, 255, 0.35), inset 0 0 24px rgba(6, 12, 233, 0.65);
+          }
+          .lightpen-input {
+            font-family: "Marker Felt", "Snell Roundhand", "Bradley Hand", Georgia, serif !important;
+            font-size: 22px !important;
+            background: rgba(2, 6, 48, 0.9) !important;
+            border: 2px solid #7BC0FF !important;
+            color: #FFFFFF !important;
+            text-shadow: 0 0 8px rgba(160, 215, 255, 0.7);
+          }
+
+          /* Voice Hero & Meter */
+          .voice-hero {
+            background: linear-gradient(135deg, #1B30C7 0%, #0D197E 100%);
+            border: 2px solid var(--gold);
+            border-radius: 18px; padding: 16px;
+            text-align: center; display: flex; flex-direction: column; align-items: center; gap: 10px;
+          }
+          .mic-btn {
+            width: 100%; padding: 17px; border-radius: 14px; border: none;
+            font-size: 18px; font-weight: 900; cursor: pointer;
+            display: flex; align-items: center; justify-content: center; gap: 10px;
+          }
+          .mic-idle { background: linear-gradient(180deg, #FFE055 0%, #E6A400 100%); color: #06093A; }
+          .mic-recording { background: linear-gradient(180deg, #FF5566 0%, #C81D2E 100%); color: white; animation: haloPulse 0.65s infinite alternate; }
+          .meter-bar { width: 100%; height: 10px; border-radius: 999px; background: rgba(255,255,255,0.14); overflow: hidden; }
+          .meter-fill { height: 100%; width: 4%; background: linear-gradient(90deg, #16D67D, #FFCC00, #FF4757); transition: width 0.06s linear; }
+
+          /* Board Selection Grid */
+          .cat-block {
+            background: rgba(6, 12, 110, 0.88);
+            border: 1px solid rgba(255,255,255,0.16);
+            border-radius: 14px; padding: 11px; margin-bottom: 10px;
+          }
+          .cat-title { font-size: 12px; font-weight: 900; letter-spacing: 0.8px; color: white; text-transform: uppercase; margin-bottom: 8px; }
+          .val-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+          .val-btn {
+            padding: 11px 4px; border-radius: 10px;
+            border: 1px solid rgba(255,204,0,0.45);
+            background: linear-gradient(180deg, #0A14F6, #060CB8);
+            color: var(--gold); font-weight: 900; font-size: 14px; cursor: pointer;
+          }
+          .val-btn:disabled { background: rgba(4, 7, 46, 0.5); border-color: rgba(255,255,255,0.08); color: rgba(255,255,255,0.2); cursor: default; }
+          .quick-chips { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin: 10px 0; }
+          .chip {
+            padding: 12px 10px; border-radius: 12px;
+            border: 1px solid rgba(255,204,0,0.45);
+            background: rgba(6, 12, 233, 0.55); color: var(--gold-bright);
+            font-weight: 800; font-size: 14px; cursor: pointer;
+          }
+          .subtle { font-size: 13px; color: var(--muted); text-align: center; }
+          .row-inline { display: flex; gap: 8px; margin-top: 8px; }
+        </style>
+        </head>
+        <body>
+        <canvas id="confettiCanvas"></canvas>
+        <div class="app" id="app">
+          <div id="headerSlot"></div>
+          <div id="countdownWrap" class="countdown-wrap"><div id="countdownFill" class="countdown-fill"></div></div>
+          <div id="micNotice"></div>
+          <div id="main"></div>
+        </div>
+
+        <script>
+        (() => {
+          const urlParams = new URLSearchParams(window.location.search);
+          const prefillCode = (urlParams.get('code') || '').toUpperCase();
+          const colors = ['#F5B700', '#00D2FF', '#FF5A7E', '#4EE198', '#B47BFF', '#FF944D'];
+
+          let ws = null;
+          let state = null;
+          let myPlayerId = localStorage.getItem('peril_player_id') || null;
+          let myName = localStorage.getItem('peril_player_name') || '';
+          let myColor = localStorage.getItem('peril_player_color') || colors[Math.floor(Math.random() * colors.length)];
+          let joinedRoomCode = prefillCode;
+          let mySigDataURL = null;
+          let lockoutUntil = 0;
+          let lastError = null;
+          let localStatusText = null;
+          let joined = false;
+          let serverClockOffsetMs = 0;
+          let deadlineStartMs = null;
+          let deadlineEndMs = null;
+          let isInteractingWithSlider = false;
+          let lastRenderedScreenKey = null;
+
+          // Personal podium feel state
+          let phoneSFXEnabled = localStorage.getItem('peril_phone_sfx') !== '0';
+          let lastKnownScore = null;
+          let displayedScore = 0;
+          let scoreDeltaBadge = null;
+          let lastCelebratedKey = null;
+
+          // Audio Recorder State (Pure JS 16kHz Mono PCM WAV, zero-feedback silent output!)
+          let micStream = null;
+          let audioCtx = null;
+          let scriptNode = null;
+          let sourceNode = null;
+          let silentGain = null;
+          let recordedChunks = [];
+          let recordingMode = null;
+          let recordingStartedAt = 0;
+          let recordingMaxMs = 8000;
+          let lastSpeechAt = 0;
+          let heardSpeech = false;
+          let micVolume = 0;
+          let micAvailable = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+          let autoMicEnabled = localStorage.getItem('peril_auto_mic') !== '0';
+          let autoRecordedForClueKey = null;
+          let autoRecordedForBoardKey = null;
+          let autoRecordedForWagerKey = null;
+          let autoMicTimer = null;
+          let finalWagerDraft = null;
+          let ddWagerDraft = null;
+          let draftFinalText = '';
+          let draftAnswerText = '';
+
+          // Lightweight Local Phone SFX (subtle buzzer click / ding / lockout thud)
+          let phoneAudioCtx = null;
+          function playPhoneBeep(kind) {
+            if (!phoneSFXEnabled) return;
+            try {
+              const AC = window.AudioContext || window.webkitAudioContext;
+              if (!phoneAudioCtx && AC) phoneAudioCtx = new AC();
+              if (!phoneAudioCtx) return;
+              if (phoneAudioCtx.state === 'suspended') phoneAudioCtx.resume();
+              const t = phoneAudioCtx.currentTime;
+              const osc = phoneAudioCtx.createOscillator();
+              const g = phoneAudioCtx.createGain();
+              osc.connect(g); g.connect(phoneAudioCtx.destination);
+              if (kind === 'click') {
+                osc.type = 'triangle'; osc.frequency.setValueAtTime(520, t); osc.frequency.exponentialRampToValueAtTime(220, t + 0.045);
+                g.gain.setValueAtTime(0.14, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.05);
+                osc.start(t); osc.stop(t + 0.06);
+              } else if (kind === 'win_buzz') {
+                osc.type = 'sine'; osc.frequency.setValueAtTime(660, t); osc.frequency.setValueAtTime(990, t + 0.05);
+                g.gain.setValueAtTime(0.16, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+                osc.start(t); osc.stop(t + 0.24);
+              } else if (kind === 'lockout') {
+                osc.type = 'sawtooth'; osc.frequency.setValueAtTime(160, t);
+                g.gain.setValueAtTime(0.12, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+                osc.start(t); osc.stop(t + 0.18);
+              } else if (kind === 'correct') {
+                osc.type = 'triangle'; osc.frequency.setValueAtTime(523.25, t); osc.frequency.setValueAtTime(659.25, t + 0.06); osc.frequency.setValueAtTime(783.99, t + 0.12);
+                g.gain.setValueAtTime(0.14, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.30);
+                osc.start(t); osc.stop(t + 0.32);
+              }
+            } catch (_) {}
+          }
+
+          // Confetti Burst Engine
+          let confettiParticles = [];
+          let confettiRAF = null;
+          function fireConfetti(count = 55) {
+            const canvas = document.getElementById('confettiCanvas');
+            if (!canvas) return;
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+            const palette = ['#FFCC00', '#16D67D', '#00D2FF', '#FFFFFF', '#FF5A7E'];
+            for (let i = 0; i < count; i++) {
+              confettiParticles.push({
+                x: canvas.width * (0.2 + Math.random() * 0.6),
+                y: canvas.height * 0.35,
+                vx: (Math.random() - 0.5) * 11,
+                vy: -Math.random() * 11 - 3,
+                size: 5 + Math.random() * 6,
+                rot: Math.random() * Math.PI * 2,
+                vr: (Math.random() - 0.5) * 0.3,
+                color: palette[i % palette.length],
+                life: 1.0
+              });
+            }
+            if (!confettiRAF) animateConfetti();
+          }
+          function animateConfetti() {
+            const canvas = document.getElementById('confettiCanvas');
+            if (!canvas) return;
+            const ctx = canvas.getContext('2d');
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            confettiParticles = confettiParticles.filter(p => p.life > 0.02);
+            for (const p of confettiParticles) {
+              p.x += p.vx; p.y += p.vy; p.vy += 0.34; p.rot += p.vr; p.life -= 0.016;
+              ctx.save();
+              ctx.globalAlpha = Math.max(0, p.life);
+              ctx.translate(p.x, p.y);
+              ctx.rotate(p.rot);
+              ctx.fillStyle = p.color;
+              ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size * 0.6);
+              ctx.restore();
+            }
+            if (confettiParticles.length > 0) confettiRAF = requestAnimationFrame(animateConfetti);
+            else confettiRAF = null;
+          }
+
+          async function requestWakeLock() {
+            try { if ('wakeLock' in navigator) await navigator.wakeLock.request('screen'); } catch (_) {}
+          }
+
+          function connectWS() {
+            const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+            ws = new WebSocket(`${proto}//${location.host}/ws`);
+            ws.onopen = () => {
+              if (joined && myName) {
+                send({ type: 'join', playerId: myPlayerId, name: myName, colorHex: myColor, roomCode: joinedRoomCode });
+              }
+              render(true);
+            };
+            ws.onmessage = (ev) => {
+              try {
+                const msg = JSON.parse(ev.data);
+                if (msg.type === 'joined' && msg.playerId) {
+                  myPlayerId = msg.playerId;
+                  localStorage.setItem('peril_player_id', myPlayerId);
+                  joined = true;
+                  lastError = null;
+                  if (msg.snapshot && msg.snapshot.roomCode) joinedRoomCode = msg.snapshot.roomCode;
+                  requestWakeLock();
+                }
+                if (msg.type === 'error') lastError = msg.error;
+                if (msg.type === 'lockout') {
+                  lockoutUntil = Date.now() + (msg.lockoutMs || 250);
+                  playPhoneBeep('lockout');
+                  if (navigator.vibrate) navigator.vibrate([45, 30, 45]);
+                  setTimeout(() => render(true), (msg.lockoutMs || 250) + 40);
+                }
+                if (msg.snapshot) {
+                  if (msg.snapshot.serverEpochMs) serverClockOffsetMs = msg.snapshot.serverEpochMs - Date.now();
+                  const prevPhase = state ? state.phase : null;
+                  state = msg.snapshot;
+                  if (myPlayerId && state.players.some(p => p.id === myPlayerId)) {
+                    joined = true;
+                    joinedRoomCode = state.roomCode;
+                  }
+                  updateScoreAnimation();
+                  updateCountdownBounds(state);
+                  handlePhaseTransitions(prevPhase, state);
+                }
+                render(false);
+              } catch (e) { console.error(e); }
+            };
+            ws.onclose = () => {
+              setTimeout(connectWS, 1500);
+              render(false);
+            };
+          }
+
+          function send(obj) {
+            if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
+          }
+
+          function me() {
+            if (!state || !myPlayerId) return null;
+            return state.players.find(p => p.id === myPlayerId) || null;
+          }
+
+          function updateScoreAnimation() {
+            const p = me();
+            if (!p) return;
+            document.documentElement.style.setProperty('--accent', p.colorHex || '#FFCC00');
+            if (lastKnownScore === null) {
+              lastKnownScore = p.score;
+              displayedScore = p.score;
+              return;
+            }
+            if (p.score !== lastKnownScore) {
+              const delta = p.score - lastKnownScore;
+              const startVal = displayedScore;
+              const endVal = p.score;
+              lastKnownScore = p.score;
+              scoreDeltaBadge = { delta, id: Date.now() };
+              if (delta > 0) {
+                playPhoneBeep('correct');
+                fireConfetti(42);
+              }
+              const started = performance.now();
+              const dur = 480;
+              function step(now) {
+                const prog = Math.min(1, (now - started) / dur);
+                const eased = 1 - Math.pow(1 - prog, 3);
+                displayedScore = Math.round(startVal + (endVal - startVal) * eased);
+                const el = document.getElementById('ledScoreVal');
+                if (el) {
+                  el.textContent = formatMoney(displayedScore);
+                  el.className = 'led-score' + (displayedScore < 0 ? ' neg' : '');
+                }
+                if (prog < 1) requestAnimationFrame(step);
+              }
+              requestAnimationFrame(step);
+            }
+          }
+
+          function updateCountdownBounds(st) {
+            let newEnd = null;
+            if ((st.phase === 'buzzersOpen' || st.phase === 'playerAnswering') && st.activeClue && st.activeClue.answerDeadlineEpochMs) {
+              newEnd = st.activeClue.answerDeadlineEpochMs;
+            } else if (st.phase === 'finalClueAnswering' && st.finalState && st.finalState.answerDeadlineEpochMs) {
+              newEnd = st.finalState.answerDeadlineEpochMs;
+            }
+            if (newEnd !== deadlineEndMs) {
+              deadlineEndMs = newEnd;
+              deadlineStartMs = newEnd ? (Date.now() + serverClockOffsetMs) : null;
+            }
+          }
+
+          setInterval(() => {
+            const wrap = document.getElementById('countdownWrap');
+            const fill = document.getElementById('countdownFill');
+            if (!wrap || !fill) return;
+            if (deadlineEndMs && deadlineStartMs) {
+              const nowServer = Date.now() + serverClockOffsetMs;
+              const total = Math.max(500, deadlineEndMs - deadlineStartMs);
+              const rem = Math.max(0, deadlineEndMs - nowServer);
+              wrap.className = 'countdown-wrap active';
+              fill.style.width = Math.min(100, Math.max(0, (rem / total) * 100)).toFixed(1) + '%';
+            } else {
+              wrap.className = 'countdown-wrap';
+            }
+          }, 80);
+
+          function clearAutoMicTimer() {
+            if (autoMicTimer) { clearTimeout(autoMicTimer); autoMicTimer = null; }
+          }
+
+          function handlePhaseTransitions(prevPhase, nextState) {
+            if (prevPhase !== nextState.phase) {
+              clearAutoMicTimer();
+              localStatusText = null;
+              if (nextState.phase !== 'board') autoRecordedForBoardKey = null;
+              if (nextState.phase !== 'dailyDoubleWager') autoRecordedForWagerKey = null;
+              if (nextState.phase === 'finalClueAnswering') draftFinalText = '';
+            }
+
+            const isMyAnswerTurn = nextState.phase === 'playerAnswering'
+              && nextState.activeClue
+              && nextState.activeClue.activeBuzzerPlayerId === myPlayerId;
+
+            if (isMyAnswerTurn) {
+              clearAutoMicTimer();
+              const key = `${nextState.activeClue.categoryTitle}-${nextState.activeClue.value}-${nextState.activeClue.answerDeadlineEpochMs}`;
+              if (autoRecordedForClueKey !== key) {
+                autoRecordedForClueKey = key;
+                draftAnswerText = '';
+                playPhoneBeep('win_buzz');
+                if (navigator.vibrate) navigator.vibrate(75);
+                if (autoMicEnabled && micAvailable && !recordingMode) {
+                  const remMs = nextState.activeClue.answerDeadlineEpochMs
+                    ? Math.max(2000, nextState.activeClue.answerDeadlineEpochMs - (Date.now() + serverClockOffsetMs) - 150)
+                    : 8000;
+                  // Stay listening for the FULL question timeout (no premature silence cutoff while thinking!)
+                  startRecording('answer', false, remMs);
+                }
+              }
+            } else if (recordingMode === 'answer' && nextState.phase !== 'playerAnswering') {
+              cancelRecording();
+            }
+
+            // Auto-enable mic for YOUR BOARD PICK right after the host stops speaking!
+            const isMyBoardTurn = nextState.phase === 'board' && nextState.selectingPlayerId === myPlayerId;
+            if (isMyBoardTurn && !nextState.hostIsSpeaking) {
+              const usedCount = (nextState.categories || []).reduce((acc, c) => acc + (c.clues || []).filter(q => q.isUsed).length, 0);
+              const boardKey = `${nextState.round}-${usedCount}-${myPlayerId}`;
+              if (autoMicEnabled && micAvailable && !recordingMode && autoRecordedForBoardKey !== boardKey) {
+                autoRecordedForBoardKey = boardKey;
+                clearAutoMicTimer();
+                autoMicTimer = setTimeout(() => {
+                  autoMicTimer = null;
+                  if (state && state.phase === 'board' && state.selectingPlayerId === myPlayerId && !state.hostIsSpeaking && !recordingMode && autoMicEnabled) {
+                    playPhoneBeep('click');
+                    if (navigator.vibrate) navigator.vibrate(35);
+                    startRecording('board_pick', true, 10000);
+                  }
+                }, 220);
+              }
+            } else if (!isMyBoardTurn) {
+              if (recordingMode === 'board_pick') cancelRecording();
+            }
+
+            // Auto-enable mic for YOUR DAILY DOUBLE WAGER right after the host stops speaking!
+            const isMyDDWager = nextState.phase === 'dailyDoubleWager'
+              && nextState.activeClue
+              && nextState.activeClue.dailyDoublePlayerId === myPlayerId;
+            if (isMyDDWager && !nextState.hostIsSpeaking) {
+              const wagerKey = `${nextState.activeClue.categoryTitle}-${nextState.activeClue.value}-${myPlayerId}`;
+              if (autoMicEnabled && micAvailable && !recordingMode && autoRecordedForWagerKey !== wagerKey) {
+                autoRecordedForWagerKey = wagerKey;
+                clearAutoMicTimer();
+                autoMicTimer = setTimeout(() => {
+                  autoMicTimer = null;
+                  if (state && state.phase === 'dailyDoubleWager' && state.activeClue && state.activeClue.dailyDoublePlayerId === myPlayerId && !state.hostIsSpeaking && !recordingMode && autoMicEnabled) {
+                    playPhoneBeep('click');
+                    if (navigator.vibrate) navigator.vibrate(35);
+                    startRecording('wager', true, 10000);
+                  }
+                }, 220);
+              }
+            } else if (!isMyDDWager && nextState.phase !== 'dailyDoubleIntro' && nextState.phase !== 'finalCategoryWager') {
+              if (recordingMode === 'wager') cancelRecording();
+            }
+
+            // Celebrate hitting Daily Double or winning the whole game!
+            if ((nextState.phase === 'dailyDoubleIntro' || nextState.phase === 'dailyDoubleWager')
+                && nextState.activeClue && nextState.activeClue.dailyDoublePlayerId === myPlayerId) {
+              const ddKey = 'dd-' + nextState.activeClue.categoryTitle + '-' + nextState.activeClue.value;
+              if (lastCelebratedKey !== ddKey) {
+                lastCelebratedKey = ddKey;
+                fireConfetti(50);
+                if (navigator.vibrate) navigator.vibrate([50, 40, 80]);
+              }
+            }
+            if (nextState.phase === 'gameOver' && myPlayerId) {
+              const sorted = [...nextState.players].sort((a, b) => b.score - a.score);
+              if (sorted[0] && sorted[0].id === myPlayerId && lastCelebratedKey !== 'gameover-win') {
+                lastCelebratedKey = 'gameover-win';
+                fireConfetti(110);
+              }
+            }
+          }
+
+          // MARK: - Zero-Feedback 16kHz PCM WAV Mic Capture
+          async function ensureMic() {
+            if (!micAvailable) return false;
+            if (!micStream || !micStream.active) {
+              micStream = await navigator.mediaDevices.getUserMedia({
+                audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+              });
+            }
+            if (!audioCtx) {
+              const AC = window.AudioContext || window.webkitAudioContext;
+              audioCtx = new AC();
+            }
+            if (audioCtx.state === 'suspended') await audioCtx.resume();
+            return true;
+          }
+
+          async function startRecording(mode, enableAutoSilence, maxMs) {
+            try {
+              const ok = await ensureMic();
+              if (!ok) { localStatusText = 'Microphone unavailable (use HTTPS link or type below).'; render(true); return; }
+              cancelRecording();
+              recordingMode = mode;
+              recordingMaxMs = maxMs || 7500;
+              recordedChunks = [];
+              recordingStartedAt = Date.now();
+              lastSpeechAt = Date.now();
+              heardSpeech = false;
+              localStatusText = 'Listening...';
+
+              sourceNode = audioCtx.createMediaStreamSource(micStream);
+              scriptNode = audioCtx.createScriptProcessor(2048, 1, 1);
+              silentGain = audioCtx.createGain();
+              silentGain.gain.value = 0;
+
+              scriptNode.onaudioprocess = (e) => {
+                const out = e.outputBuffer.getChannelData(0);
+                for (let i = 0; i < out.length; i++) out[i] = 0;
+                if (!recordingMode) return;
+                const input = e.inputBuffer.getChannelData(0);
+                recordedChunks.push(new Float32Array(input));
+                let sum = 0;
+                for (let i = 0; i < input.length; i++) sum += input[i] * input[i];
+                const rms = Math.sqrt(sum / input.length);
+                micVolume = Math.min(100, Math.round(rms * 460));
+                const fill = document.getElementById('meterFill');
+                if (fill) fill.style.width = Math.max(4, micVolume) + '%';
+                const now = Date.now();
+                if (rms > 0.018) { heardSpeech = true; lastSpeechAt = now; }
+                const elapsed = now - recordingStartedAt;
+                if (enableAutoSilence && heardSpeech && (now - lastSpeechAt) > 1100 && elapsed > 800) stopAndSendRecording();
+                else if (elapsed > recordingMaxMs) stopAndSendRecording();
+              };
+              sourceNode.connect(scriptNode);
+              scriptNode.connect(silentGain);
+              silentGain.connect(audioCtx.destination);
+              render(true);
+            } catch (err) {
+              localStatusText = 'Mic blocked: ' + err.message + '. Use text/touch below.';
+              recordingMode = null;
+              render(true);
+            }
+          }
+
+          function cancelRecording() {
+            recordingMode = null; micVolume = 0;
+            if (scriptNode) { try { scriptNode.disconnect(); } catch(_){} scriptNode = null; }
+            if (sourceNode) { try { sourceNode.disconnect(); } catch(_){} sourceNode = null; }
+            if (silentGain) { try { silentGain.disconnect(); } catch(_){} silentGain = null; }
+          }
+
+          function stopAndSendRecording() {
+            const mode = recordingMode;
+            if (!mode) return;
+            const chunks = recordedChunks.slice();
+            const sampleRate = audioCtx ? audioCtx.sampleRate : 44100;
+            cancelRecording();
+            if (!chunks.length) { render(true); return; }
+            const wavBase64 = encodeWAVBase64(chunks, sampleRate, 16000);
+            localStatusText = 'Sending voice...';
+            render(true);
+            if (mode === 'answer') send({ type: 'submit_answer', playerId: myPlayerId, audioBase64: wavBase64, audioMimeType: 'audio/wav' });
+            else if (mode === 'board_pick') send({ type: 'select_clue_voice', playerId: myPlayerId, audioBase64: wavBase64, audioMimeType: 'audio/wav' });
+            else if (mode === 'wager') send({ type: 'submit_wager_voice', playerId: myPlayerId, audioBase64: wavBase64, audioMimeType: 'audio/wav' });
+            else if (mode === 'final_answer') send({ type: 'submit_final_answer', playerId: myPlayerId, audioBase64: wavBase64, audioMimeType: 'audio/wav' });
+          }
+
+          function encodeWAVBase64(chunks, inputRate, targetRate) {
+            let totalLen = 0;
+            for (const c of chunks) totalLen += c.length;
+            const merged = new Float32Array(totalLen);
+            let offset = 0;
+            for (const c of chunks) { merged.set(c, offset); offset += c.length; }
+
+            // Trim leading & trailing silence (keeping 120ms pad) for smaller uploads & faster STT!
+            const padSamples = Math.floor(inputRate * 0.12);
+            const thresh = 0.012;
+            let startIdx = 0;
+            while (startIdx < merged.length && Math.abs(merged[startIdx]) < thresh) startIdx++;
+            let endIdx = merged.length - 1;
+            while (endIdx > startIdx && Math.abs(merged[endIdx]) < thresh) endIdx--;
+            const sliceStart = startIdx < endIdx ? Math.max(0, startIdx - padSamples) : 0;
+            const sliceEnd = startIdx < endIdx ? Math.min(merged.length, endIdx + padSamples) : merged.length;
+            const trimmed = merged.subarray(sliceStart, sliceEnd);
+
+            const ratio = inputRate / targetRate;
+            const outLen = Math.max(1, Math.floor(trimmed.length / ratio));
+            const pcm = new Int16Array(outLen);
+            for (let i = 0; i < outLen; i++) {
+              const s = Math.max(-1, Math.min(1, trimmed[Math.floor(i * ratio)] || 0));
+              pcm[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+            }
+            const buffer = new ArrayBuffer(44 + pcm.length * 2);
+            const view = new DataView(buffer);
+            const writeStr = (off, str) => { for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i)); };
+            writeStr(0, 'RIFF'); view.setUint32(4, 36 + pcm.length * 2, true); writeStr(8, 'WAVE');
+            writeStr(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+            view.setUint32(24, targetRate, true); view.setUint32(28, targetRate * 2, true);
+            view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+            writeStr(36, 'data'); view.setUint32(40, pcm.length * 2, true);
+            let pos = 44;
+            for (let i = 0; i < pcm.length; i++, pos += 2) view.setInt16(pos, pcm[i], true);
+            const bytes = new Uint8Array(buffer);
+            let bin = '';
+            for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+            return btoa(bin);
+          }
+
+          function formatMoney(n) { return (n < 0 ? '-$' : '$') + Math.abs(n).toLocaleString(); }
+
+          function rankSummary(player) {
+            if (!state || !state.players || state.players.length <= 1) return '🎙️ Solo Podium';
+            const sorted = [...state.players].sort((a, b) => b.score - a.score);
+            const idx = sorted.findIndex(p => p.id === player.id);
+            if (idx === 0) {
+              const lead = sorted[1] ? player.score - sorted[1].score : 0;
+              return lead > 0 ? `👑 1st • +${formatMoney(lead)}` : '👑 Tied for 1st';
+            }
+            const gap = sorted[0].score - player.score;
+            return `#${idx + 1} • ${formatMoney(gap)} behind ${sorted[0].name}`;
+          }
+
+          function renderHeader(player) {
+            const slot = document.getElementById('headerSlot');
+            if (!slot) return;
+            if (!joined || !player) {
+              slot.innerHTML = `
+                <div class="lectern-header">
+                  <div class="lectern-top-row">
+                    <div class="logo-sm">PERIL!</div>
+                    <div class="rank-pill">${!ws || ws.readyState !== WebSocket.OPEN ? 'Connecting...' : (state ? 'ROOM ' + escapeHtml(state.roomCode) : 'Studio Ready')}</div>
+                  </div>
+                </div>
+              `;
+              return;
+            }
+            const showDelta = scoreDeltaBadge && (Date.now() - scoreDeltaBadge.id) < 1900;
+            slot.innerHTML = `
+              <div class="lectern-header" style="border-top-color:${escapeHtml(player.colorHex || '#FFCC00')}">
+                <div class="lectern-top-row">
+                  <div class="logo-sm">PERIL!</div>
+                  <div class="rank-pill">${escapeHtml(rankSummary(player))}</div>
+                  <div style="display:flex;gap:6px;">
+                    <button class="sfx-toggle" id="autoMicBtn" title="Auto-Enable Mic on Your Turn" style="${autoMicEnabled ? 'border-color:rgba(22,214,125,0.65);color:#78F7BA;' : 'opacity:0.65;'}">${autoMicEnabled ? '🎙️' : '🎙️✕'}</button>
+                    <button class="sfx-toggle" id="sfxBtn" title="Phone SFX">${phoneSFXEnabled ? '🔊' : '🔇'}</button>
+                  </div>
+                </div>
+                <div class="lectern-body">
+                  <div class="led-screen">
+                    <div id="ledScoreVal" class="led-score ${displayedScore < 0 ? 'neg' : ''}">${formatMoney(displayedScore)}</div>
+                    ${showDelta ? `<div class="score-delta-pop ${scoreDeltaBadge.delta >= 0 ? 'pos' : 'neg'}">${scoreDeltaBadge.delta >= 0 ? '+' : ''}${formatMoney(scoreDeltaBadge.delta)}</div>` : ''}
+                  </div>
+                  <div class="lectern-id">
+                    ${player.signatureDataURL ? `<img class="lectern-sig" src="${player.signatureDataURL}" alt="">` : ''}
+                    <div class="lectern-name">${escapeHtml(player.name)}</div>
+                  </div>
+                </div>
+              </div>
+            `;
+            const autoMicBtn = document.getElementById('autoMicBtn');
+            if (autoMicBtn) {
+              autoMicBtn.onclick = async () => {
+                autoMicEnabled = !autoMicEnabled;
+                localStorage.setItem('peril_auto_mic', autoMicEnabled ? '1' : '0');
+                if (autoMicEnabled && micAvailable) { try { await ensureMic(); } catch (_) {} }
+                else { clearAutoMicTimer(); cancelRecording(); }
+                render(true);
+              };
+            }
+            const sfxBtn = document.getElementById('sfxBtn');
+            if (sfxBtn) {
+              sfxBtn.onclick = () => {
+                phoneSFXEnabled = !phoneSFXEnabled;
+                localStorage.setItem('peril_phone_sfx', phoneSFXEnabled ? '1' : '0');
+                renderHeader(player);
+              };
+            }
+          }
+
+          function computeScreenKey(player) {
+            if (!joined || !player) return 'join';
+            if (!state) return 'sync';
+            const ac = state.activeClue || {};
+            const fs = state.finalState || {};
+            return [
+              state.phase, state.round, state.selectingPlayerId, state.hostIsSpeaking ? 'S' : 'Q',
+              ac.activeBuzzerPlayerId, ac.buzzedAtMs, ac.categoryTitle, ac.value, ac.effectiveWager, ac.verdict, ac.liveTranscript,
+              (fs.wagerLockedPlayerIds || []).includes(player.id),
+              (fs.answerLockedPlayerIds || []).includes(player.id),
+              recordingMode, localStatusText, Date.now() < lockoutUntil ? 'L' : 'O'
+            ].join('|');
+          }
+
+          function render(force) {
+            const micNotice = document.getElementById('micNotice');
+            const main = document.getElementById('main');
+            const player = me();
+            renderHeader(player);
+
+            if (!micAvailable && state && state.httpsJoinURL && location.protocol !== 'https:') {
+              micNotice.innerHTML = `<div class="warn-banner">For live voice mic on mobile, open the secure link:<br><a href="${state.httpsJoinURL}" style="color:#FFE066;font-weight:800;">Switch to HTTPS Mic Mode</a> (accept local cert once)</div>`;
+            } else {
+              micNotice.innerHTML = '';
+            }
+
+            const activeEl = document.activeElement;
+            const activeId = activeEl ? activeEl.id : null;
+            if (activeId === 'finalTextInput') draftFinalText = activeEl.value;
+            if (activeId === 'textAnsInput') draftAnswerText = activeEl.value;
+
+            const screenKey = computeScreenKey(player);
+            if (!force && screenKey === lastRenderedScreenKey && (activeId === 'finalTextInput' || activeId === 'textAnsInput' || isInteractingWithSlider)) return;
+            if (!force && (activeId === 'finalTextInput' || activeId === 'textAnsInput') && state && (state.phase === 'finalClueAnswering' || state.phase === 'playerAnswering') && lastRenderedScreenKey && lastRenderedScreenKey.startsWith(state.phase + '|')) return;
+            lastRenderedScreenKey = screenKey;
+
+            if (!joined || !player) { renderJoinScreen(main); return; }
+            if (!state) { main.innerHTML = '<div class="card"><p class="subtle">Syncing with Peril studio...</p></div>'; return; }
+
+            switch (state.phase) {
+              case 'lobby': renderLobby(main, player); break;
+              case 'roundIntro': renderWaitingCard(main, `${state.round === 'double' ? 'DOUBLE PERIL!' : 'THIS IS PERIL!'}`, 'Watch the TV as tonight\'s categories light up!'); break;
+              case 'board': renderBoardPicker(main, player); break;
+              case 'dailyDoubleIntro':
+              case 'dailyDoubleWager': renderDailyDoubleWager(main, player); break;
+              case 'clueReading':
+              case 'reboundPause':
+              case 'buzzersOpen':
+              case 'playerAnswering':
+              case 'judging':
+              case 'clueResult': renderBuzzerStage(main, player); break;
+              case 'finalCategoryWager': renderFinalWager(main, player); break;
+              case 'finalClueAnswering': renderFinalAnswering(main, player); break;
+              case 'finalReveal': renderWaitingCard(main, 'FINAL PERIL REVEAL', 'Eyes on the TV for the final showdown!'); break;
+              case 'gameOver': renderGameOver(main, player); break;
+              default: renderWaitingCard(main, 'PERIL!', state.hostBannerText || '');
+            }
+          }
+
+          function renderJoinScreen(container) {
+            if (document.getElementById('joinForm')) {
+              const errEl = document.getElementById('joinErr');
+              if (errEl) errEl.textContent = lastError || '';
+              return;
+            }
+            const codeVal = prefillCode || (state ? state.roomCode : '');
+            container.innerHTML = `
+              <div class="card" id="joinForm">
+                <h2 style="color:var(--gold);text-align:center;">Step Up to Your Podium</h2>
+                <p class="subtle">Your phone is your handheld studio buzzer, mic & voice board picker.</p>
+                <div id="joinErr" style="color:#FF7B89;font-size:13px;font-weight:700;text-align:center;margin-top:6px;">${lastError || ''}</div>
+                <label>Room Code</label>
+                <input id="codeInput" type="text" maxlength="6" value="${escapeHtml(codeVal)}" placeholder="ABCD" style="text-transform:uppercase;letter-spacing:4px;text-align:center;">
+                <label>Contestant Name</label>
+                <input id="nameInput" type="text" maxlength="20" value="${escapeHtml(myName)}" placeholder="Enter your name">
+                <label>Podium Accent Color</label>
+                <div class="swatches">
+                  ${colors.map(c => `<div class="swatch ${c === myColor ? 'selected' : ''}" data-c="${c}" style="background:${c}"></div>`).join('')}
+                </div>
+                <label>Sign Your Podium (Light-Pen)</label>
+                <div class="sig-wrap">
+                  <canvas id="sigCanvas" width="380" height="110"></canvas>
+                  <button type="button" class="sig-clear" id="sigClear">Clear</button>
+                </div>
+                <div style="height:14px;"></div>
+                <button class="btn btn-gold" id="joinBtn">Join the Game!</button>
+              </div>
+            `;
+            document.querySelectorAll('.swatch').forEach(el => {
+              el.onclick = () => {
+                myColor = el.dataset.c;
+                document.querySelectorAll('.swatch').forEach(s => s.classList.remove('selected'));
+                el.classList.add('selected');
+              };
+            });
+            initSignaturePad();
+            document.getElementById('joinBtn').onclick = async () => {
+              const name = document.getElementById('nameInput').value.trim();
+              const code = document.getElementById('codeInput').value.trim().toUpperCase();
+              if (!name) { lastError = 'Enter your name first!'; render(true); return; }
+              myName = name; joinedRoomCode = code;
+              localStorage.setItem('peril_player_name', myName);
+              localStorage.setItem('peril_player_color', myColor);
+              playPhoneBeep('click');
+              if (micAvailable) { try { await ensureMic(); } catch (_) {} }
+              send({ type: 'join', playerId: myPlayerId, roomCode: code, name: myName, colorHex: myColor, signatureDataURL: mySigDataURL });
+            };
+          }
+
+          function initSignaturePad() {
+            const canvas = document.getElementById('sigCanvas');
+            if (!canvas) return;
+            const ctx = canvas.getContext('2d');
+            ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = 3.4; ctx.lineCap = 'round';
+            let drawing = false, hasDrawn = false;
+            const pt = (e) => {
+              const r = canvas.getBoundingClientRect();
+              const t = e.touches ? e.touches[0] : e;
+              return { x: (t.clientX - r.left) * (canvas.width / r.width), y: (t.clientY - r.top) * (canvas.height / r.height) };
+            };
+            canvas.addEventListener('pointerdown', (e) => { drawing = true; hasDrawn = true; const p = pt(e); ctx.beginPath(); ctx.moveTo(p.x, p.y); e.preventDefault(); });
+            canvas.addEventListener('pointermove', (e) => { if (!drawing) return; const p = pt(e); ctx.lineTo(p.x, p.y); ctx.stroke(); e.preventDefault(); });
+            window.addEventListener('pointerup', () => { if (!drawing) return; drawing = false; if (hasDrawn) mySigDataURL = canvas.toDataURL('image/png'); });
+            document.getElementById('sigClear').onclick = () => { ctx.clearRect(0, 0, canvas.width, canvas.height); hasDrawn = false; mySigDataURL = null; };
+          }
+
+          function renderLobby(container, player) {
+            container.innerHTML = `
+              <div class="card" style="text-align:center;">
+                <div style="font-size:44px;margin-bottom:6px;">🎙️</div>
+                <h2 style="color:var(--gold);">At the Podium, ${escapeHtml(player.name)}!</h2>
+                <p class="subtle">Look up at the TV! Waiting for the host to start <b>${escapeHtml(state.boardTitle)}</b>.</p>
+                <div style="margin-top:14px;">
+                  <button class="btn btn-blue" id="testMicBtn">${micStream ? '✓ Studio Mic Ready' : 'Enable Microphone Now'}</button>
+                </div>
+                <p class="subtle" style="margin-top:12px;">${state.players.length} contestant${state.players.length === 1 ? '' : 's'} on stage</p>
+              </div>
+            `;
+            document.getElementById('testMicBtn').onclick = async () => {
+              try { await ensureMic(); playPhoneBeep('click'); render(true); } catch (e) { alert('Mic permission error: ' + e.message); }
+            };
+          }
+
+          function renderBoardPicker(container, player) {
+            const isSelector = state.selectingPlayerId === player.id;
+            const selectorObj = state.players.find(p => p.id === state.selectingPlayerId);
+            if (!isSelector) {
+              container.innerHTML = `
+                <div class="card" style="text-align:center;padding:28px 18px;">
+                  <div style="font-size:40px;margin-bottom:8px;">📺</div>
+                  <h2 style="color:var(--gold);">${escapeHtml(selectorObj ? selectorObj.name : 'Another Player')} Controls the Board</h2>
+                  <p class="subtle">Keep your thumb hovering — buzzers unlock the moment the host finishes reading!</p>
+                  ${state.hostBannerText ? `<div class="banner" style="margin-top:14px;">${escapeHtml(state.hostBannerText)}</div>` : ''}
+                </div>
+              `;
+              return;
+            }
+            const isRec = recordingMode === 'board_pick';
+            container.innerHTML = `
+              <div class="voice-hero">
+                <div style="font-size:13px;font-weight:900;letter-spacing:1.2px;color:var(--gold-bright);">🎙️ YOU HAVE CONTROL OF THE BOARD</div>
+                <button class="mic-btn ${isRec ? 'mic-recording' : 'mic-idle'}" id="voicePickBtn">
+                  ${isRec ? '⏹️ Listening... Tap When Done' : '🎙️ Speak Category & Amount'}
+                </button>
+                ${isRec ? `<div class="meter-bar"><div class="meter-fill" id="meterFill"></div></div>` : ''}
+                <div class="subtle">${escapeHtml(localStatusText || 'Say "World Capitals for 600" or "Same category for 1000"')}</div>
+                ${state.hostBannerText ? `<div class="banner" style="width:100%;">${escapeHtml(state.hostBannerText)}</div>` : ''}
+              </div>
+              <div class="subtle">— or tap any clue below —</div>
+              <div>
+                ${state.categories.map(cat => `
+                  <div class="cat-block">
+                    <div class="cat-title">${escapeHtml(cat.title)}</div>
+                    <div class="val-row">
+                      ${cat.clues.map(q => `<button class="val-btn" ${q.isUsed ? 'disabled' : ''} data-c="${cat.index}" data-q="${q.index}">${q.isUsed ? '—' : '$' + q.value}</button>`).join('')}
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            `;
+            document.getElementById('voicePickBtn').onclick = () => {
+              playPhoneBeep('click');
+              if (recordingMode === 'board_pick') stopAndSendRecording();
+              else startRecording('board_pick', true, 6500);
+            };
+            container.querySelectorAll('.val-btn:not(:disabled)').forEach(btn => {
+              btn.onclick = () => {
+                clearAutoMicTimer();
+                cancelRecording();
+                playPhoneBeep('click');
+                send({ type: 'select_clue', playerId: myPlayerId, categoryIndex: Number(btn.dataset.c), clueIndex: Number(btn.dataset.q) });
+              };
+            });
+          }
+
+          function renderDailyDoubleWager(container, player) {
+            const ac = state.activeClue;
+            const isMine = ac && ac.dailyDoublePlayerId === player.id;
+            const ddPlayer = state.players.find(p => p.id === (ac && ac.dailyDoublePlayerId));
+            if (!isMine) {
+              container.innerHTML = `
+                <div class="dd-card" style="text-align:center;padding:30px 18px;">
+                  <div class="dd-title">✨ DAILY DOUBLE! ✨</div>
+                  <p class="subtle" style="margin-top:10px;">${escapeHtml(ddPlayer ? ddPlayer.name : 'Contestant')} is placing their wager in <b>${escapeHtml(ac ? ac.categoryTitle : '')}</b>.</p>
+                </div>
+              `;
+              return;
+            }
+            const maxW = state.maxDailyDoubleWager || 1000;
+            if (ddWagerDraft === null || ddWagerDraft > maxW) ddWagerDraft = Math.min(1000, maxW);
+            const isRec = recordingMode === 'wager';
+            container.innerHTML = `
+              <div class="dd-card">
+                <div style="text-align:center;margin-bottom:12px;">
+                  <div class="dd-title">✨ DAILY DOUBLE! ✨</div>
+                  <div style="font-size:16px;font-weight:800;margin-top:4px;">${escapeHtml(ac.categoryTitle)}</div>
+                  <div class="subtle">Risk $5 up to ${formatMoney(maxW)}</div>
+                </div>
+                <div class="voice-hero" style="margin-bottom:14px;">
+                  <button class="mic-btn ${isRec ? 'mic-recording' : 'mic-idle'}" id="voiceWagerBtn">
+                    ${isRec ? '⏹️ Listening... Tap to Lock' : '🎙️ Speak Your Wager'}
+                  </button>
+                  ${isRec ? `<div class="meter-bar"><div class="meter-fill" id="meterFill"></div></div>` : ''}
+                  <div class="subtle">${escapeHtml(localStatusText || 'Say "Make it a true Daily Double!" or "Eight hundred"')}</div>
+                </div>
+                <label>Or Dial Amount: <span id="ddValLabel" style="color:var(--gold);font-size:18px;">${formatMoney(ddWagerDraft)}</span></label>
+                <input type="range" id="ddSlider" min="5" max="${maxW}" step="5" value="${ddWagerDraft}" style="width:100%;">
+                <div class="quick-chips">
+                  <button class="chip" data-w="${Math.min(500, maxW)}">$${Math.min(500, maxW)}</button>
+                  <button class="chip" data-w="${Math.min(1000, maxW)}">$${Math.min(1000, maxW)}</button>
+                  <button class="chip" data-w="${Math.max(5, Math.floor(maxW / 2))}">Half (${formatMoney(Math.max(5, Math.floor(maxW / 2)))})</button>
+                  <button class="chip" data-w="${maxW}" style="background:#FFD633;color:#06093A;">True DD (${formatMoney(maxW)})</button>
+                </div>
+                <button class="btn btn-green" id="lockDDWager">Lock In ${formatMoney(ddWagerDraft)}</button>
+              </div>
+            `;
+            document.getElementById('voiceWagerBtn').onclick = () => {
+              playPhoneBeep('click');
+              if (recordingMode === 'wager') stopAndSendRecording();
+              else startRecording('wager', true, 6000);
+            };
+            const slider = document.getElementById('ddSlider');
+            const lbl = document.getElementById('ddValLabel');
+            const lockBtn = document.getElementById('lockDDWager');
+            const setW = (v) => {
+              ddWagerDraft = Math.max(5, Math.min(maxW, Number(v)));
+              slider.value = ddWagerDraft; lbl.textContent = formatMoney(ddWagerDraft);
+              lockBtn.textContent = 'Lock In ' + formatMoney(ddWagerDraft);
+            };
+            slider.onpointerdown = () => { isInteractingWithSlider = true; clearAutoMicTimer(); cancelRecording(); };
+            slider.onpointerup = () => { isInteractingWithSlider = false; };
+            slider.oninput = (e) => setW(e.target.value);
+            container.querySelectorAll('.chip').forEach(ch => ch.onclick = () => { clearAutoMicTimer(); cancelRecording(); playPhoneBeep('click'); setW(ch.dataset.w); });
+            lockBtn.onclick = () => { isInteractingWithSlider = false; clearAutoMicTimer(); cancelRecording(); playPhoneBeep('click'); send({ type: 'submit_wager', playerId: myPlayerId, wager: ddWagerDraft }); };
+          }
+
+          function renderBuzzerStage(container, player) {
+            const ac = state.activeClue || {};
+            const now = Date.now();
+            const isMeAnswering = state.phase === 'playerAnswering' && ac.activeBuzzerPlayerId === player.id;
+            const buzzedPlayer = state.players.find(p => p.id === ac.activeBuzzerPlayerId);
+
+            if (isMeAnswering) {
+              const isRec = recordingMode === 'answer';
+              const speedTag = (typeof ac.buzzedAtMs === 'number')
+                ? `<div class="speed-pill">⚡ ${ac.buzzedAtMs} ms — FASTEST ON THE COUCH!</div>`
+                : '';
+              container.innerHTML = `
+                <div class="buzzer-stage">
+                  ${speedTag}
+                  <div class="clue-preview">
+                    <div class="clue-cat">${escapeHtml(ac.categoryTitle || '')} • ${formatMoney(ac.effectiveWager || 0)}</div>
+                    <div class="clue-text">${escapeHtml(ac.prompt || '')}</div>
+                  </div>
+                  <div class="voice-hero" style="width:100%;">
+                    <div style="color:var(--green);font-weight:900;font-size:17px;">YOU'RE LIVE — ANSWER IN THE FORM OF A QUESTION!</div>
+                    <button class="mic-btn ${isRec ? 'mic-recording' : 'mic-idle'}" id="answerMicBtn">
+                      ${isRec ? '⏹️ Mic Live — Tap Done to Send Now' : '🎙️ Tap to Speak Answer'}
+                    </button>
+                    <div class="meter-bar"><div class="meter-fill" id="meterFill"></div></div>
+                    <div class="subtle">${escapeHtml(localStatusText || 'Say "What is..." — mic stays live for the full timer (tap Done to send early)')}</div>
+                  </div>
+                  <div class="card" style="width:100%;padding:12px;">
+                    <div class="subtle" style="margin-bottom:6px;">Or type / use keyboard dictation:</div>
+                    <div class="row-inline">
+                      <input type="text" id="textAnsInput" value="${escapeHtml(draftAnswerText)}" placeholder="What is..." autocomplete="off">
+                      <button class="btn btn-gold" id="sendTextAns" style="width:auto;padding:0 18px;">Send</button>
+                    </div>
+                  </div>
+                </div>
+              `;
+              document.getElementById('answerMicBtn').onclick = () => {
+                if (recordingMode === 'answer') stopAndSendRecording();
+                else {
+                  const remMs = (state && state.activeClue && state.activeClue.answerDeadlineEpochMs)
+                    ? Math.max(2000, state.activeClue.answerDeadlineEpochMs - (Date.now() + serverClockOffsetMs) - 150)
+                    : 8000;
+                  startRecording('answer', false, remMs);
+                }
+              };
+              const inp = document.getElementById('textAnsInput');
+              inp.oninput = (e) => { draftAnswerText = e.target.value; };
+              const sendTyped = () => {
+                const v = inp.value.trim();
+                if (!v) return;
+                cancelRecording(); draftAnswerText = '';
+                send({ type: 'submit_answer', playerId: myPlayerId, textAnswer: v });
+              };
+              document.getElementById('sendTextAns').onclick = sendTyped;
+              inp.onkeydown = (e) => { if (e.key === 'Enter') sendTyped(); };
+              return;
+            }
+
+            let haloClass = '';
+            let capClass = 'cap-wait';
+            let btnTitle = 'WAIT';
+            let btnSub = 'Host reading clue...';
+            let disabled = false;
+
+            if (state.phase === 'clueReading') {
+              if (now < lockoutUntil) {
+                haloClass = 'locked-halo'; capClass = 'cap-locked';
+                btnTitle = 'LOCKED!'; btnSub = 'Early buzz (250ms penalty)';
+              }
+            } else if (state.phase === 'reboundPause') {
+              if ((ac.attemptedPlayerIds || []).includes(player.id)) {
+                haloClass = 'locked-halo'; capClass = 'cap-locked';
+                btnTitle = 'LOCKED'; btnSub = 'Already attempted this clue'; disabled = true;
+              } else {
+                haloClass = 'rebound-halo'; capClass = 'cap-rebound';
+                btnTitle = 'GET READY!'; btnSub = 'Rebound opening next...'; disabled = true;
+              }
+            } else if (state.phase === 'buzzersOpen') {
+              if ((ac.attemptedPlayerIds || []).includes(player.id)) {
+                haloClass = 'locked-halo'; capClass = 'cap-locked';
+                btnTitle = 'LOCKED'; btnSub = 'Already attempted this clue'; disabled = true;
+              } else if (now < lockoutUntil) {
+                haloClass = 'locked-halo'; capClass = 'cap-locked';
+                btnTitle = 'LOCKED!'; btnSub = 'Early buzz penalty...';
+              } else {
+                haloClass = 'open-halo'; capClass = 'cap-open';
+                btnTitle = 'BUZZ IN!'; btnSub = 'TAP NOW!';
+              }
+            } else if (state.phase === 'playerAnswering') {
+              btnTitle = buzzedPlayer ? buzzedPlayer.name : 'ANSWERING';
+              btnSub = 'is answering...'; disabled = true;
+            } else if (state.phase === 'judging') {
+              btnTitle = 'JUDGING';
+              btnSub = ac.liveTranscript ? `"${ac.liveTranscript}"` : 'Checking response...'; disabled = true;
+            } else if (state.phase === 'clueResult') {
+              const ok = ac.verdict === 'correct' || ac.verdict === 'phrasing_warning';
+              haloClass = ok ? 'active-halo' : '';
+              capClass = ok ? 'cap-active' : 'cap-wait';
+              btnTitle = ac.revealedAnswer ? 'ANSWER' : (ok ? 'CORRECT!' : 'RESULT');
+              btnSub = ac.revealedAnswer || ac.hostResponse || ''; disabled = true;
+            }
+
+            container.innerHTML = `
+              <div class="buzzer-stage">
+                <div class="clue-preview">
+                  <div class="clue-cat">${escapeHtml(ac.categoryTitle || '')} • ${formatMoney(ac.effectiveWager || 0)}</div>
+                  <div class="clue-text">${escapeHtml(ac.prompt || '')}</div>
+                </div>
+                <div class="plunger-housing ${haloClass}">
+                  <button class="plunger-cap ${capClass}" id="bigBuzzer" ${disabled ? 'disabled' : ''}>
+                    <span style="font-size:29px;">${escapeHtml(btnTitle)}</span>
+                    <span style="font-size:12px;font-weight:800;letter-spacing:0;text-transform:none;opacity:0.92;padding:0 18px;text-align:center;">${escapeHtml(btnSub)}</span>
+                  </button>
+                </div>
+                ${state.hostBannerText ? `<div class="banner" style="width:100%;">${escapeHtml(state.hostBannerText)}</div>` : ''}
+              </div>
+            `;
+            const buzzEl = document.getElementById('bigBuzzer');
+            if (buzzEl && !disabled) {
+              buzzEl.addEventListener('pointerdown', (e) => {
+                e.preventDefault();
+                playPhoneBeep('click');
+                if (navigator.vibrate) navigator.vibrate(25);
+                // Pre-warm mic inside the user gesture so auto-mic opens seamlessly the moment you win the buzz!
+                if (autoMicEnabled && micAvailable && (!micStream || !micStream.active)) {
+                  ensureMic().catch(() => {});
+                }
+                send({ type: 'buzz', playerId: myPlayerId });
+              });
+            }
+          }
+
+          function renderFinalWager(container, player) {
+            const fs = state.finalState;
+            if (!fs || !fs.eligiblePlayerIds.includes(player.id)) {
+              renderWaitingCard(container, 'FINAL PERIL', 'Watch the final showdown on the TV!');
+              return;
+            }
+            if (fs.wagerLockedPlayerIds.includes(player.id)) {
+              renderWaitingCard(container, 'WAGER SEALED ✓', 'Waiting for all podiums to lock in their Final Peril wagers...');
+              return;
+            }
+            const maxW = player.score > 0 ? player.score : 1000;
+            if (finalWagerDraft === null || finalWagerDraft > maxW) finalWagerDraft = Math.floor(maxW / 2);
+            const isRec = recordingMode === 'wager';
+            container.innerHTML = `
+              <div class="lightpen-card">
+                <div style="text-align:center;margin-bottom:12px;">
+                  <div style="color:var(--gold);font-weight:900;font-size:22px;letter-spacing:1.5px;">FINAL PERIL WAGER</div>
+                  <div style="font-size:19px;font-weight:800;margin-top:6px;">${escapeHtml(fs.category)}</div>
+                  <div class="subtle">Secretly risk $0 up to ${formatMoney(maxW)}</div>
+                </div>
+                <label>Secret Wager: <span id="fwVal" style="color:var(--gold);font-size:20px;">${formatMoney(finalWagerDraft)}</span></label>
+                <input type="range" id="fwSlider" min="0" max="${maxW}" step="10" value="${finalWagerDraft}" style="width:100%;">
+                <div class="quick-chips">
+                  <button class="chip" data-w="0">$0 (Play Safe)</button>
+                  <button class="chip" data-w="${Math.floor(maxW / 2)}">Half (${formatMoney(Math.floor(maxW / 2))})</button>
+                  <button class="chip" data-w="${maxW}" style="grid-column:span 2;background:#FFD633;color:#06093A;">All In (${formatMoney(maxW)})</button>
+                </div>
+                <button class="btn btn-green" id="lockFW">Seal Secret Wager</button>
+                <div style="height:10px;"></div>
+                <button class="btn btn-blue" id="voiceFW">${isRec ? '⏹️ Listening...' : '🎙️ Or Speak Wager'}</button>
+              </div>
+            `;
+            const slider = document.getElementById('fwSlider');
+            const lbl = document.getElementById('fwVal');
+            const setW = (v) => { finalWagerDraft = Math.max(0, Math.min(maxW, Number(v))); slider.value = finalWagerDraft; lbl.textContent = formatMoney(finalWagerDraft); };
+            slider.onpointerdown = () => { isInteractingWithSlider = true; };
+            slider.onpointerup = () => { isInteractingWithSlider = false; };
+            slider.oninput = (e) => setW(e.target.value);
+            container.querySelectorAll('.chip').forEach(c => c.onclick = () => { playPhoneBeep('click'); setW(c.dataset.w); });
+            document.getElementById('lockFW').onclick = () => { isInteractingWithSlider = false; playPhoneBeep('click'); send({ type: 'submit_final_wager', playerId: myPlayerId, wager: finalWagerDraft }); };
+            document.getElementById('voiceFW').onclick = () => {
+              if (recordingMode === 'wager') stopAndSendRecording();
+              else startRecording('wager', true, 6000);
+            };
+          }
+
+          function renderFinalAnswering(container, player) {
+            const fs = state.finalState;
+            if (!fs || !fs.eligiblePlayerIds.includes(player.id)) {
+              renderWaitingCard(container, 'FINAL PERIL', 'Watch the TV!');
+              return;
+            }
+            if (fs.answerLockedPlayerIds.includes(player.id)) {
+              renderWaitingCard(container, 'RESPONSE SEALED ✓', 'Pens down! Waiting for the thinking music to end...');
+              return;
+            }
+            const isRec = recordingMode === 'final_answer';
+            container.innerHTML = `
+              <div class="lightpen-card">
+                <div class="clue-preview" style="margin-bottom:14px;">
+                  <div class="clue-cat">${escapeHtml(fs.category)}</div>
+                  <div class="clue-text">${escapeHtml(fs.prompt || '')}</div>
+                </div>
+                <label style="color:#9ED0FF;">Your Light-Pen Final Response (Phrase as a Question!)</label>
+                <input type="text" id="finalTextInput" class="lightpen-input" value="${escapeHtml(draftFinalText)}" placeholder="What is..." autocomplete="off">
+                <div style="height:12px;"></div>
+                <button class="btn btn-gold" id="submitFinalText">Lock In Final Response</button>
+                <div style="height:10px;"></div>
+                <button class="btn btn-blue" id="finalVoiceBtn">${isRec ? '⏹️ Stop & Submit Voice' : '🎙️ Or Whisper / Speak Answer'}</button>
+              </div>
+            `;
+            const inp = document.getElementById('finalTextInput');
+            inp.oninput = (e) => { draftFinalText = e.target.value; };
+            document.getElementById('submitFinalText').onclick = () => {
+              const v = inp.value.trim();
+              if (!v) return;
+              playPhoneBeep('click'); draftFinalText = '';
+              send({ type: 'submit_final_answer', playerId: myPlayerId, textAnswer: v });
+            };
+            document.getElementById('finalVoiceBtn').onclick = () => {
+              if (recordingMode === 'final_answer') stopAndSendRecording();
+              else startRecording('final_answer', false, 15000);
+            };
+          }
+
+          function renderWaitingCard(container, title, subtitle) {
+            container.innerHTML = `
+              <div class="card" style="text-align:center;padding:34px 18px;">
+                <h2 style="color:var(--gold);">${escapeHtml(title)}</h2>
+                <p class="subtle">${escapeHtml(subtitle)}</p>
+              </div>
+            `;
+          }
+
+          function renderGameOver(container, player) {
+            const sorted = [...state.players].sort((a, b) => b.score - a.score);
+            const rank = sorted.findIndex(p => p.id === player.id) + 1;
+            const fastest = player.stats.fastestBuzzMs ? ` • Fastest Buzz: ${player.stats.fastestBuzzMs}ms` : '';
+            container.innerHTML = `
+              <div class="dd-card" style="text-align:center;">
+                <div style="font-size:52px;">${rank === 1 ? '🏆' : '🎉'}</div>
+                <div class="dd-title" style="margin-top:6px;">${rank === 1 ? 'PERIL CHAMPION!' : `FINISHED #${rank}!`}</div>
+                <p style="font-size:34px;font-weight:900;margin:10px 0;color:white;">${formatMoney(player.score)}</p>
+                <p class="subtle">${player.stats.correctCount} correct • ${player.stats.incorrectCount} incorrect${fastest}</p>
+              </div>
+            `;
+          }
+
+          function escapeHtml(s) {
+            return String(s || '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+          }
+
+          connectWS();
+          render(true);
+        })();
+        </script>
+        </body>
+        </html>
+        """#
+    }
+
+    // MARK: - Browser / Chromecast TV Board View (`/tv`)
+
+    public static func tvBoardHTML() -> String {
+        #"""
+        <!DOCTYPE html>
+        <html lang="en">
+        <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>PERIL! — TV Stage</title>
+        <style>
+          :root {
+            --stage-bg: #02041A;
+            --board-blue: #060CE9;
+            --gold: #FFCC00;
+            --green: #16D67D;
+            --red: #FF4757;
+          }
+          * { box-sizing: border-box; }
+          html, body {
+            margin: 0; padding: 0; width: 100vw; height: 100vh; overflow: hidden;
+            background: radial-gradient(circle at center, #081268 0%, #02041A 85%);
+            color: white;
+            font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+          }
+          .tv-shell {
+            width: 100vw; height: 100vh;
+            display: flex; flex-direction: column;
+            padding: 18px 26px 14px;
+            gap: 12px;
+            position: relative;
+          }
+          .edge-lights {
+            position: fixed; inset: 0; pointer-events: none; z-index: 50;
+            border: 12px solid transparent;
+            transition: border-color 0.15s ease, box-shadow 0.15s ease;
+          }
+          .edge-lights.open {
+            border-color: rgba(255, 255, 255, 0.95);
+            box-shadow: inset 0 0 48px rgba(255, 230, 120, 0.8);
+          }
+          .header-bar { display: flex; justify-content: space-between; align-items: center; padding: 0 6px; }
+          .brand { font-size: 30px; font-weight: 900; letter-spacing: 4px; color: var(--gold); text-shadow: 0 3px 12px rgba(0,0,0,0.7); }
+          .host-strip { flex: 1; text-align: center; font-size: 20px; font-weight: 700; color: #FFF3B0; padding: 0 24px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+          .room-tag { background: rgba(255,255,255,0.1); border: 1.5px solid rgba(255,204,0,0.5); padding: 6px 16px; border-radius: 999px; font-weight: 800; letter-spacing: 2px; color: var(--gold); font-size: 17px; }
+          .tv-timer-track { width: 100%; height: 10px; border-radius: 999px; background: rgba(255,255,255,0.12); overflow: hidden; display: none; }
+          .tv-timer-track.active { display: block; }
+          .tv-timer-fill { height: 100%; width: 100%; background: linear-gradient(90deg, #FF4757, #FFCC00, #16D67D); transition: width 0.08s linear; }
+          .stage { flex: 1; min-height: 0; display: flex; align-items: stretch; justify-content: center; }
+          .board-grid {
+            width: 100%; height: 100%; display: grid;
+            grid-template-columns: repeat(6, 1fr); grid-template-rows: 1.15fr repeat(5, 1fr);
+            gap: 8px; background: #000; padding: 8px; border-radius: 14px; border: 3px solid rgba(255,255,255,0.18);
+          }
+          .cat-cell {
+            background: linear-gradient(180deg, #0913F2 0%, #050AA6 100%);
+            display: flex; align-items: center; justify-content: center; text-align: center; padding: 8px;
+            font-weight: 900; font-size: clamp(14px, 1.6vw, 24px); text-transform: uppercase; letter-spacing: 0.6px;
+            text-shadow: 2px 2px 0 rgba(0,0,0,0.8); border-radius: 4px;
+          }
+          .clue-cell {
+            background: linear-gradient(180deg, #0A14F6 0%, #060CB8 100%);
+            display: flex; align-items: center; justify-content: center;
+            font-weight: 900; font-size: clamp(26px, 3.5vw, 52px); color: var(--gold);
+            text-shadow: 3px 3px 0 rgba(0,0,0,0.85); border-radius: 4px; transition: transform 0.2s ease, box-shadow 0.2s ease;
+          }
+          .clue-cell.used { background: #04075C; color: transparent; text-shadow: none; }
+          .clue-cell.highlighted { transform: scale(1.06); box-shadow: 0 0 36px var(--gold); border: 3px solid #FFF; z-index: 5; }
+          .clue-stage {
+            width: 100%; height: 100%; background: radial-gradient(circle at center, #0D19FF 0%, #050AA8 85%);
+            border-radius: 18px; border: 3px solid rgba(255,255,255,0.22);
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            padding: 40px 80px; text-align: center; position: relative;
+          }
+          .clue-meta { position: absolute; top: 24px; font-size: 24px; font-weight: 900; letter-spacing: 2px; color: var(--gold); text-transform: uppercase; text-shadow: 2px 2px 0 rgba(0,0,0,0.7); }
+          .clue-prompt { font-family: Georgia, "Times New Roman", serif; font-size: clamp(28px, 3.9vw, 58px); line-height: 1.28; text-transform: uppercase; text-shadow: 3px 3px 0 rgba(0,0,0,0.85); max-width: 1180px; }
+          .transcript-pill { margin-top: 26px; background: rgba(0,0,0,0.48); border: 2.5px solid rgba(255,255,255,0.25); border-radius: 14px; padding: 14px 28px; font-size: 26px; font-weight: 700; }
+          .verdict-correct { border-color: var(--green); color: #8CFFC8; }
+          .verdict-wrong { border-color: var(--red); color: #FFB3BA; }
+          .answer-reveal { margin-top: 18px; color: var(--gold); font-size: 36px; font-weight: 900; text-shadow: 2px 2px 0 rgba(0,0,0,0.8); }
+          .final-card { margin-top: 24px; padding: 26px 40px; background: rgba(0,0,0,0.48); border-radius: 18px; border: 3px solid var(--gold); }
+          .lobby-wrap {
+            width: 100%; height: 100%; display: grid; grid-template-columns: 1.25fr 0.75fr; gap: 36px;
+            align-items: center; padding: 28px 48px;
+            background: radial-gradient(circle at left, #0B15D4 0%, #050A6E 80%);
+            border-radius: 18px; border: 2.5px solid rgba(255,204,0,0.4);
+          }
+          .qr-box { background: white; padding: 18px; border-radius: 20px; display: inline-block; box-shadow: 0 14px 40px rgba(0,0,0,0.5); }
+          .qr-box img { width: 280px; height: 280px; display: block; }
+          .podiums { display: flex; gap: 14px; justify-content: center; height: 116px; }
+          .podium {
+            flex: 1; max-width: 270px; position: relative;
+            background: linear-gradient(180deg, #0D1992 0%, #060B4E 100%);
+            border: 2px solid rgba(255,255,255,0.22); border-radius: 12px; padding: 8px 12px;
+            display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+            transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+          }
+          .podium.selector { border-color: var(--gold); }
+          .podium.buzzed { border-color: var(--green); box-shadow: 0 0 28px rgba(22, 214, 125, 0.85); transform: translateY(-4px); }
+          .delta-badge { position: absolute; top: -22px; right: 10px; font-size: 16px; font-weight: 900; padding: 3px 10px; border-radius: 999px; color: #03150B; box-shadow: 0 4px 12px rgba(0,0,0,0.45); }
+          .delta-pos { background: var(--green); }
+          .delta-neg { background: var(--red); color: white; }
+          .podium-score { font-size: 28px; font-weight: 900; background: #02052E; width: 100%; text-align: center; border-radius: 8px; padding: 4px 0; font-variant-numeric: tabular-nums; }
+          .podium-score.neg { color: #FF6B7B; }
+          .podium-name { font-size: 18px; font-weight: 800; letter-spacing: 0.6px; }
+          .podium-sig { height: 26px; object-fit: contain; }
+          .audio-banner {
+            position: fixed; bottom: 16px; right: 16px; z-index: 80;
+            background: var(--gold); color: #050838; font-weight: 900;
+            border: none; border-radius: 999px; padding: 12px 20px; cursor: pointer;
+            box-shadow: 0 6px 20px rgba(0,0,0,0.5); font-size: 15px;
+          }
+        </style>
+        </head>
+        <body>
+        <div class="edge-lights" id="edgeLights"></div>
+        <div class="tv-shell">
+          <div class="header-bar">
+            <div class="brand" id="brandTitle">PERIL!</div>
+            <div class="host-strip" id="hostStrip"></div>
+            <div class="room-tag" id="roomTag">ROOM ----</div>
+          </div>
+          <div class="tv-timer-track" id="tvTimerTrack"><div class="tv-timer-fill" id="tvTimerFill"></div></div>
+          <div class="stage" id="stage"></div>
+          <div class="podiums" id="podiums"></div>
+        </div>
+        <button class="audio-banner" id="audioUnlock">🔊 Enable TV Audio & SFX (Chromecast)</button>
+        <audio id="hostAudioEl" preload="auto"></audio>
+
+        <script>
+        (() => {
+          let state = null;
+          let audioUnlocked = false;
+          let lastPlayedAudioURL = null;
+          let sfxCtx = null;
+          let thinkTimer = null;
+          let clockOffsetMs = 0;
+          let timerStartMs = null;
+          let timerEndMs = null;
+
+          const audioEl = document.getElementById('hostAudioEl');
+          const unlockBtn = document.getElementById('audioUnlock');
+          unlockBtn.onclick = () => {
+            audioUnlocked = true;
+            unlockBtn.style.display = 'none';
+            const AC = window.AudioContext || window.webkitAudioContext;
+            if (!sfxCtx && AC) sfxCtx = new AC();
+            if (sfxCtx && sfxCtx.state === 'suspended') sfxCtx.resume();
+            audioEl.play().catch(() => {});
+          };
+
+          function playTone(freq, startOffset, dur, type = 'triangle', gainVal = 0.18) {
+            if (!audioUnlocked || !sfxCtx) return;
+            const now = sfxCtx.currentTime + startOffset;
+            const osc = sfxCtx.createOscillator();
+            const gain = sfxCtx.createGain();
+            osc.type = type;
+            osc.frequency.setValueAtTime(freq, now);
+            gain.gain.setValueAtTime(0.001, now);
+            gain.gain.exponentialRampToValueAtTime(gainVal, now + 0.012);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+            osc.connect(gain); gain.connect(sfxCtx.destination);
+            osc.start(now); osc.stop(now + dur + 0.02);
+          }
+
+          function playApplause(startOffset = 0, dur = 1.4, gainVal = 0.14) {
+            if (!audioUnlocked || !sfxCtx) return;
+            const len = Math.floor(sfxCtx.sampleRate * dur);
+            const buf = sfxCtx.createBuffer(1, len, sfxCtx.sampleRate);
+            const data = buf.getChannelData(0);
+            for (let i = 0; i < len; i++) {
+              const p = i / len;
+              const env = Math.min(1, p / 0.18) * Math.min(1, (1 - p) / 0.35);
+              data[i] = (Math.random() * 2 - 1) * env;
+            }
+            const src = sfxCtx.createBufferSource();
+            src.buffer = buf;
+            const filter = sfxCtx.createBiquadFilter();
+            filter.type = 'bandpass'; filter.frequency.value = 1800; filter.Q.value = 0.9;
+            const g = sfxCtx.createGain(); g.gain.value = gainVal;
+            src.connect(filter); filter.connect(g); g.connect(sfxCtx.destination);
+            src.start(sfxCtx.currentTime + startOffset);
+          }
+
+          function stopThinkingLoop() { if (thinkTimer) { clearInterval(thinkTimer); thinkTimer = null; } }
+
+          function playSFX(cue) {
+            if (!audioUnlocked || !sfxCtx) return;
+            if (cue !== 'final_think') stopThinkingLoop();
+            if (cue === 'board_fill') {
+              const notes = [392, 440, 493.88, 587.33, 659.25, 783.99, 880, 987.77, 1174.66];
+              for (let i = 0; i < 16; i++) playTone(notes[(i * 3) % notes.length], i * 0.052, 0.09, 'sine', 0.14);
+              [523.25, 659.25, 783.99, 1046.5].forEach(f => playTone(f, 0.90, 0.42, 'triangle', 0.12));
+            } else if (cue === 'buzz_open') {
+              playTone(1174.66, 0, 0.07, 'sine', 0.12);
+            } else if (cue === 'buzz_in' || cue === 'voice_select') {
+              playTone(659.25, 0, 0.09, 'triangle', 0.22);
+              playTone(987.77, 0.05, 0.18, 'triangle', 0.22);
+            } else if (cue === 'daily_double') {
+              for (let i = 0; i < 14; i++) playTone(260 + i * 70, i * 0.07, 0.11, 'sawtooth', 0.10);
+              [261.63, 392, 523.25, 659.25].forEach(f => playTone(f, 1.0, 0.5, 'triangle', 0.14));
+              playApplause(0.85, 1.1, 0.12);
+            } else if (cue === 'correct') {
+              [523.25, 659.25, 783.99, 1174.66].forEach((f, i) => playTone(f, i * 0.06, 0.24, 'sine', 0.18));
+            } else if (cue === 'incorrect') {
+              playTone(196, 0, 0.16, 'sawtooth', 0.14);
+              playTone(155.56, 0.17, 0.25, 'sawtooth', 0.14);
+            } else if (cue === 'times_up') {
+              [0, 0.16, 0.32].forEach(t => playTone(440, t, 0.12, 'square', 0.12));
+            } else if (cue === 'applause') {
+              playApplause(0, 1.8, 0.16);
+            } else if (cue === 'game_win') {
+              [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => playTone(f, i * 0.14, 0.42, 'triangle', 0.20));
+              playApplause(0.45, 2.2, 0.18);
+            } else if (cue === 'final_think') {
+              stopThinkingLoop();
+              const notes = [392, 523.25, 392, 329.63, 392, 523.25, 587.33, 0, 440, 587.33, 493.88, 392, 440, 493.88, 523.25, 0];
+              let step = 0;
+              thinkTimer = setInterval(() => {
+                const f = notes[step % notes.length];
+                if (f > 0) playTone(f, 0, 0.32, 'triangle', 0.14);
+                playTone(1800, 0, 0.025, 'square', 0.025); // clockwork tick
+                step++;
+              }, 500);
+            }
+          }
+
+          function connect() {
+            const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+            const ws = new WebSocket(`${proto}//${location.host}/ws`);
+            ws.onopen = () => ws.send(JSON.stringify({ type: 'tv_subscribe' }));
+            ws.onmessage = (ev) => {
+              const msg = JSON.parse(ev.data);
+              if (msg.snapshot) {
+                if (msg.snapshot.serverEpochMs) clockOffsetMs = msg.snapshot.serverEpochMs - Date.now();
+                state = msg.snapshot;
+                if (state.phase !== 'finalClueAnswering') stopThinkingLoop();
+                syncTimer(state);
+                render();
+              }
+              if (msg.sfx) playSFX(msg.sfx);
+              if (msg.audioURL && msg.audioURL !== lastPlayedAudioURL && audioUnlocked) {
+                lastPlayedAudioURL = msg.audioURL;
+                audioEl.src = msg.audioURL;
+                audioEl.play().catch(() => {});
+              }
+            };
+            ws.onclose = () => setTimeout(connect, 1500);
+          }
+
+          function syncTimer(st) {
+            let nextEnd = null;
+            if ((st.phase === 'buzzersOpen' || st.phase === 'playerAnswering') && st.activeClue && st.activeClue.answerDeadlineEpochMs) {
+              nextEnd = st.activeClue.answerDeadlineEpochMs;
+            } else if (st.phase === 'finalClueAnswering' && st.finalState && st.finalState.answerDeadlineEpochMs) {
+              nextEnd = st.finalState.answerDeadlineEpochMs;
+            }
+            if (nextEnd !== timerEndMs) {
+              timerEndMs = nextEnd;
+              timerStartMs = nextEnd ? (Date.now() + clockOffsetMs) : null;
+            }
+          }
+
+          setInterval(() => {
+            const track = document.getElementById('tvTimerTrack');
+            const fill = document.getElementById('tvTimerFill');
+            if (!track || !fill) return;
+            if (timerEndMs && timerStartMs) {
+              const now = Date.now() + clockOffsetMs;
+              const total = Math.max(500, timerEndMs - timerStartMs);
+              track.className = 'tv-timer-track active';
+              fill.style.width = Math.max(0, Math.min(100, ((timerEndMs - now) / total) * 100)).toFixed(1) + '%';
+            } else {
+              track.className = 'tv-timer-track';
+            }
+          }, 60);
+
+          function money(n) { return (n < 0 ? '-$' : '$') + Math.abs(n).toLocaleString(); }
+          function esc(s) { return String(s || '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
+
+          function render() {
+            if (!state) return;
+            document.getElementById('brandTitle').textContent = state.round === 'double' ? 'DOUBLE PERIL!' : state.round === 'final' ? 'FINAL PERIL!' : 'PERIL!';
+            document.getElementById('hostStrip').textContent = state.hostBannerText || '';
+            document.getElementById('roomTag').textContent = 'ROOM ' + state.roomCode;
+            document.getElementById('edgeLights').className = 'edge-lights' + (state.phase === 'buzzersOpen' ? ' open' : '');
+
+            const stage = document.getElementById('stage');
+            if (state.phase === 'lobby') {
+              stage.innerHTML = `
+                <div class="lobby-wrap">
+                  <div>
+                    <div style="font-size:72px;font-weight:900;color:var(--gold);letter-spacing:6px;text-shadow:0 6px 24px rgba(0,0,0,0.6);">PERIL!</div>
+                    <div style="font-size:28px;font-weight:700;margin:10px 0 22px;color:#DCE4FF;">${esc(state.boardTitle)}</div>
+                    <div style="font-size:21px;line-height:1.65;color:#C2CEFF;">
+                      Scan the QR code on your phone to join from the couch.<br>
+                      Use your phone as your <b>buzzer</b>, <b>voice board picker</b>, and <b>microphone</b>!
+                    </div>
+                    <div style="margin-top:24px;font-size:22px;font-weight:800;color:var(--gold);">${esc(state.joinURL)}</div>
+                  </div>
+                  <div style="text-align:center;">
+                    <div class="qr-box"><img src="/qr.png?code=${esc(state.roomCode)}" alt="Join QR"></div>
+                    <div style="margin-top:14px;font-size:30px;font-weight:900;letter-spacing:6px;color:var(--gold);">CODE: ${esc(state.roomCode)}</div>
+                  </div>
+                </div>
+              `;
+            } else if (state.phase === 'roundIntro') {
+              const cat = state.categories[state.roundIntroCategoryIndex];
+              stage.innerHTML = `
+                <div class="clue-stage">
+                  <div class="clue-meta">${state.round === 'double' ? 'DOUBLE PERIL CATEGORIES' : 'PERIL CATEGORIES'}</div>
+                  <div class="clue-prompt" style="font-family:inherit;font-weight:900;color:${cat ? '#FFFFFF' : 'var(--gold)'};">
+                    ${esc(cat ? cat.title : (state.round === 'double' ? 'DOUBLE PERIL!' : 'THIS IS PERIL!'))}
+                  </div>
+                </div>
+              `;
+            } else if (state.phase === 'board') {
+              const cats = state.categories || [];
+              let html = '<div class="board-grid">';
+              for (const c of cats) html += `<div class="cat-cell">${esc(c.title)}</div>`;
+              for (let row = 0; row < 5; row++) {
+                for (let col = 0; col < cats.length; col++) {
+                  const q = cats[col].clues[row];
+                  const isHi = state.highlightedCategoryIndex === col && state.highlightedClueIndex === row;
+                  html += `<div class="clue-cell ${q.isUsed ? 'used' : ''} ${isHi ? 'highlighted' : ''}">${q.isUsed ? '' : '$' + q.value}</div>`;
+                }
+              }
+              html += '</div>';
+              stage.innerHTML = html;
+            } else if (state.phase === 'dailyDoubleIntro' || state.phase === 'dailyDoubleWager') {
+              const ac = state.activeClue || {};
+              const ddPlayer = state.players.find(p => p.id === ac.dailyDoublePlayerId);
+              stage.innerHTML = `
+                <div class="clue-stage" style="background:radial-gradient(circle,#1C2BFF 0%,#060A7A 80%);">
+                  <div style="font-size:78px;font-weight:900;color:var(--gold);letter-spacing:4px;text-shadow:0 6px 28px rgba(0,0,0,0.8);">DAILY DOUBLE!</div>
+                  <div style="font-size:34px;font-weight:800;margin-top:16px;">${esc(ac.categoryTitle)}</div>
+                  <div style="font-size:24px;margin-top:20px;color:#DCE4FF;">${esc(ddPlayer ? ddPlayer.name : '')} — Speak or lock in your wager (up to ${money(state.maxDailyDoubleWager || 1000)})</div>
+                </div>
+              `;
+            } else if (state.phase === 'finalCategoryWager' || state.phase === 'finalClueAnswering' || state.phase === 'finalReveal') {
+              const fs = state.finalState || {};
+              let revealBlock = '';
+              if (state.phase === 'finalReveal' && fs.currentRevealPlayerId) {
+                const sub = (fs.revealedSubmissions || []).find(s => s.playerId === fs.currentRevealPlayerId);
+                const p = state.players.find(x => x.id === fs.currentRevealPlayerId);
+                const isRight = sub && sub.judgeResult && (sub.judgeResult.verdict === 'correct' || sub.judgeResult.verdict === 'phrasing_warning');
+                if (sub && p) {
+                  revealBlock = `
+                    <div class="final-card" style="border-color:${isRight ? 'var(--green)' : 'var(--red)'};">
+                      <div style="font-size:34px;font-weight:900;">${esc(p.name)}</div>
+                      <div style="font-family:Georgia,serif;font-size:32px;margin:10px 0;color:${isRight ? '#8CFFC8' : '#FFB3BA'};">"${esc(sub.responseText || '(No response)')}"</div>
+                      <div style="font-size:26px;font-weight:800;color:var(--gold);">Wager: ${money(sub.wager || 0)}</div>
+                    </div>
+                  `;
+                }
+              }
+              stage.innerHTML = `
+                <div class="clue-stage">
+                  <div class="clue-meta">FINAL PERIL — ${esc(fs.category)}</div>
+                  ${state.phase === 'finalReveal'
+                    ? `<div class="answer-reveal">What is ${esc(fs.revealedAnswer)}?</div>${revealBlock}`
+                    : `<div class="clue-prompt">${esc(fs.prompt || 'LOCK IN YOUR WAGERS ON YOUR PHONES')}</div>`}
+                </div>
+              `;
+            } else if (state.phase === 'gameOver') {
+              const sorted = [...state.players].sort((a, b) => b.score - a.score);
+              const champ = sorted[0];
+              stage.innerHTML = `
+                <div class="clue-stage">
+                  <div class="clue-meta">TONIGHT'S PERIL CHAMPION</div>
+                  <div style="font-size:74px;font-weight:900;color:var(--gold);">${esc(champ ? champ.name : 'Game Over')}</div>
+                  <div style="font-size:48px;font-weight:900;margin-top:14px;">${champ ? money(champ.score) : ''}</div>
+                </div>
+              `;
+            } else {
+              const ac = state.activeClue || {};
+              const verdictClass = ac.verdict === 'correct' || ac.verdict === 'phrasing_warning' ? 'verdict-correct' : ac.verdict === 'incorrect' ? 'verdict-wrong' : '';
+              stage.innerHTML = `
+                <div class="clue-stage">
+                  <div class="clue-meta">${esc(ac.categoryTitle)} — ${money(ac.effectiveWager || 0)}</div>
+                  <div class="clue-prompt">${esc(ac.prompt)}</div>
+                  ${ac.liveTranscript ? `<div class="transcript-pill ${verdictClass}">"${esc(ac.liveTranscript)}"</div>` : ''}
+                  ${ac.revealedAnswer ? `<div class="answer-reveal">What is ${esc(ac.revealedAnswer)}?</div>` : ''}
+                </div>
+              `;
+            }
+
+            const podiums = document.getElementById('podiums');
+            const ac = state.activeClue || {};
+            const activeBuzz = ac.activeBuzzerPlayerId;
+            const showDelta = (state.phase === 'clueResult' || state.phase === 'reboundPause') && ac.lastAnsweredPlayerId && ac.lastAwardedDelta;
+            podiums.innerHTML = (state.players || []).map(p => {
+              const isSel = state.selectingPlayerId === p.id && state.phase === 'board';
+              const isBuzz = activeBuzz === p.id && (state.phase === 'playerAnswering' || state.phase === 'judging');
+              const deltaHTML = (showDelta && ac.lastAnsweredPlayerId === p.id)
+                ? `<div class="delta-badge ${ac.lastAwardedDelta >= 0 ? 'delta-pos' : 'delta-neg'}">${ac.lastAwardedDelta >= 0 ? '+' : ''}${money(ac.lastAwardedDelta)}</div>`
+                : '';
+              return `
+                <div class="podium ${isSel ? 'selector' : ''} ${isBuzz ? 'buzzed' : ''}" style="border-top:5px solid ${esc(p.colorHex)};">
+                  ${deltaHTML}
+                  <div class="podium-score ${p.score < 0 ? 'neg' : ''}">${money(p.score)}</div>
+                  ${p.signatureDataURL ? `<img class="podium-sig" src="${p.signatureDataURL}" alt="">` : ''}
+                  <div class="podium-name">${esc(p.name)}${isSel ? ' 🎙️' : ''}</div>
+                </div>
+              `;
+            }).join('');
+          }
+
+          connect();
+        })();
+        </script>
+        </body>
+        </html>
+        """#
+    }
+}

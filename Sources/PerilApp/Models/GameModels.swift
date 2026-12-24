@@ -1,0 +1,652 @@
+import Foundation
+
+// MARK: - Trivia Board Data Models
+
+public enum RoundKind: String, Codable, Sendable, CaseIterable {
+    case single = "single"
+    case double = "double"
+    case final = "final"
+
+    public var displayTitle: String {
+        switch self {
+        case .single: return "PERIL!"
+        case .double: return "DOUBLE PERIL!"
+        case .final: return "FINAL PERIL!"
+        }
+    }
+
+    public var baseValues: [Int] {
+        switch self {
+        case .single: return [200, 400, 600, 800, 1000]
+        case .double: return [400, 800, 1200, 1600, 2000]
+        case .final: return []
+        }
+    }
+
+    public var maxDailyDoubleMinimum: Int {
+        switch self {
+        case .single: return 1000
+        case .double: return 2000
+        case .final: return 0
+        }
+    }
+}
+
+public struct Clue: Identifiable, Codable, Sendable, Equatable {
+    public let id: String
+    public var value: Int
+    public var prompt: String
+    public var answer: String
+    public var acceptableAnswers: [String]
+    public var isDailyDouble: Bool
+    public var isUsed: Bool
+
+    public init(
+        id: String = UUID().uuidString,
+        value: Int,
+        prompt: String,
+        answer: String,
+        acceptableAnswers: [String] = [],
+        isDailyDouble: Bool = false,
+        isUsed: Bool = false
+    ) {
+        self.id = id
+        self.value = value
+        self.prompt = prompt
+        self.answer = answer
+        self.acceptableAnswers = acceptableAnswers
+        self.isDailyDouble = isDailyDouble
+        self.isUsed = isUsed
+    }
+}
+
+public struct TriviaCategory: Identifiable, Codable, Sendable, Equatable {
+    public let id: String
+    public var title: String
+    public var subtitle: String?
+    public var clues: [Clue]
+
+    public init(
+        id: String = UUID().uuidString,
+        title: String,
+        subtitle: String? = nil,
+        clues: [Clue]
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.clues = clues
+    }
+
+    /// Returns the explicit category rule note if present, or automatically infers one for classic
+    /// Jeopardy wordplay categories (e.g. `"PER"-FECT WORDS`, `BEFORE & AFTER`, `4-LETTER WORDS`, `RHYME TIME`).
+    public var resolvedRuleNote: String? {
+        if let sub = subtitle?.trimmingCharacters(in: .whitespacesAndNewlines), !sub.isEmpty {
+            return sub
+        }
+
+        let upper = title.uppercased()
+
+        // 1. Quoted letters/substring in title (e.g. "\"PER\"-FECT WORDS", "STARTS WITH \"B\"", "\"CAT\" WALK")
+        let quotePatterns = [#""([A-Z]{1,5})""#, #"“([A-Z]{1,5})”"#, #"'([A-Z]{1,5})'"#]
+        for pattern in quotePatterns {
+            if let regex = try? NSRegularExpression(pattern: pattern),
+               let match = regex.firstMatch(in: upper, range: NSRange(upper.startIndex..., in: upper)),
+               match.numberOfRanges >= 2,
+               let range = Range(match.range(at: 1), in: upper) {
+                let token = String(upper[range])
+                let spokenToken = token.count <= 4 ? token.map(String.init).joined(separator: ", ") : token
+                let letterWord = token.count == 1 ? "the letter \(spokenToken)" : "the letters \(spokenToken)"
+
+                let normalizedAnswers = clues.map { clue -> String in
+                    var a = clue.answer.uppercased().trimmingCharacters(in: .whitespacesAndNewlines)
+                    for art in ["THE ", "A ", "AN "] where a.hasPrefix(art) {
+                        a = String(a.dropFirst(art.count))
+                    }
+                    return a
+                }
+                let threshold = max(1, normalizedAnswers.count - 1)
+                let allStart = !normalizedAnswers.isEmpty && normalizedAnswers.filter { $0.hasPrefix(token) }.count >= threshold
+                let allEnd = !normalizedAnswers.isEmpty && normalizedAnswers.filter { $0.hasSuffix(token) }.count >= threshold
+
+                if upper.contains("START") || upper.contains("BEGIN") || allStart {
+                    return "Each correct response begins with \(letterWord)."
+                } else if upper.contains("END") || allEnd {
+                    return "Each correct response ends with \(letterWord)."
+                } else {
+                    return "Each correct response contains \(letterWord)."
+                }
+            }
+        }
+
+        // 2. Classic Jeopardy structural wordplay categories
+        if upper.contains("BEFORE & AFTER") || upper.contains("BEFORE AND AFTER") {
+            return "Combine two familiar names or phrases that share an overlapping word."
+        }
+        if upper.contains("RHYME TIME") || upper.contains("RHYMING") {
+            return "Each correct response is a pair of rhyming words."
+        }
+        if let regex = try? NSRegularExpression(pattern: #"\b([3-9]|1[0-5])[\s-]LETTER\s+WORDS?\b"#),
+           let match = regex.firstMatch(in: upper, range: NSRange(upper.startIndex..., in: upper)),
+           match.numberOfRanges >= 2,
+           let range = Range(match.range(at: 1), in: upper) {
+            let n = String(upper[range])
+            return "Every correct response is a \(n)-letter word."
+        }
+        if upper.contains("ANAGRAM") {
+            return "Rearrange the letters in each clue to find the correct response."
+        }
+        if upper.contains("HOMOPHONE") || upper.contains("SOUNDS LIKE") {
+            return "Each clue points to words that sound alike."
+        }
+
+        return nil
+    }
+
+    /// Spoken broadcast introduction for this category (title + optional rule explanation).
+    public var spokenIntroduction: String {
+        if let note = resolvedRuleNote {
+            return "\(title). \(note)"
+        }
+        return title
+    }
+}
+
+public struct FinalClue: Codable, Sendable, Equatable {
+    public var category: String
+    public var prompt: String
+    public var answer: String
+    public var acceptableAnswers: [String]
+
+    public init(
+        category: String,
+        prompt: String,
+        answer: String,
+        acceptableAnswers: [String] = []
+    ) {
+        self.category = category
+        self.prompt = prompt
+        self.answer = answer
+        self.acceptableAnswers = acceptableAnswers
+    }
+}
+
+public struct GameBoard: Identifiable, Codable, Sendable, Equatable {
+    public let id: String
+    public var title: String
+    public var description: String
+    public var difficulty: String
+    public var isBundled: Bool
+    public var createdAt: Date
+    public var singleRound: [TriviaCategory]
+    public var doubleRound: [TriviaCategory]
+    public var finalClue: FinalClue
+
+    public init(
+        id: String = UUID().uuidString,
+        title: String,
+        description: String,
+        difficulty: String = "Classic",
+        isBundled: Bool = false,
+        createdAt: Date = Date(),
+        singleRound: [TriviaCategory],
+        doubleRound: [TriviaCategory],
+        finalClue: FinalClue
+    ) {
+        self.id = id
+        self.title = title
+        self.description = description
+        self.difficulty = difficulty
+        self.isBundled = isBundled
+        self.createdAt = createdAt
+        self.singleRound = singleRound
+        self.doubleRound = doubleRound
+        self.finalClue = finalClue
+    }
+
+    public var totalClueCount: Int {
+        singleRound.reduce(0) { $0 + $1.clues.count }
+            + doubleRound.reduce(0) { $0 + $1.clues.count }
+            + 1
+    }
+}
+
+// MARK: - Player Models
+
+public struct Player: Identifiable, Codable, Sendable, Equatable {
+    public let id: String
+    public var name: String
+    public var colorHex: String
+    public var score: Int
+    public var isConnected: Bool
+    public var signatureDataURL: String?
+    public var usedSingleRoundPhrasingWarning: Bool
+    public var stats: PlayerStats
+
+    public init(
+        id: String = UUID().uuidString,
+        name: String,
+        colorHex: String = "#F5B700",
+        score: Int = 0,
+        isConnected: Bool = true,
+        signatureDataURL: String? = nil,
+        usedSingleRoundPhrasingWarning: Bool = false,
+        stats: PlayerStats = PlayerStats()
+    ) {
+        self.id = id
+        self.name = name
+        self.colorHex = colorHex
+        self.score = score
+        self.isConnected = isConnected
+        self.signatureDataURL = signatureDataURL
+        self.usedSingleRoundPhrasingWarning = usedSingleRoundPhrasingWarning
+        self.stats = stats
+    }
+}
+
+public struct PlayerStats: Codable, Sendable, Equatable {
+    public var correctCount: Int = 0
+    public var incorrectCount: Int = 0
+    public var buzzWins: Int = 0
+    public var earlyBuzzLockouts: Int = 0
+    public var fastestBuzzMs: Int?
+
+    public init() {}
+}
+
+// MARK: - Judging & AI Models
+
+public enum JudgeVerdict: String, Codable, Sendable {
+    case correct
+    case incorrect
+    case phrasingWarning = "phrasing_warning"
+    case needsMoreSpecific = "needs_more_specific"
+}
+
+public struct JudgeResult: Codable, Sendable, Equatable {
+    public var verdict: JudgeVerdict
+    public var confidence: Double
+    public var hostResponse: String
+    public var reasoning: String
+    public var transcript: String
+    public var usedFallback: Bool
+
+    public init(
+        verdict: JudgeVerdict,
+        confidence: Double,
+        hostResponse: String,
+        reasoning: String,
+        transcript: String,
+        usedFallback: Bool = false
+    ) {
+        self.verdict = verdict
+        self.confidence = confidence
+        self.hostResponse = hostResponse
+        self.reasoning = reasoning
+        self.transcript = transcript
+        self.usedFallback = usedFallback
+    }
+}
+
+// MARK: - Final Peril Submissions
+
+public struct FinalSubmission: Codable, Sendable, Equatable {
+    public var playerId: String
+    public var wager: Int?
+    public var responseText: String?
+    public var judgeResult: JudgeResult?
+    public var isRevealed: Bool
+
+    public init(
+        playerId: String,
+        wager: Int? = nil,
+        responseText: String? = nil,
+        judgeResult: JudgeResult? = nil,
+        isRevealed: Bool = false
+    ) {
+        self.playerId = playerId
+        self.wager = wager
+        self.responseText = responseText
+        self.judgeResult = judgeResult
+        self.isRevealed = isRevealed
+    }
+}
+
+// MARK: - Provider & Rule Configuration Enums
+
+public enum LLMProviderKind: String, Codable, CaseIterable, Sendable, Identifiable {
+    case gemini = "gemini"
+    case openai = "openai"
+    case anthropic = "anthropic"
+    case custom = "custom"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .gemini: return "Google Gemini"
+        case .openai: return "OpenAI"
+        case .anthropic: return "Anthropic Claude"
+        case .custom: return "Custom / Baseten"
+        }
+    }
+
+    public var defaultModel: String {
+        switch self {
+        case .gemini: return "gemini-helium"
+        case .openai: return "gpt-6.1-terra"
+        case .anthropic: return "claude-sonnet-5-6"
+        case .custom: return "meta-llama/Llama-3.3-70B-Instruct"
+        }
+    }
+
+    public var apiKeyURL: URL {
+        switch self {
+        case .gemini: return URL(string: "https://aistudio.google.com/apikey")!
+        case .openai: return URL(string: "https://platform.openai.com/api-keys")!
+        case .anthropic: return URL(string: "https://console.anthropic.com/settings/keys")!
+        case .custom: return URL(string: "https://app.baseten.co/settings/api_keys")!
+        }
+    }
+
+    public var apiKeyLinkLabel: String {
+        switch self {
+        case .gemini: return "Get Gemini Key (AI Studio) ↗"
+        case .openai: return "Get OpenAI Key ↗"
+        case .anthropic: return "Get Anthropic Key ↗"
+        case .custom: return "Get Baseten Key ↗"
+        }
+    }
+}
+
+public enum CustomAuthHeaderStyle: String, Codable, CaseIterable, Sendable, Identifiable {
+    case bearer = "bearer"
+    case apiKey = "api_key"
+    case xApiKey = "x_api_key"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .bearer: return "Authorization: Bearer <key>"
+        case .apiKey: return "Authorization: Api-Key <key> (Baseten Truss)"
+        case .xApiKey: return "x-api-key: <key>"
+        }
+    }
+
+    public func apply(key: String, to request: inout URLRequest) {
+        guard !key.isEmpty else { return }
+        switch self {
+        case .bearer:
+            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        case .apiKey:
+            request.setValue("Api-Key \(key)", forHTTPHeaderField: "Authorization")
+        case .xApiKey:
+            request.setValue(key, forHTTPHeaderField: "x-api-key")
+        }
+    }
+}
+
+public enum STTProviderKind: String, Codable, CaseIterable, Sendable, Identifiable {
+    case auto = "auto"
+    case custom = "custom"
+    case gemini = "gemini"
+    case openai = "openai"
+    case elevenLabs = "elevenlabs"
+    case appleSpeech = "apple_speech"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .auto: return "Auto (Fastest Configured)"
+        case .custom: return "Custom / Baseten Whisper"
+        case .gemini: return "Gemini Audio"
+        case .openai: return "OpenAI Transcribe"
+        case .elevenLabs: return "ElevenLabs Scribe"
+        case .appleSpeech: return "Apple On-Device Speech"
+        }
+    }
+}
+
+public enum QuestionStrictness: String, Codable, CaseIterable, Sendable, Identifiable {
+    case authentic = "authentic"
+    case strict = "strict"
+    case relaxed = "relaxed"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .authentic: return "Authentic (Warn in Single, Strict in Double & Final)"
+        case .strict: return "Strict (Always Require \"What is...\")"
+        case .relaxed: return "Relaxed (Factual Accuracy Only)"
+        }
+    }
+}
+
+public enum HostPersonaPreset: String, Codable, CaseIterable, Sendable, Identifiable {
+    case classic = "classic"
+    case ghost = "ghost"
+    case pirate = "pirate"
+    case rhyming = "rhyming"
+    case noir = "noir"
+    case shakespeare = "shakespeare"
+    case custom = "custom"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .classic: return "Classic Quizmaster"
+        case .ghost: return "Victorian Studio Ghost"
+        case .pirate: return "Cultured Pirate Captain"
+        case .rhyming: return "Always-Rhyming Host"
+        case .noir: return "1940s Noir Detective"
+        case .shakespeare: return "Elizabethan Bard"
+        case .custom: return "Custom Persona"
+        }
+    }
+
+    public var defaultName: String {
+        switch self {
+        case .classic: return "Alex"
+        case .ghost: return "Barnabas"
+        case .pirate: return "Captain Sterling"
+        case .rhyming: return "Evelyn Verse"
+        case .noir: return "Marlowe"
+        case .shakespeare: return "Lady Beatrice"
+        case .custom: return "Alex"
+        }
+    }
+
+    public var defaultBackground: String {
+        switch self {
+        case .classic:
+            return "A beloved veteran television quizmaster with decades behind the podium and effortless broadcast poise."
+        case .ghost:
+            return "A refined 19th-century Victorian phantom who has haunted Studio 10 for 130 years and insists on strict quiz-show etiquette from beyond the veil."
+        case .pirate:
+            return "A surprisingly scholarly Golden-Age pirate captain who traded cannonballs for trivia podiums and treats every dollar value like pieces of eight."
+        case .rhyming:
+            return "A razor-sharp primetime quizmaster who speaks exclusively in crisp, clever rhyming couplets while running a tight trivia broadcast."
+        case .noir:
+            return "A rain-soaked 1940s private eye who somehow ended up hosting a primetime trivia show in a dimly lit studio full of suspects."
+        case .shakespeare:
+            return "A witty Elizabethan stage impresario from the Globe Theatre hosting a high-stakes evening of royal trivia."
+        case .custom:
+            return "A charismatic primetime television quiz host with a distinct personal flair."
+        }
+    }
+
+    public var defaultPersonality: String {
+        switch self {
+        case .classic:
+            return "Warm, poised, dryly funny with quiet Canadian wit—understated raised-eyebrow charm, brisk pacing, never loud or corny."
+        case .ghost:
+            return "Dignified classic Jeopardy cadence with dry, slightly spooky Victorian wit, subtle spectral puns, and polite chills—never campy."
+        case .pirate:
+            return "Classic quizmaster poise blended with dry nautical banter, brief pirate turns of phrase ('aye', 'steady as she goes', 'plunder'), brisk and witty."
+        case .rhyming:
+            return "ALWAYS respond in a crisp, clever rhyming couplet (two short rhyming lines, 8-18 words total) while keeping classic Jeopardy host elegance."
+        case .noir:
+            return "Deadpan 1940s hardboiled detective cadence—terse, wry metaphors about clues, alibis, and long shots, delivered with smooth broadcast cool."
+        case .shakespeare:
+            return "Brisk, playful Elizabethan wit ('well struck', 'alas', 'forsooth') delivered with crisp game-show timing so rulings stay punchy."
+        case .custom:
+            return "Poised classic Jeopardy host style with dry wit and brisk, natural spoken delivery."
+        }
+    }
+}
+
+public struct HostProfile: Codable, Sendable, Equatable {
+    public var name: String
+    public var preset: HostPersonaPreset
+    public var background: String
+    public var personality: String
+    public var introEnabled: Bool
+
+    public init(
+        name: String = HostPersonaPreset.classic.defaultName,
+        preset: HostPersonaPreset = .classic,
+        background: String = HostPersonaPreset.classic.defaultBackground,
+        personality: String = HostPersonaPreset.classic.defaultPersonality,
+        introEnabled: Bool = true
+    ) {
+        self.name = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? preset.defaultName : name.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.preset = preset
+        self.background = background.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? preset.defaultBackground : background.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.personality = personality.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? preset.defaultPersonality : personality.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.introEnabled = introEnabled
+    }
+
+    /// Stable cache fingerprint so cached judge rulings & intros never leak between different host personas!
+    public var cacheSignature: String {
+        "\(preset.rawValue)|\(name.lowercased())|\(background.lowercased())|\(personality.lowercased())"
+    }
+
+    /// Handcrafted instant offline/fallback introduction tailored to the host's name and persona.
+    public func fallbackIntro(boardTitle: String) -> String {
+        switch preset {
+        case .classic:
+            return "Good evening, I'm \(name), and welcome to Peril! Tonight we're playing \(boardTitle). Let's take a look at our categories."
+        case .ghost:
+            return "Good evening, mortals. I'm \(name), your spectral host here in Studio Ten, and welcome to Peril! Let's conjure tonight's categories."
+        case .pirate:
+            return "Ahoy and good evening! I'm \(name), captain of this trivia vessel, and welcome aboard Peril! Let's chart tonight's categories."
+        case .rhyming:
+            return "Good evening, friends, I'm \(name) on the stage—welcome to Peril, let's turn the first page! Here are our categories."
+        case .noir:
+            return "It was a quiet night until the studio lights came on. I'm \(name), and this is Peril. Let's look over tonight's lineup of categories."
+        case .shakespeare:
+            return "Good morrow, noble players! I am \(name), master of tonight's revels on Peril! Behold our six fair categories."
+        case .custom:
+            return "Good evening, I'm \(name), and welcome to Peril! Tonight's board is \(boardTitle). Here are our categories."
+        }
+    }
+
+    public func fallbackDailyDoubleIntro(playerName: String, category: String, maxWager: Int) -> String {
+        switch preset {
+        case .classic:
+            return "Answer... Daily Double. \(playerName), the category is \(category). You can wager up to \(maxWager) dollars—how much will it be?"
+        case .ghost:
+            return "A chilling turn of fate—Daily Double in \(category)! \(playerName), you may risk up to \(maxWager) dollars from beyond. What's your wager?"
+        case .pirate:
+            return "Shiver me timbers—buried treasure! Daily Double in \(category), \(playerName). Up to \(maxWager) dollars in the chest. What'll you stake?"
+        case .rhyming:
+            return "A Daily Double in \(category) appears! \(playerName), risk up to \(maxWager) dollars—conquer your fears! What's your wager?"
+        case .noir:
+            return "Looks like you tripped a wire, \(playerName)—Daily Double in \(category). Up to \(maxWager) dollars on the table. How deep are you going?"
+        case .shakespeare:
+            return "Hark! A Daily Double in \(category)! \(playerName), thou mayst venture up to \(maxWager) dollars. Name thy wager!"
+        case .custom:
+            return "Daily Double in \(category)! \(playerName), you can risk up to \(maxWager) dollars. What's the wager?"
+        }
+    }
+
+    public func fallbackCorrectLine(playerName: String) -> String {
+        switch preset {
+        case .classic:
+            return ["That's it, \(playerName). Your board.", "Right you are, \(playerName).", "Yes—well played, \(playerName)."].randomElement()!
+        case .ghost:
+            return ["Spookily accurate, \(playerName). Your board.", "Spirited answer, \(playerName)—the board is yours.", "Right from beyond the veil, \(playerName)."].randomElement()!
+        case .pirate:
+            return ["Aye, dead on the mark, \(playerName). Your helm.", "Fair winds and fine trivia, \(playerName)—claim the board.", "Right you are, \(playerName)—the treasure is yours."].randomElement()!
+        case .rhyming:
+            return ["Right on the mark, \(playerName) brings the spark—pick your next clue!", "Clean and true, \(playerName), the points go to you!"].randomElement()!
+        case .noir:
+            return ["Case closed, \(playerName). The board's yours.", "Sharp eye, \(playerName)—that checks out."].randomElement()!
+        case .shakespeare:
+            return ["Well struck, \(playerName)! The board is thine.", "True indeed, \(playerName)—choose thy next clue."].randomElement()!
+        case .custom:
+            return ["That's it, \(playerName). Your board.", "Right you are, \(playerName)."].randomElement()!
+        }
+    }
+
+    public func fallbackIncorrectLine(playerName: String) -> String {
+        switch preset {
+        case .classic:
+            return ["Ooh, no—sorry, \(playerName).", "Not quite, \(playerName).", "Afraid not, \(playerName)."].randomElement()!
+        case .ghost:
+            return ["Alas, \(playerName)—that answer vanishes into thin air.", "Ooh, a ghostly miss, \(playerName)."].randomElement()!
+        case .pirate:
+            return ["Blast—off course, \(playerName).", "Nay, \(playerName), that one missed the harbor."].randomElement()!
+        case .rhyming:
+            return ["Oh, sorry \(playerName), that missed the beat—let's see who else can take the seat.", "Not quite right, \(playerName), tonight—who wants a shot?"].randomElement()!
+        case .noir:
+            return ["Cold trail, \(playerName). Sorry.", "Wrong suspect, \(playerName)."].randomElement()!
+        case .shakespeare:
+            return ["Alas, \(playerName), 'tis not the answer we seek.", "Nay, \(playerName)—fortune frowns upon that guess."].randomElement()!
+        case .custom:
+            return ["Ooh, no—sorry, \(playerName).", "Not quite, \(playerName)."].randomElement()!
+        }
+    }
+}
+
+public struct ElevenLabsVoice: Identifiable, Codable, Sendable, Equatable {
+    public let id: String
+    public let name: String
+    public let description: String
+    public let category: String?
+    public let accent: String?
+    public let gender: String?
+    public let previewURL: String?
+
+    public init(
+        id: String,
+        name: String,
+        description: String,
+        category: String? = nil,
+        accent: String? = nil,
+        gender: String? = nil,
+        previewURL: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.description = description
+        self.category = category
+        self.accent = accent
+        self.gender = gender
+        self.previewURL = previewURL
+    }
+
+    public var badgeSummary: String {
+        [accent, gender, category]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .map { $0.capitalized }
+            .joined(separator: " • ")
+    }
+
+    /// Popular ElevenLabs pre-made voice IDs tuned for classic & theatrical quiz hosting (male & female).
+    public static let recommendedPresets: [ElevenLabsVoice] = [
+        ElevenLabsVoice(id: "nPczCjzI2devNBz1zQrb", name: "Brian", description: "Smooth, reassuring, classic quiz-host warmth", category: "premade", accent: "American", gender: "Male"),
+        ElevenLabsVoice(id: "onwK4e9ZLuTAKqWW03F9", name: "Daniel", description: "Composed, resonant British broadcast authority", category: "premade", accent: "British", gender: "Male"),
+        ElevenLabsVoice(id: "JBFqnCBsd6RMkjVDRZzb", name: "George", description: "Warm, theatrical British narrator — great for Ghost, Pirate & Bard", category: "premade", accent: "British", gender: "Male"),
+        ElevenLabsVoice(id: "pNInz6obpgDQGcFmaJgB", name: "Adam", description: "Deep, clear primetime announcer cadence", category: "premade", accent: "American", gender: "Male"),
+        ElevenLabsVoice(id: "cjVigY5qzO86Huf0OWal", name: "Eric", description: "Approachable, crisp modern studio host", category: "premade", accent: "American", gender: "Male"),
+        ElevenLabsVoice(id: "Xb7hH8MSUJpSbSDYk0k2", name: "Alice", description: "Confident, articulate British presenter — sharp & poised", category: "premade", accent: "British", gender: "Female"),
+        ElevenLabsVoice(id: "XrExE9yKIg1WjnnlVkGX", name: "Matilda", description: "Warm, upbeat American host with natural sparkle", category: "premade", accent: "American", gender: "Female"),
+        ElevenLabsVoice(id: "XB0fDUnXU5powFXDhCwa", name: "Charlotte", description: "Velvety, mysterious cadence — ideal for Noir & Victorian Ghost", category: "premade", accent: "Swedish-English", gender: "Female")
+    ]
+}

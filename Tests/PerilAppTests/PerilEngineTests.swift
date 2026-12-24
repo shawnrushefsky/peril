@@ -1,0 +1,638 @@
+import AppKit
+import SwiftUI
+import XCTest
+@testable import PerilApp
+
+final class PerilEngineTests: XCTestCase {
+
+    // MARK: - Bundled Boards Integrity
+
+    func testBundledBoardsHaveFullClassicStructure() {
+        let boards = BundledBoards.all()
+        XCTAssertGreaterThanOrEqual(boards.count, 2)
+
+        for board in boards {
+            XCTAssertEqual(board.singleRound.count, 6, "\(board.title) single round should have 6 categories")
+            XCTAssertEqual(board.doubleRound.count, 6, "\(board.title) double round should have 6 categories")
+            XCTAssertEqual(board.totalClueCount, 61, "\(board.title) should have 61 total clues")
+
+            let singleDD = board.singleRound.flatMap(\.clues).filter(\.isDailyDouble).count
+            let doubleDD = board.doubleRound.flatMap(\.clues).filter(\.isDailyDouble).count
+            XCTAssertEqual(singleDD, 1, "\(board.title) should have 1 Daily Double in Single Peril")
+            XCTAssertEqual(doubleDD, 2, "\(board.title) should have 2 Daily Doubles in Double Peril")
+            XCTAssertFalse(board.finalClue.prompt.isEmpty)
+            XCTAssertFalse(board.finalClue.answer.isEmpty)
+
+            // Ensure no leftover draft phrasing in clues
+            for clue in board.singleRound.flatMap(\.clues) + board.doubleRound.flatMap(\.clues) {
+                XCTAssertFalse(clue.prompt.contains("No—"), "Draft text found in clue: \(clue.prompt)")
+            }
+        }
+    }
+
+    // MARK: - Voice Board Selection Parser (Including Shorthand!)
+
+    func testVoiceClueSelectionParsesNaturalSpeechAndShorthand() {
+        let board = BundledBoards.openingNightBoard()
+        let parser = VoiceCommandParser()
+        let cats = board.singleRound
+
+        let m1 = parser.parseClueLocally(transcript: "World Capitals for 600", categories: cats, lastCategoryIndex: nil)
+        XCTAssertEqual(m1?.categoryIndex, 0)
+        XCTAssertEqual(m1?.clueIndex, 2) // $600
+
+        let m2 = parser.parseClueLocally(transcript: "I'll take Elementary Science for eight hundred please", categories: cats, lastCategoryIndex: nil)
+        XCTAssertEqual(m2?.categoryIndex, 1)
+        XCTAssertEqual(m2?.clueIndex, 3) // $800
+
+        let m3 = parser.parseClueLocally(transcript: "Same category for a thousand", categories: cats, lastCategoryIndex: 2)
+        XCTAssertEqual(m3?.categoryIndex, 2)
+        XCTAssertEqual(m3?.clueIndex, 4) // $1000
+
+        let m4 = parser.parseClueLocally(transcript: "Culinary Delights bottom", categories: cats, lastCategoryIndex: nil)
+        XCTAssertEqual(m4?.categoryIndex, 3)
+        XCTAssertEqual(m4?.clueIndex, 4)
+
+        // Shorthand: "World Capitals for 6" -> $600
+        let m5 = parser.parseClueLocally(transcript: "World Capitals for 6", categories: cats, lastCategoryIndex: nil)
+        XCTAssertEqual(m5?.categoryIndex, 0)
+        XCTAssertEqual(m5?.clueIndex, 2)
+
+        // Category number + dollar amount: "Category 2 for 400" -> cat index 1, $400
+        let m6 = parser.parseClueLocally(transcript: "Category 2 for 400", categories: cats, lastCategoryIndex: nil)
+        XCTAssertEqual(m6?.categoryIndex, 1)
+        XCTAssertEqual(m6?.clueIndex, 1)
+    }
+
+    func testVoiceClueSelectionSkipsUsedTiles() {
+        var cats = BundledBoards.openingNightBoard().singleRound
+        cats[0].clues[0].isUsed = true
+        let parser = VoiceCommandParser()
+
+        let alreadyUsed = parser.parseClueLocally(transcript: "World Capitals for 200", categories: cats, lastCategoryIndex: nil)
+        XCTAssertNil(alreadyUsed)
+
+        let openTile = parser.parseClueLocally(transcript: "World Capitals for 400", categories: cats, lastCategoryIndex: nil)
+        XCTAssertEqual(openTile?.categoryIndex, 0)
+        XCTAssertEqual(openTile?.clueIndex, 1)
+    }
+
+    // MARK: - Voice Wager Parser
+
+    func testVoiceWagerParserHandlesClassicPhrasesAndSpokenNumbers() {
+        let parser = VoiceCommandParser()
+
+        XCTAssertEqual(parser.parseWagerLocally(transcript: "Let's make it a true Daily Double!", minWager: 5, maxWager: 2400), 2400)
+        XCTAssertEqual(parser.parseWagerLocally(transcript: "I'll go all in", minWager: 5, maxWager: 1600), 1600)
+        XCTAssertEqual(parser.parseWagerLocally(transcript: "Twelve hundred dollars", minWager: 5, maxWager: 2000), 1200)
+        XCTAssertEqual(parser.parseWagerLocally(transcript: "One thousand five hundred", minWager: 5, maxWager: 2000), 1500)
+        XCTAssertEqual(parser.parseWagerLocally(transcript: "I wager $850", minWager: 5, maxWager: 2000), 850)
+        XCTAssertEqual(parser.parseWagerLocally(transcript: "Five thousand", minWager: 5, maxWager: 1000), 1000) // clamped
+        XCTAssertEqual(parser.parseWagerLocally(transcript: "Half", minWager: 5, maxWager: 1000), 500)
+    }
+
+    // MARK: - Local Answer Judging & Question Form Rules
+
+    func testJudgeServiceAuthenticQuestionFormRules() {
+        let judge = JudgeService()
+
+        let r1 = judge.evaluateLocally(
+            expectedAnswer: "Paris",
+            acceptableAnswers: [],
+            playerName: "Sam",
+            playerTranscript: "What is Paris?",
+            round: .single,
+            strictness: .authentic,
+            playerAlreadyUsedWarning: false
+        )
+        XCTAssertEqual(r1.verdict, .correct)
+
+        let r2 = judge.evaluateLocally(
+            expectedAnswer: "Paris",
+            acceptableAnswers: [],
+            playerName: "Sam",
+            playerTranscript: "Paris",
+            round: .single,
+            strictness: .authentic,
+            playerAlreadyUsedWarning: false
+        )
+        XCTAssertEqual(r2.verdict, .phrasingWarning)
+
+        let r3 = judge.evaluateLocally(
+            expectedAnswer: "Paris",
+            acceptableAnswers: [],
+            playerName: "Sam",
+            playerTranscript: "Paris",
+            round: .double,
+            strictness: .authentic,
+            playerAlreadyUsedWarning: false
+        )
+        XCTAssertEqual(r3.verdict, .incorrect)
+
+        let r4 = judge.evaluateLocally(
+            expectedAnswer: "Alan Turing",
+            acceptableAnswers: ["Turing"],
+            playerName: "Sam",
+            playerTranscript: "Who is Turing?",
+            round: .double,
+            strictness: .strict,
+            playerAlreadyUsedWarning: true
+        )
+        XCTAssertEqual(r4.verdict, .correct)
+    }
+
+    // MARK: - Game Engine Flow, Room Reset, Board Control & Daily Double
+
+    @MainActor
+    func testGameEngineFlowAndRoomResetHook() {
+        let settings = SettingsStore()
+        settings.hostVoiceEnabled = false
+        settings.soundEffectsEnabled = false
+
+        let engine = GameEngine(settings: settings, initialBoard: BundledBoards.openingNightBoard())
+        var roomCodeChangedCalls = 0
+        engine.onRoomCodeChanged = { roomCodeChangedCalls += 1 }
+
+        let p1 = try! engine.registerOrReconnectPlayer(existingId: nil, name: "Alice", colorHex: nil, signatureDataURL: nil).get()
+        let p2 = try! engine.registerOrReconnectPlayer(existingId: nil, name: "Bob", colorHex: nil, signatureDataURL: nil).get()
+
+        XCTAssertEqual(engine.players.count, 2)
+        XCTAssertEqual(engine.selectingPlayerId, p1.id)
+
+        // Host can transfer board control cleanly
+        engine.hostGiveBoardControl(toPlayerId: p2.id)
+        XCTAssertEqual(engine.selectingPlayerId, p2.id)
+
+        engine.startGame()
+        XCTAssertEqual(engine.phase, .roundIntro)
+
+        engine.skipRoundIntro()
+        XCTAssertEqual(engine.phase, .board)
+
+        // Select regular clue (World Capitals $200)
+        engine.selectClue(categoryIndex: 0, clueIndex: 0, byPlayerId: p1.id)
+        XCTAssertEqual(engine.phase, .clueReading)
+
+        // Early buzz triggers 250ms lockout stat
+        engine.handleBuzz(playerId: p2.id)
+        XCTAssertEqual(engine.player(id: p2.id)?.stats.earlyBuzzLockouts, 1)
+
+        // Open buzzers & allow p1 to buzz in
+        engine.hostForceOpenBuzzers()
+        XCTAssertEqual(engine.phase, .buzzersOpen)
+
+        engine.handleBuzz(playerId: p1.id)
+        XCTAssertEqual(engine.phase, .playerAnswering)
+        XCTAssertEqual(engine.activeClue?.activeBuzzerPlayerId, p1.id)
+
+        // Return to board and hit the Single Peril Daily Double (cat 1, clue 3)
+        engine.hostReturnToBoard()
+        engine.selectClue(categoryIndex: 1, clueIndex: 3, byPlayerId: p1.id)
+        XCTAssertEqual(engine.phase, .dailyDoubleIntro)
+        XCTAssertEqual(engine.currentMaxDailyDoubleWager, 1000)
+
+        engine.submitDailyDoubleWager(playerId: p1.id, wager: 1000)
+        XCTAssertEqual(engine.activeClue?.effectiveWager, 1000)
+        XCTAssertEqual(engine.phase, .clueReading)
+
+        // Reset to lobby notifies server to refresh QR / join URLs
+        engine.resetToLobby(keepPlayers: true)
+        XCTAssertEqual(engine.phase, .lobby)
+        XCTAssertEqual(roomCodeChangedCalls, 1)
+    }
+
+    // MARK: - WebSocket RFC 6455 Handshake Verification
+
+    func testWebSocketAcceptHashMatchesRFC6455Vector() {
+        let accept = ClientConnection.computeWebSocketAccept(key: "dGhlIHNhbXBsZSBub25jZQ==")
+        XCTAssertEqual(accept, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+    }
+
+    @MainActor
+    func testTVBoardViewLaysOutCleanlyAt1080p() {
+        let settings = SettingsStore()
+        settings.hostVoiceEnabled = false
+        settings.soundEffectsEnabled = false
+        let engine = GameEngine(settings: settings, initialBoard: BundledBoards.openingNightBoard())
+        engine.joinURL = "https://192.168.1.42:8443/?code=\(engine.roomCode)"
+
+        let hosting = NSHostingController(rootView: TVBoardView(engine: engine))
+        hosting.sizingOptions = []
+        hosting.view.frame = NSRect(x: 0, y: 0, width: 1920, height: 1080)
+        hosting.view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(hosting.view.frame.width, 1920)
+        XCTAssertEqual(hosting.view.frame.height, 1080)
+    }
+
+    // MARK: - Open Trivia Parsers & Filters
+
+    func testOpenResponseFilterRejectsMultipleChoiceAndTrueFalse() {
+        XCTAssertTrue(OpenTriviaService.isPlayableOpenResponse(prompt: "Which planet is closest to the Sun?", answer: "Mercury"))
+        XCTAssertFalse(OpenTriviaService.isPlayableOpenResponse(prompt: "Which of the following is NOT a noble gas?", answer: "Oxygen"))
+        XCTAssertFalse(OpenTriviaService.isPlayableOpenResponse(prompt: "Which of these rivers flows north?", answer: "Nile"))
+        XCTAssertFalse(OpenTriviaService.isPlayableOpenResponse(prompt: "The Earth orbits the Sun.", answer: "True"))
+    }
+
+    func testOpenTDBBase64AndTheTriviaAPIParsers() throws {
+        // Base64-encoded OpenTDB payload
+        let catB64 = Data("Science: Computers".utf8).base64EncodedString()
+        let qB64 = Data("What does CPU stand for in computing?".utf8).base64EncodedString()
+        let aB64 = Data("Central Processing Unit".utf8).base64EncodedString()
+        let diffB64 = Data("easy".utf8).base64EncodedString()
+        let openTDBJSON = """
+        {"response_code":0,"results":[{"category":"\(catB64)","difficulty":"\(diffB64)","question":"\(qB64)","correct_answer":"\(aB64)"}]}
+        """.data(using: .utf8)!
+
+        let parsedTDB = try OpenTriviaService.parseOpenTDBJSON(openTDBJSON)
+        XCTAssertEqual(parsedTDB.count, 1)
+        XCTAssertEqual(parsedTDB[0].category, "COMPUTERS")
+        XCTAssertEqual(parsedTDB[0].answer, "Central Processing Unit")
+        XCTAssertEqual(parsedTDB[0].difficultyRank, 1)
+        XCTAssertEqual(parsedTDB[0].prompt, "CPU stands for this in computing.")
+
+        // The Trivia API v2 payload
+        let triviaAPIJSON = """
+        [{"category":"science","correctAnswer":"Mars","question":{"text":"Which planet is known as the Red Planet?"},"difficulty":"easy"},
+         {"category":"science","correctAnswer":"Gold","question":{"text":"Which of the following is a precious metal?"},"difficulty":"easy"}]
+        """.data(using: .utf8)!
+        let parsedV2 = try OpenTriviaService.parseTheTriviaAPIJSON(triviaAPIJSON)
+        XCTAssertEqual(parsedV2.count, 1) // Second item filtered out for "Which of the following"
+        XCTAssertEqual(parsedV2[0].answer, "Mars")
+        XCTAssertEqual(parsedV2[0].prompt, "This planet is known as the Red Planet.")
+    }
+
+    func testJeopardyStyleClueConverter() {
+        XCTAssertEqual(
+            OpenTriviaService.toJeopardyClue("Which planet is known as the Red Planet?"),
+            "This planet is known as the Red Planet."
+        )
+        XCTAssertEqual(
+            OpenTriviaService.toJeopardyClue("Who painted the Mona Lisa?"),
+            "This person painted the Mona Lisa."
+        )
+        XCTAssertEqual(
+            OpenTriviaService.toJeopardyClue("Who was the first President of the United States?"),
+            "This person was the first President of the United States."
+        )
+        XCTAssertEqual(
+            OpenTriviaService.toJeopardyClue("What is the capital of Brazil?"),
+            "This city is the capital of Brazil."
+        )
+        XCTAssertEqual(
+            OpenTriviaService.toJeopardyClue("What does HTTP stand for?"),
+            "HTTP stands for this."
+        )
+        XCTAssertEqual(
+            OpenTriviaService.toJeopardyClue("Where is Mount Kilimanjaro located?"),
+            "Mount Kilimanjaro is located here."
+        )
+        XCTAssertEqual(
+            OpenTriviaService.toJeopardyClue("In what year was the Declaration of Independence signed?"),
+            "The Declaration of Independence was signed in this year."
+        )
+        XCTAssertEqual(
+            OpenTriviaService.toJeopardyClue("In what year did the Titanic sink?"),
+            "This is the year the Titanic sank."
+        )
+        XCTAssertEqual(
+            OpenTriviaService.toJeopardyClue("Which country did the Statue of Liberty come from?"),
+            "The Statue of Liberty came from this country."
+        )
+        XCTAssertEqual(
+            OpenTriviaService.toJeopardyClue("How many bones are in the human body?"),
+            "There are this many bones in the human body."
+        )
+        XCTAssertEqual(
+            OpenTriviaService.toJeopardyClue("How many sides does a hexagon have?"),
+            "A hexagon has this many sides."
+        )
+        // Already declarative Jeopardy clues must stay completely untouched
+        let existing = "Named for a Norse thunder god, this fourth day of the week sits between Wednesday and Friday."
+        XCTAssertEqual(OpenTriviaService.toJeopardyClue(existing), existing)
+    }
+
+    func testOpenTriviaQAAndJeopardyTSVParsers() throws {
+        let qaSample = """
+        #Q What is the chemical symbol for Iron?
+        ^ Fe
+        A Fe
+        B Ir
+        C In
+
+        #Q Who painted the Mona Lisa?
+        ^ Leonardo da Vinci
+        A Michelangelo
+        B Leonardo da Vinci
+        """
+        let qaItems = OpenTriviaService.parseOpenTriviaQAText(qaSample, categoryTitle: "GENERAL")
+        XCTAssertEqual(qaItems.count, 2)
+        XCTAssertEqual(qaItems[0].answer, "Fe")
+        XCTAssertEqual(qaItems[1].answer, "Leonardo da Vinci")
+
+        // Assemble a full 61-clue board from synthetic open buckets
+        var buckets: [String: [OpenClueItem]] = [:]
+        for c in 1...13 {
+            buckets["CAT \(c)"] = (1...6).map { i in
+                OpenClueItem(category: "CAT \(c)", prompt: "Open trivia prompt number \(i) for category \(c).", answer: "Answer \(c)-\(i)", difficultyRank: (i % 3) + 1)
+            }
+        }
+        let board = try OpenTriviaService.assembleBoard(from: buckets, title: "Open Mix", description: "Test", difficulty: "Classic", idPrefix: "test")
+        XCTAssertEqual(board.singleRound.count, 6)
+        XCTAssertEqual(board.doubleRound.count, 6)
+        XCTAssertEqual(board.totalClueCount, 61)
+    }
+
+    func testQuestionBankRelevanceAndOfflineBankBoardGeneration() async throws {
+        var bank: [BankClue] = []
+        let themes = ["SPACE", "HISTORY", "SCIENCE", "MOVIES", "MUSIC", "GEOGRAPHY", "LITERATURE", "SPORTS", "FOOD", "ART", "TECH", "MYTHOLOGY", "NATURE"]
+        for cat in themes {
+            for i in 1...6 {
+                bank.append(BankClue(
+                    id: "\(cat.lowercased())-\(i)",
+                    source: "TestBank",
+                    category: cat,
+                    prompt: "Verified trivia fact #\(i) about \(cat.lowercased()) and exploration.",
+                    answer: "Verified \(cat) \(i)",
+                    difficultyRank: (i % 3) + 1
+                ))
+            }
+        }
+
+        // Theme matching should prioritize SPACE clues near the top
+        let candidates = QuestionBankStore.selectCandidates(from: bank, theme: "Space", difficulty: "Classic", limit: 100)
+        XCTAssertTrue(candidates.prefix(10).contains(where: { $0.category == "SPACE" }))
+
+        // Offline Bank-Only generation should build a valid 61-clue board with zero LLM config
+        let generator = BoardGeneratorService()
+        let board = try await generator.generateBoard(
+            theme: "Space & Science",
+            difficulty: "Classic",
+            extraInstructions: "",
+            mode: .bankOnly,
+            bankCandidates: candidates,
+            config: nil
+        ) { _ in }
+        XCTAssertEqual(board.singleRound.count, 6)
+        XCTAssertEqual(board.doubleRound.count, 6)
+        XCTAssertEqual(board.totalClueCount, 61)
+    }
+
+    @MainActor
+    func testAllStudioSoundCuesSynthesizeValidWAV() {
+        let engine = SoundEffectsEngine()
+        for cue in SoundCue.allCases {
+            let wav = engine.synthesizeWAV(for: cue)
+            XCTAssertGreaterThan(wav.count, 44, "WAV for \(cue.rawValue) should contain audio samples")
+            XCTAssertEqual(String(data: wav.prefix(4), encoding: .ascii), "RIFF", "WAV for \(cue.rawValue) must have RIFF header")
+        }
+    }
+
+    func testCustomBasetenEndpointsAuthAndThinkTagStripping() throws {
+        // Baseten Model API base URL -> /chat/completions
+        let u1 = try LLMClient.resolveChatCompletionsURL(from: "https://inference.baseten.co/v1")
+        XCTAssertEqual(u1.absoluteString, "https://inference.baseten.co/v1/chat/completions")
+
+        // Baseten Dedicated Truss sync endpoint preserved cleanly
+        let u2 = try LLMClient.resolveChatCompletionsURL(from: "https://model-abc123.api.baseten.co/environments/production/sync/v1")
+        XCTAssertEqual(u2.absoluteString, "https://model-abc123.api.baseten.co/environments/production/sync/v1/chat/completions")
+
+        // Full URL preserved
+        let u3 = try LLMClient.resolveChatCompletionsURL(from: "https://inference.baseten.co/v1/chat/completions")
+        XCTAssertEqual(u3.absoluteString, "https://inference.baseten.co/v1/chat/completions")
+
+        // Custom STT URL normalization
+        let sttURL = try STTService.resolveTranscriptionURL(from: "https://model-wsp.api.baseten.co/environments/production/sync/v1")
+        XCTAssertEqual(sttURL.absoluteString, "https://model-wsp.api.baseten.co/environments/production/sync/v1/audio/transcriptions")
+
+        // Auth header styles (Bearer vs Baseten Truss Api-Key)
+        var req = URLRequest(url: u2)
+        CustomAuthHeaderStyle.apiKey.apply(key: "bt_secret", to: &req)
+        XCTAssertEqual(req.value(forHTTPHeaderField: "Authorization"), "Api-Key bt_secret")
+
+        // Reasoning model <think>...</think> stripping
+        let raw = "<think>Checking Paris...</think>\n```json\n{\"verdict\":\"correct\"}\n```"
+        XCTAssertEqual(LLMClient.extractJSON(from: raw), "{\"verdict\":\"correct\"}")
+
+        // Gemini thinking parts (`thought: true`) must be skipped so visible JSON parses cleanly
+        let geminiThinkingPayload = """
+        {
+          "candidates": [{
+            "finishReason": "STOP",
+            "content": {
+              "role": "model",
+              "parts": [
+                {"thought": true, "text": "The user sent Ping; I should reply with JSON."},
+                {"text": "{\\"ok\\": true, \\"message\\": \\"Ready for Peril!\\"}"}
+              ]
+            }
+          }]
+        }
+        """.data(using: .utf8)!
+        let parsedGemini = try LLMClient.parseGeminiText(data: geminiThinkingPayload)
+        XCTAssertEqual(parsedGemini, "{\"ok\": true, \"message\": \"Ready for Peril!\"}")
+
+        // Gemini MAX_TOKENS with missing parts surfaces clear finishReason diagnostic
+        let starvedPayload = """
+        {"candidates":[{"finishReason":"MAX_TOKENS","content":{"role":"model"}}]}
+        """.data(using: .utf8)!
+        XCTAssertThrowsError(try LLMClient.parseGeminiText(data: starvedPayload)) { err in
+            XCTAssertTrue(err.localizedDescription.contains("MAX_TOKENS"))
+        }
+    }
+
+    // MARK: - Pre-Translated Offline Bank & Lazy Generative Caching
+
+    @MainActor
+    func testBundledOfflineBankLoadsPreTranslatedCluesAndDealsNonRepeatingBoards() throws {
+        let bankURL = QuestionBankStore.bundledBankURL()
+        XCTAssertNotNil(bankURL, "bundled_trivia_bank.json should be bundled as a module resource")
+
+        let data = try Data(contentsOf: bankURL!)
+        let clues = try JSONDecoder().decode([BankClue].self, from: data)
+        XCTAssertGreaterThan(clues.count, 5000, "Pre-translated offline bank should contain 5,000+ clues")
+        XCTAssertTrue(clues.allSatisfy { !$0.prompt.contains("?") }, "All offline bank clues should be Jeopardy declarative statements")
+
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("peril-bank-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let settings = SettingsStore()
+        let bankStore = QuestionBankStore(settings: settings, storageDirectory: tmpDir)
+        XCTAssertGreaterThan(bankStore.totalCount, 5000)
+
+        let deal1 = try bankStore.dealFreshOfflineBoard()
+        XCTAssertEqual(deal1.board.totalClueCount, 61)
+        XCTAssertEqual(deal1.dealtIds.count, 61)
+
+        let deal2 = try bankStore.dealFreshOfflineBoard()
+        XCTAssertEqual(deal2.board.totalClueCount, 61)
+        XCTAssertTrue(Set(deal1.dealtIds).isDisjoint(with: Set(deal2.dealtIds)), "Consecutive offline deals should not repeat clues")
+    }
+
+    func testLazyTTSAndGenerativeCachesPersistAcrossRestarts() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("peril-cache-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+
+        // 1. TTS cache key matches normalized whitespace and differs per host voice
+        let voiceA = TTSConfig(apiKey: "test", voiceId: "voiceA", modelId: "eleven_flash_v2_5", stability: 0.58, similarityBoost: 0.78, style: 0.25, cacheDirectory: tmpDir)
+        let voiceB = TTSConfig(apiKey: "test", voiceId: "voiceB", modelId: "eleven_flash_v2_5", stability: 0.58, similarityBoost: 0.78, style: 0.25, cacheDirectory: tmpDir)
+
+        XCTAssertEqual(
+            ElevenLabsService.cacheHash(text: "This planet is known as the Red Planet.", config: voiceA),
+            ElevenLabsService.cacheHash(text: "  This planet is known as   the Red Planet. \n", config: voiceA)
+        )
+        XCTAssertNotEqual(
+            ElevenLabsService.cacheHash(text: "This planet is known as the Red Planet.", config: voiceA),
+            ElevenLabsService.cacheHash(text: "This planet is known as the Red Planet.", config: voiceB)
+        )
+
+        // Write fake cached MP3 clip and verify cache lookup + stats + clear
+        let clipURL = ElevenLabsService.cacheURL(for: "This planet is known as the Red Planet.", config: voiceA)
+        try Data(repeating: 0xAB, count: 512).write(to: clipURL)
+        XCTAssertTrue(ElevenLabsService.hasCachedAudio(for: "This planet is known as the Red Planet.", config: voiceA))
+        XCTAssertEqual(ElevenLabsService.cacheStats(in: tmpDir).clipCount, 1)
+        ElevenLabsService.clearCache(in: tmpDir)
+        XCTAssertEqual(ElevenLabsService.cacheStats(in: tmpDir).clipCount, 0)
+
+        // 2. Persistent GenerativeCache personalizes cached judge verdicts across players & reloads from disk
+        let cache1 = GenerativeCache(directory: tmpDir)
+        let jKey = cache1.judgeKey(
+            provider: .gemini,
+            model: "gemini-helium",
+            cluePrompt: "This city is the capital of France.",
+            expectedAnswer: "Paris",
+            acceptableAnswers: [],
+            playerTranscript: "What is Paris?",
+            round: .single,
+            strictness: .authentic,
+            playerAlreadyUsedWarning: false
+        )
+        let original = JudgeResult(
+            verdict: .correct,
+            confidence: 0.99,
+            hostResponse: "Paris it is, Alice. Your board.",
+            reasoning: "Exact match.",
+            transcript: "What is Paris?",
+            usedFallback: false
+        )
+        cache1.storeJudge(key: jKey, result: original, playerName: "Alice")
+        cache1.storePolishedClue(rawKey: "Which planet is red?", polishedPrompt: "This rusty fourth planet from the Sun is known as the Red Planet.")
+
+        // Simulate app restart by loading a fresh GenerativeCache pointing at the same folder
+        let cache2 = GenerativeCache(directory: tmpDir)
+        let hit = cache2.lookupJudge(key: jKey, playerName: "Bob", transcript: "What is Paris?")
+        XCTAssertEqual(hit?.verdict, .correct)
+        XCTAssertEqual(hit?.hostResponse, "Paris it is, Bob. Your board.")
+        XCTAssertEqual(
+            cache2.lookupPolishedClue(rawKey: "Which planet is red?"),
+            "This rusty fourth planet from the Sun is known as the Red Planet."
+        )
+    }
+
+    func testTLSIdentityLoadsInMemoryWithoutKeychain() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("peril-tls-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+
+        let bundle = TLSManager.loadOrCreateTLSIdentity(directory: tmpDir, lanIP: "127.0.0.1")
+        XCTAssertNotNil(bundle, "Self-signed TLS identity should load cleanly into memory")
+        XCTAssertEqual(bundle?.ipAddress, "127.0.0.1")
+    }
+
+    func testHostPersonasFastJudgingAndStudioAudioPackSpecs() async throws {
+        // 1. Every persona preset produces distinct cache signatures and introduces itself by name
+        let pirate = HostProfile(name: "Captain Blackbeard", preset: .pirate, background: HostPersonaPreset.pirate.defaultBackground, personality: HostPersonaPreset.pirate.defaultPersonality, introEnabled: true)
+        let ghost = HostProfile(name: "Lady Eleanor", preset: .ghost, background: HostPersonaPreset.ghost.defaultBackground, personality: HostPersonaPreset.ghost.defaultPersonality, introEnabled: true)
+        let rhymer = HostProfile(name: "Evelyn Verse", preset: .rhyming, background: HostPersonaPreset.rhyming.defaultBackground, personality: HostPersonaPreset.rhyming.defaultPersonality, introEnabled: true)
+
+        XCTAssertTrue(pirate.fallbackIntro(boardTitle: "Classic").contains("Captain Blackbeard"))
+        XCTAssertTrue(ghost.fallbackIntro(boardTitle: "Classic").contains("Lady Eleanor"))
+        XCTAssertTrue(rhymer.fallbackIntro(boardTitle: "Classic").contains("Evelyn Verse"))
+        XCTAssertNotEqual(pirate.cacheSignature, ghost.cacheSignature)
+
+        // 2. Instant exact-match fast judging resolves immediately in character without calling any external LLM
+        let judge = JudgeService()
+        let fastResult = await judge.evaluateAnswer(
+            category: "WORLD CAPITALS",
+            cluePrompt: "This city is the capital of France.",
+            expectedAnswer: "Paris",
+            acceptableAnswers: [],
+            playerName: "Sam",
+            playerTranscript: "What is Paris?",
+            round: .single,
+            strictness: .authentic,
+            playerAlreadyUsedWarning: false,
+            hostProfile: pirate,
+            fastExactMatchEnabled: true,
+            llmConfig: nil
+        )
+        XCTAssertEqual(fastResult.verdict, .correct)
+        XCTAssertEqual(fastResult.reasoning, "Instant exact match.")
+        XCTAssertTrue(fastResult.hostResponse.contains("Sam"))
+
+        // 3. StudioAudioGenerator covers all 11 Jeopardy SFX + music tracks and caches cleanly
+        XCTAssertEqual(StudioAudioGenerator.studioPackSpecs.count, 11)
+        XCTAssertEqual(StudioAudioGenerator.studioPackSpecs.filter(\.isMusic).count, 2)
+
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("peril-sfx-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        XCTAssertFalse(StudioAudioGenerator.hasCachedCustomAudio(for: .dailyDouble, in: tmpDir))
+        try Data([0x01, 0x02]).write(to: StudioAudioGenerator.cachedFileURL(for: .dailyDouble, in: tmpDir))
+        XCTAssertTrue(StudioAudioGenerator.hasCachedCustomAudio(for: .dailyDouble, in: tmpDir))
+        StudioAudioGenerator.removeCustomAudio(for: .dailyDouble, in: tmpDir)
+        XCTAssertFalse(StudioAudioGenerator.hasCachedCustomAudio(for: .dailyDouble, in: tmpDir))
+    }
+
+    func testWordplayCategoryRuleIntroductions() {
+        // Explicit bundled category ("PER"-FECT WORDS)
+        let board = BundledBoards.openingNightBoard()
+        let perCat = board.singleRound[5]
+        XCTAssertTrue(perCat.spokenIntroduction.contains("P, E, R"))
+
+        // Auto-inferred quoted-letter category (contains vs starts with)
+        let catWords = TriviaCategory(
+            title: "\"CAT\" WALK",
+            clues: [
+                Clue(value: 200, prompt: "A list of items.", answer: "Catalog"),
+                Clue(value: 400, prompt: "A medieval siege engine.", answer: "Catapult"),
+                Clue(value: 600, prompt: "A sudden disaster.", answer: "Catastrophe"),
+                Clue(value: 800, prompt: "An underground burial chamber.", answer: "Catacomb"),
+                Clue(value: 1000, prompt: "A school of fish or quick jump.", answer: "Category")
+            ]
+        )
+        XCTAssertEqual(catWords.resolvedRuleNote, "Each correct response begins with the letters C, A, T.")
+
+        let containsCat = TriviaCategory(
+            title: "HIDDEN \"ANT\"",
+            clues: [
+                Clue(value: 200, prompt: "A large black cat.", answer: "Panther"),
+                Clue(value: 400, prompt: "A national song.", answer: "Anthem"),
+                Clue(value: 600, prompt: "A very large mammal.", answer: "Elephant")
+            ]
+        )
+        XCTAssertEqual(containsCat.resolvedRuleNote, "Each correct response contains the letters A, N, T.")
+
+        let endsCat = TriviaCategory(
+            title: "\"ANT\" FINISH",
+            clues: [
+                Clue(value: 200, prompt: "A very large mammal.", answer: "Elephant"),
+                Clue(value: 400, prompt: "A leafy green.", answer: "Plant"),
+                Clue(value: 600, prompt: "A huge person.", answer: "Giant")
+            ]
+        )
+        XCTAssertEqual(endsCat.resolvedRuleNote, "Each correct response ends with the letters A, N, T.")
+
+        let beforeAfter = TriviaCategory(title: "BEFORE & AFTER", clues: [])
+        XCTAssertNotNil(beforeAfter.resolvedRuleNote)
+
+        let fourLetters = TriviaCategory(title: "4-LETTER WORDS", clues: [])
+        XCTAssertEqual(fourLetters.resolvedRuleNote, "Every correct response is a 4-letter word.")
+
+        // Standard categories stay clean with no redundant note
+        let normal = TriviaCategory(title: "WORLD CAPITALS", clues: [])
+        XCTAssertNil(normal.resolvedRuleNote)
+        XCTAssertEqual(normal.spokenIntroduction, "WORLD CAPITALS")
+    }
+}

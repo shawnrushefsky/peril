@@ -1,0 +1,370 @@
+import Foundation
+import SwiftUI
+
+private struct PersistedSettings: Codable {
+    var llmProvider: String?
+    var geminiAPIKey: String?
+    var geminiModel: String?
+    var openAIAPIKey: String?
+    var openAIModel: String?
+    var anthropicAPIKey: String?
+    var anthropicModel: String?
+    var customLLMBaseURL: String?
+    var customLLMAPIKey: String?
+    var customLLMModel: String?
+    var customLLMAuthStyle: String?
+
+    var sttProvider: String?
+    var openAISTTModel: String?
+    var elevenLabsSTTModel: String?
+    var customSTTEndpointURL: String?
+    var customSTTAPIKey: String?
+    var customSTTModel: String?
+    var customSTTAuthStyle: String?
+
+    var elevenLabsAPIKey: String?
+    var elevenLabsVoiceId: String?
+    var elevenLabsModelId: String?
+    var voiceStability: Double?
+    var voiceSimilarityBoost: Double?
+    var voiceStyle: Double?
+    var hostVoiceEnabled: Bool?
+
+    var hostName: String?
+    var hostPersonaPreset: String?
+    var hostBackground: String?
+    var hostPersonality: String?
+    var hostIntroEnabled: Bool?
+    var fastJudgingEnabled: Bool?
+
+    var questionStrictness: String?
+    var buzzerLockoutMs: Int?
+    var answerTimeSeconds: Int?
+    var buzzWindowSeconds: Int?
+    var finalPerilSeconds: Int?
+    var soundEffectsEnabled: Bool?
+    var lobbyMusicEnabled: Bool?
+    var sfxVolume: Double?
+    var musicVolume: Double?
+    var maxPlayers: Int?
+
+    var httpPort: Int?
+    var httpsPort: Int?
+    var customPublicURL: String?
+}
+
+@MainActor
+public final class SettingsStore: ObservableObject {
+    private var isBootstrapping = true
+
+    // MARK: - LLM Settings
+    @Published public var llmProvider: LLMProviderKind { didSet { save() } }
+    @Published public var geminiAPIKey: String { didSet { save() } }
+    @Published public var geminiModel: String { didSet { save() } }
+    @Published public var openAIAPIKey: String { didSet { save() } }
+    @Published public var openAIModel: String { didSet { save() } }
+    @Published public var anthropicAPIKey: String { didSet { save() } }
+    @Published public var anthropicModel: String { didSet { save() } }
+    @Published public var customLLMBaseURL: String { didSet { save() } }
+    @Published public var customLLMAPIKey: String { didSet { save() } }
+    @Published public var customLLMModel: String { didSet { save() } }
+    @Published public var customLLMAuthStyle: CustomAuthHeaderStyle { didSet { save() } }
+
+    // MARK: - STT Settings
+    @Published public var sttProvider: STTProviderKind { didSet { save() } }
+    @Published public var openAISTTModel: String { didSet { save() } }
+    @Published public var elevenLabsSTTModel: String { didSet { save() } }
+    @Published public var customSTTEndpointURL: String { didSet { save() } }
+    @Published public var customSTTAPIKey: String { didSet { save() } }
+    @Published public var customSTTModel: String { didSet { save() } }
+    @Published public var customSTTAuthStyle: CustomAuthHeaderStyle { didSet { save() } }
+
+    // MARK: - ElevenLabs TTS Settings
+    @Published public var elevenLabsAPIKey: String { didSet { save() } }
+    @Published public var elevenLabsVoiceId: String { didSet { save() } }
+    @Published public var elevenLabsModelId: String { didSet { save() } }
+    @Published public var voiceStability: Double { didSet { save() } }
+    @Published public var voiceSimilarityBoost: Double { didSet { save() } }
+    @Published public var voiceStyle: Double { didSet { save() } }
+    @Published public var hostVoiceEnabled: Bool { didSet { save() } }
+
+    // MARK: - Host Persona & Judging Speed
+    @Published public var hostName: String { didSet { save() } }
+    @Published public var hostPersonaPreset: HostPersonaPreset { didSet { save() } }
+    @Published public var hostBackground: String { didSet { save() } }
+    @Published public var hostPersonality: String { didSet { save() } }
+    @Published public var hostIntroEnabled: Bool { didSet { save() } }
+    @Published public var fastJudgingEnabled: Bool { didSet { save() } }
+
+    // MARK: - Game Rules & Audio Settings
+    @Published public var questionStrictness: QuestionStrictness { didSet { save() } }
+    @Published public var buzzerLockoutMs: Int { didSet { save() } }
+    @Published public var answerTimeSeconds: Int { didSet { save() } }
+    @Published public var buzzWindowSeconds: Int { didSet { save() } }
+    @Published public var finalPerilSeconds: Int { didSet { save() } }
+    @Published public var soundEffectsEnabled: Bool { didSet { save() } }
+    @Published public var lobbyMusicEnabled: Bool { didSet { save() } }
+    @Published public var sfxVolume: Double { didSet { save() } }
+    @Published public var musicVolume: Double { didSet { save() } }
+    @Published public var maxPlayers: Int { didSet { save() } }
+
+    // MARK: - Network Settings
+    @Published public var httpPort: Int { didSet { save() } }
+    @Published public var httpsPort: Int { didSet { save() } }
+    @Published public var customPublicURL: String { didSet { save() } }
+
+    public init() {
+        let env = ProcessInfo.processInfo.environment
+        let defaults = UserDefaults.standard
+        let fileURL = Self.defaultSettingsFileURL()
+
+        // Load from unified settings.json if present; otherwise auto-migrate from UserDefaults!
+        let disk: PersistedSettings? = {
+            guard let data = try? Data(contentsOf: fileURL) else { return nil }
+            return try? JSONDecoder().decode(PersistedSettings.self, from: data)
+        }()
+
+        func str(_ fromDisk: String?, _ udKey: String, _ fallback: String) -> String {
+            if let v = fromDisk { return v }
+            if let v = defaults.string(forKey: udKey) { return v }
+            return fallback
+        }
+        func dbl(_ fromDisk: Double?, _ udKey: String, _ fallback: Double) -> Double {
+            if let v = fromDisk { return v }
+            if let v = defaults.object(forKey: udKey) as? Double { return v }
+            return fallback
+        }
+        func integer(_ fromDisk: Int?, _ udKey: String, _ fallback: Int) -> Int {
+            if let v = fromDisk { return v }
+            if let v = defaults.object(forKey: udKey) as? Int { return v }
+            return fallback
+        }
+        func flag(_ fromDisk: Bool?, _ udKey: String, _ fallback: Bool) -> Bool {
+            if let v = fromDisk { return v }
+            if let v = defaults.object(forKey: udKey) as? Bool { return v }
+            return fallback
+        }
+
+        self.llmProvider = LLMProviderKind(rawValue: str(disk?.llmProvider, "peril.llmProvider", "")) ?? .gemini
+        self.geminiAPIKey = str(disk?.geminiAPIKey, "peril.geminiAPIKey", env["GEMINI_API_KEY"] ?? "")
+        let loadedGeminiModel = str(disk?.geminiModel, "peril.geminiModel", LLMProviderKind.gemini.defaultModel)
+        self.geminiModel = (loadedGeminiModel == "gemini-2.5-flash") ? LLMProviderKind.gemini.defaultModel : loadedGeminiModel
+
+        self.openAIAPIKey = str(disk?.openAIAPIKey, "peril.openAIAPIKey", env["OPENAI_API_KEY"] ?? "")
+        let loadedOpenAIModel = str(disk?.openAIModel, "peril.openAIModel", LLMProviderKind.openai.defaultModel)
+        self.openAIModel = (loadedOpenAIModel == "gpt-4o-mini") ? LLMProviderKind.openai.defaultModel : loadedOpenAIModel
+
+        self.anthropicAPIKey = str(disk?.anthropicAPIKey, "peril.anthropicAPIKey", env["ANTHROPIC_API_KEY"] ?? "")
+        let loadedAnthropicModel = str(disk?.anthropicModel, "peril.anthropicModel", LLMProviderKind.anthropic.defaultModel)
+        self.anthropicModel = (loadedAnthropicModel == "claude-sonnet-4-20250514") ? LLMProviderKind.anthropic.defaultModel : loadedAnthropicModel
+
+        self.customLLMBaseURL = str(disk?.customLLMBaseURL, "peril.customLLMBaseURL", env["BASETEN_BASE_URL"] ?? "https://inference.baseten.co/v1")
+        self.customLLMAPIKey = str(disk?.customLLMAPIKey, "peril.customLLMAPIKey", env["BASETEN_API_KEY"] ?? "")
+        self.customLLMModel = str(disk?.customLLMModel, "peril.customLLMModel", LLMProviderKind.custom.defaultModel)
+        self.customLLMAuthStyle = CustomAuthHeaderStyle(rawValue: str(disk?.customLLMAuthStyle, "peril.customLLMAuthStyle", "")) ?? .bearer
+
+        self.sttProvider = STTProviderKind(rawValue: str(disk?.sttProvider, "peril.sttProvider", "")) ?? .auto
+        self.openAISTTModel = str(disk?.openAISTTModel, "peril.openAISTTModel", "gpt-transcribe")
+        self.elevenLabsSTTModel = str(disk?.elevenLabsSTTModel, "peril.elevenLabsSTTModel", "scribe_v2")
+        self.customSTTEndpointURL = str(disk?.customSTTEndpointURL, "peril.customSTTEndpointURL", env["BASETEN_STT_URL"] ?? "")
+        self.customSTTAPIKey = str(disk?.customSTTAPIKey, "peril.customSTTAPIKey", "")
+        self.customSTTModel = str(disk?.customSTTModel, "peril.customSTTModel", "whisper-large-v3-turbo")
+        self.customSTTAuthStyle = CustomAuthHeaderStyle(rawValue: str(disk?.customSTTAuthStyle, "peril.customSTTAuthStyle", "")) ?? .bearer
+
+        self.elevenLabsAPIKey = str(disk?.elevenLabsAPIKey, "peril.elevenLabsAPIKey", env["ELEVENLABS_API_KEY"] ?? "")
+        self.elevenLabsVoiceId = str(disk?.elevenLabsVoiceId, "peril.elevenLabsVoiceId", ElevenLabsVoice.recommendedPresets[2].id)
+        self.elevenLabsModelId = str(disk?.elevenLabsModelId, "peril.elevenLabsModelId", "eleven_flash_v2_5")
+        self.voiceStability = dbl(disk?.voiceStability, "peril.voiceStability", 0.58)
+        self.voiceSimilarityBoost = dbl(disk?.voiceSimilarityBoost, "peril.voiceSimilarityBoost", 0.78)
+        self.voiceStyle = dbl(disk?.voiceStyle, "peril.voiceStyle", 0.25)
+        self.hostVoiceEnabled = flag(disk?.hostVoiceEnabled, "peril.hostVoiceEnabled", true)
+
+        let loadedPreset = HostPersonaPreset(rawValue: str(disk?.hostPersonaPreset, "peril.hostPersonaPreset", "")) ?? .classic
+        self.hostPersonaPreset = loadedPreset
+        self.hostName = str(disk?.hostName, "peril.hostName", loadedPreset.defaultName)
+        self.hostBackground = str(disk?.hostBackground, "peril.hostBackground", loadedPreset.defaultBackground)
+        self.hostPersonality = str(disk?.hostPersonality, "peril.hostPersonality", loadedPreset.defaultPersonality)
+        self.hostIntroEnabled = flag(disk?.hostIntroEnabled, "peril.hostIntroEnabled", true)
+        self.fastJudgingEnabled = flag(disk?.fastJudgingEnabled, "peril.fastJudgingEnabled", true)
+
+        self.questionStrictness = QuestionStrictness(rawValue: str(disk?.questionStrictness, "peril.questionStrictness", "")) ?? .authentic
+        self.buzzerLockoutMs = integer(disk?.buzzerLockoutMs, "peril.buzzerLockoutMs", 250)
+        self.answerTimeSeconds = integer(disk?.answerTimeSeconds, "peril.answerTimeSeconds", 8)
+        self.buzzWindowSeconds = integer(disk?.buzzWindowSeconds, "peril.buzzWindowSeconds", 6)
+        self.finalPerilSeconds = integer(disk?.finalPerilSeconds, "peril.finalPerilSeconds", 30)
+        self.soundEffectsEnabled = flag(disk?.soundEffectsEnabled, "peril.soundEffectsEnabled", true)
+        self.lobbyMusicEnabled = flag(disk?.lobbyMusicEnabled, "peril.lobbyMusicEnabled", true)
+        self.sfxVolume = dbl(disk?.sfxVolume, "peril.sfxVolume", 0.72)
+        self.musicVolume = dbl(disk?.musicVolume, "peril.musicVolume", 0.34)
+        self.maxPlayers = integer(disk?.maxPlayers, "peril.maxPlayers", 6)
+
+        self.httpPort = integer(disk?.httpPort, "peril.httpPort", 8080)
+        self.httpsPort = integer(disk?.httpsPort, "peril.httpsPort", 8443)
+        self.customPublicURL = str(disk?.customPublicURL, "peril.customPublicURL", "")
+
+        self.isBootstrapping = false
+        // Persist migrated UserDefaults immediately into settings.json (0600 permissions)
+        if disk == nil {
+            save()
+        }
+    }
+
+    private func save() {
+        guard !isBootstrapping else { return }
+        let payload = PersistedSettings(
+            llmProvider: llmProvider.rawValue,
+            geminiAPIKey: geminiAPIKey,
+            geminiModel: geminiModel,
+            openAIAPIKey: openAIAPIKey,
+            openAIModel: openAIModel,
+            anthropicAPIKey: anthropicAPIKey,
+            anthropicModel: anthropicModel,
+            customLLMBaseURL: customLLMBaseURL,
+            customLLMAPIKey: customLLMAPIKey,
+            customLLMModel: customLLMModel,
+            customLLMAuthStyle: customLLMAuthStyle.rawValue,
+            sttProvider: sttProvider.rawValue,
+            openAISTTModel: openAISTTModel,
+            elevenLabsSTTModel: elevenLabsSTTModel,
+            customSTTEndpointURL: customSTTEndpointURL,
+            customSTTAPIKey: customSTTAPIKey,
+            customSTTModel: customSTTModel,
+            customSTTAuthStyle: customSTTAuthStyle.rawValue,
+            elevenLabsAPIKey: elevenLabsAPIKey,
+            elevenLabsVoiceId: elevenLabsVoiceId,
+            elevenLabsModelId: elevenLabsModelId,
+            voiceStability: voiceStability,
+            voiceSimilarityBoost: voiceSimilarityBoost,
+            voiceStyle: voiceStyle,
+            hostVoiceEnabled: hostVoiceEnabled,
+            hostName: hostName,
+            hostPersonaPreset: hostPersonaPreset.rawValue,
+            hostBackground: hostBackground,
+            hostPersonality: hostPersonality,
+            hostIntroEnabled: hostIntroEnabled,
+            fastJudgingEnabled: fastJudgingEnabled,
+            questionStrictness: questionStrictness.rawValue,
+            buzzerLockoutMs: buzzerLockoutMs,
+            answerTimeSeconds: answerTimeSeconds,
+            buzzWindowSeconds: buzzWindowSeconds,
+            finalPerilSeconds: finalPerilSeconds,
+            soundEffectsEnabled: soundEffectsEnabled,
+            lobbyMusicEnabled: lobbyMusicEnabled,
+            sfxVolume: sfxVolume,
+            musicVolume: musicVolume,
+            maxPlayers: maxPlayers,
+            httpPort: httpPort,
+            httpsPort: httpsPort,
+            customPublicURL: customPublicURL
+        )
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(payload) else { return }
+        let url = settingsFileURL
+        try? data.write(to: url, options: .atomic)
+        // Lock permissions to owner read/write only (0600) since API keys live here
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
+    public var activeLLMAPIKey: String {
+        switch llmProvider {
+        case .gemini: return geminiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        case .openai: return openAIAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        case .anthropic: return anthropicAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        case .custom: return customLLMAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    public var activeLLMModel: String {
+        switch llmProvider {
+        case .gemini: return geminiModel.isEmpty ? LLMProviderKind.gemini.defaultModel : geminiModel
+        case .openai: return openAIModel.isEmpty ? LLMProviderKind.openai.defaultModel : openAIModel
+        case .anthropic: return anthropicModel.isEmpty ? LLMProviderKind.anthropic.defaultModel : anthropicModel
+        case .custom: return customLLMModel.isEmpty ? LLMProviderKind.custom.defaultModel : customLLMModel
+        }
+    }
+
+    public var hasConfiguredLLM: Bool {
+        if llmProvider == .custom {
+            let url = customLLMBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            if url.hasPrefix("http://localhost") || url.hasPrefix("http://127.0.0.1") {
+                return !url.isEmpty
+            }
+            return !url.isEmpty && !activeLLMAPIKey.isEmpty
+        }
+        return !activeLLMAPIKey.isEmpty
+    }
+
+    public func makeActiveLLMConfig() -> LLMConfig {
+        LLMConfig(
+            provider: llmProvider,
+            apiKey: activeLLMAPIKey,
+            model: activeLLMModel,
+            customBaseURL: customLLMBaseURL,
+            customAuthStyle: customLLMAuthStyle
+        )
+    }
+
+    public var activeHostProfile: HostProfile {
+        HostProfile(
+            name: hostName,
+            preset: hostPersonaPreset,
+            background: hostBackground,
+            personality: hostPersonality,
+            introEnabled: hostIntroEnabled
+        )
+    }
+
+    public func applyHostPreset(_ preset: HostPersonaPreset) {
+        hostPersonaPreset = preset
+        if preset != .custom {
+            hostName = preset.defaultName
+            hostBackground = preset.defaultBackground
+            hostPersonality = preset.defaultPersonality
+        }
+    }
+
+    public var hasElevenLabsKey: Bool {
+        !elevenLabsAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private static func defaultAppSupportDirectory() -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let dir = base.appendingPathComponent("Peril", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private static func defaultSettingsFileURL() -> URL {
+        defaultAppSupportDirectory().appendingPathComponent("settings.json")
+    }
+
+    public var appSupportDirectory: URL { Self.defaultAppSupportDirectory() }
+
+    public var settingsFileURL: URL { Self.defaultSettingsFileURL() }
+
+    public var customBoardsDirectory: URL {
+        let dir = appSupportDirectory.appendingPathComponent("Boards", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    public var audioCacheDirectory: URL {
+        let dir = appSupportDirectory.appendingPathComponent("AudioCache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    public var tlsDirectory: URL {
+        let dir = appSupportDirectory.appendingPathComponent("TLS", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    public var customSoundsDirectory: URL {
+        let dir = appSupportDirectory.appendingPathComponent("Sounds", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+}

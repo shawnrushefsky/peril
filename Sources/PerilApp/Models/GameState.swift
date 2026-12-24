@@ -1,0 +1,187 @@
+import Foundation
+
+// MARK: - Game Phase State Machine
+
+public enum GamePhase: String, Codable, Sendable, Equatable {
+    case lobby
+    case roundIntro
+    case board
+    case dailyDoubleIntro
+    case dailyDoubleWager
+    case clueReading
+    case buzzersOpen
+    case playerAnswering
+    case judging
+    case reboundPause
+    case clueResult
+    case finalCategoryWager
+    case finalClueAnswering
+    case finalReveal
+    case gameOver
+}
+
+public struct ActiveClueContext: Codable, Sendable, Equatable {
+    public var categoryIndex: Int
+    public var clueIndex: Int
+    public var categoryTitle: String
+    public var clue: Clue
+    public var effectiveWager: Int
+    public var isDailyDouble: Bool
+    public var dailyDoublePlayerId: String?
+    public var attemptedPlayerIds: [String]
+    public var promptedSpecificityPlayerIds: [String]
+    public var activeBuzzerPlayerId: String?
+    public var buzzedAtMs: Int?
+    public var buzzersOpenedAtEpochMs: Int64?
+    public var answerDeadlineEpochMs: Int64?
+    public var liveTranscript: String?
+    public var lastJudgeResult: JudgeResult?
+    public var lastAwardedDelta: Int?
+    public var lastAnsweredPlayerId: String?
+
+    public init(
+        categoryIndex: Int,
+        clueIndex: Int,
+        categoryTitle: String,
+        clue: Clue,
+        effectiveWager: Int,
+        isDailyDouble: Bool = false,
+        dailyDoublePlayerId: String? = nil
+    ) {
+        self.categoryIndex = categoryIndex
+        self.clueIndex = clueIndex
+        self.categoryTitle = categoryTitle
+        self.clue = clue
+        self.effectiveWager = effectiveWager
+        self.isDailyDouble = isDailyDouble
+        self.dailyDoublePlayerId = dailyDoublePlayerId
+        self.attemptedPlayerIds = []
+        self.promptedSpecificityPlayerIds = []
+    }
+}
+
+public struct FinalPerilContext: Codable, Sendable, Equatable {
+    public var category: String
+    public var prompt: String
+    public var answer: String
+    public var eligiblePlayerIds: [String]
+    public var submissions: [String: FinalSubmission]
+    public var answerDeadlineEpochMs: Int64?
+    public var currentRevealIndex: Int
+
+    public init(
+        category: String,
+        prompt: String,
+        answer: String,
+        eligiblePlayerIds: [String]
+    ) {
+        self.category = category
+        self.prompt = prompt
+        self.answer = answer
+        self.eligiblePlayerIds = eligiblePlayerIds
+        var map: [String: FinalSubmission] = [:]
+        for pid in eligiblePlayerIds {
+            map[pid] = FinalSubmission(playerId: pid)
+        }
+        self.submissions = map
+        self.currentRevealIndex = -1
+    }
+}
+
+// MARK: - Wire Snapshot Sent to TV Web View & Phone Controllers
+
+public struct PublicBoardCategory: Codable, Sendable, Equatable {
+    public let index: Int
+    public let title: String
+    public let clues: [PublicBoardClue]
+}
+
+public struct PublicBoardClue: Codable, Sendable, Equatable {
+    public let index: Int
+    public let value: Int
+    public let isUsed: Bool
+}
+
+public struct PublicActiveClue: Codable, Sendable, Equatable {
+    public let categoryTitle: String
+    public let value: Int
+    public let effectiveWager: Int
+    public let prompt: String
+    public let isDailyDouble: Bool
+    public let dailyDoublePlayerId: String?
+    public let activeBuzzerPlayerId: String?
+    public let buzzedAtMs: Int?
+    public let attemptedPlayerIds: [String]
+    public let answerDeadlineEpochMs: Int64?
+    public let liveTranscript: String?
+    public let verdict: JudgeVerdict?
+    public let hostResponse: String?
+    public let revealedAnswer: String?
+    public let lastAwardedDelta: Int?
+    public let lastAnsweredPlayerId: String?
+}
+
+public struct PublicFinalState: Codable, Sendable, Equatable {
+    public let category: String
+    public let prompt: String?
+    public let revealedAnswer: String?
+    public let eligiblePlayerIds: [String]
+    public let wagerLockedPlayerIds: [String]
+    public let answerLockedPlayerIds: [String]
+    public let answerDeadlineEpochMs: Int64?
+    public let currentRevealPlayerId: String?
+    public let revealedSubmissions: [FinalSubmission]
+}
+
+public struct PublicGameSnapshot: Codable, Sendable, Equatable {
+    public let roomCode: String
+    public let phase: GamePhase
+    public let round: RoundKind
+    public let boardTitle: String
+    public let joinURL: String
+    public let httpsJoinURL: String?
+    public let players: [Player]
+    public let selectingPlayerId: String?
+    public let roundIntroCategoryIndex: Int
+    public let categories: [PublicBoardCategory]
+    public let activeClue: PublicActiveClue?
+    public let finalState: PublicFinalState?
+    public let hostBannerText: String?
+    public let highlightedCategoryIndex: Int?
+    public let highlightedClueIndex: Int?
+    public let latestAudioClipURL: String?
+    public let latestAudioClipId: String?
+    public let serverEpochMs: Int64
+    public let buzzerLockoutUntilEpochMs: [String: Int64]
+    public let maxDailyDoubleWager: Int?
+    public let hostIsSpeaking: Bool
+}
+
+// MARK: - Client -> Server WebSocket Messages
+
+public struct ClientMessage: Codable, Sendable {
+    public let type: String
+    public let playerId: String?
+    public let roomCode: String?
+    public let name: String?
+    public let colorHex: String?
+    public let signatureDataURL: String?
+    public let categoryIndex: Int?
+    public let clueIndex: Int?
+    public let wager: Int?
+    public let textAnswer: String?
+    public let audioBase64: String?
+    public let audioMimeType: String?
+}
+
+// MARK: - Server -> Client WebSocket Envelope
+
+public struct ServerEnvelope: Codable, Sendable {
+    public let type: String
+    public let snapshot: PublicGameSnapshot?
+    public let playerId: String?
+    public let error: String?
+    public let lockoutMs: Int?
+    public let sfx: String?
+    public let audioURL: String?
+}

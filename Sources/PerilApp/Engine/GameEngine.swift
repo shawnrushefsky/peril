@@ -1,0 +1,1670 @@
+import Foundation
+import SwiftUI
+
+@MainActor
+public final class GameEngine: ObservableObject {
+    // MARK: - Published Core State
+
+    @Published public private(set) var roomCode: String
+    @Published public private(set) var phase: GamePhase = .lobby
+    @Published public private(set) var round: RoundKind = .single
+    @Published public var selectedBoard: GameBoard
+    @Published public private(set) var activeSingleCategories: [TriviaCategory] = []
+    @Published public private(set) var activeDoubleCategories: [TriviaCategory] = []
+
+    @Published public private(set) var players: [Player] = []
+    @Published public private(set) var selectingPlayerId: String?
+    @Published public private(set) var lastCategoryIndex: Int?
+    @Published public private(set) var roundIntroCategoryIndex: Int = -1
+    @Published public private(set) var activeClue: ActiveClueContext?
+    @Published public private(set) var finalContext: FinalPerilContext?
+    @Published public private(set) var hostBannerText: String?
+    @Published public private(set) var highlightedCategoryIndex: Int?
+    @Published public private(set) var highlightedClueIndex: Int?
+    @Published public private(set) var buzzerLockoutUntilEpochMs: [String: Int64] = [:]
+    @Published public private(set) var isProcessingVoiceCommand: Bool = false
+    @Published public private(set) var eventLog: [String] = []
+
+    // Network URLs populated by LocalGameServer
+    @Published public var joinURL: String = "http://localhost:8080"
+    @Published public var httpsJoinURL: String?
+    @Published public var tvWebURL: String = "http://localhost:8080/tv"
+
+    // MARK: - Dependencies
+
+    public let settings: SettingsStore
+    public let hostAudio: HostAudioService
+    public let sfx: SoundEffectsEngine
+    public let judgeService: JudgeService
+    public let sttService: STTService
+    public let voiceCommandParser: VoiceCommandParser
+
+    /// Broadcast hook wired by LocalGameServer to push live state & SFX to all WebSocket clients.
+    public var onBroadcastState: ((PublicGameSnapshot, String?, String?) -> Void)?
+    public var onNotifyPlayerLockout: ((String, Int) -> Void)?
+    public var onRoomCodeChanged: (() -> Void)?
+
+    private var timerTask: Task<Void, Never>?
+    private var speechFlowTask: Task<Void, Never>?
+    private var voiceCommandTask: Task<Void, Never>?
+    private var latestClipIdForWeb: String?
+    private var streakByPlayerId: [String: Int] = [:]
+
+    public init(
+        settings: SettingsStore,
+        initialBoard: GameBoard = BundledBoards.openingNightBoard(),
+        hostAudio: HostAudioService? = nil,
+        sfx: SoundEffectsEngine? = nil,
+        judgeService: JudgeService = JudgeService(),
+        sttService: STTService = STTService(),
+        voiceCommandParser: VoiceCommandParser = VoiceCommandParser()
+    ) {
+        self.settings = settings
+        self.selectedBoard = initialBoard
+        self.hostAudio = hostAudio ?? HostAudioService()
+        self.sfx = sfx ?? SoundEffectsEngine(customSoundsDirectory: settings.customSoundsDirectory)
+        self.judgeService = judgeService
+        self.sttService = sttService
+        self.voiceCommandParser = voiceCommandParser
+        self.roomCode = Self.generateRoomCode()
+        self.activeSingleCategories = initialBoard.singleRound
+        self.activeDoubleCategories = initialBoard.doubleRound
+        syncAudioSettings(autoStartLobby: false)
+    }
+
+    public func syncAudioSettings(autoStartLobby: Bool = false) {
+        sfx.isEnabled = settings.soundEffectsEnabled
+        sfx.lobbyMusicEnabled = settings.lobbyMusicEnabled
+        sfx.sfxVolume = Float(settings.sfxVolume)
+        sfx.musicVolume = Float(settings.musicVolume)
+        if !settings.soundEffectsEnabled || !settings.lobbyMusicEnabled || phase != .lobby {
+            sfx.stopLobbyMusic()
+        } else if autoStartLobby && phase == .lobby {
+            sfx.startLobbyMusic()
+        }
+    }
+
+    public func toggleLobbyMusic() {
+        settings.lobbyMusicEnabled.toggle()
+        syncAudioSettings(autoStartLobby: true)
+    }
+
+    // MARK: - Computed Helpers
+
+    public var currentCategories: [TriviaCategory] {
+        switch round {
+        case .single: return activeSingleCategories
+        case .double: return activeDoubleCategories
+        case .final: return []
+        }
+    }
+
+    private func updateCurrentCategories(_ mutate: (inout [TriviaCategory]) -> Void) {
+        switch round {
+        case .single: mutate(&activeSingleCategories)
+        case .double: mutate(&activeDoubleCategories)
+        case .final: break
+        }
+    }
+
+    public func player(id: String?) -> Player? {
+        guard let id else { return nil }
+        return players.first(where: { $0.id == id })
+    }
+
+    public var currentMaxDailyDoubleWager: Int? {
+        guard let clue = activeClue, clue.isDailyDouble,
+              let pid = clue.dailyDoublePlayerId,
+              let p = player(id: pid) else { return nil }
+        return max(p.score, round.maxDailyDoubleMinimum)
+    }
+
+    public func maxFinalWager(for playerId: String) -> Int {
+        guard let p = player(id: playerId) else { return 0 }
+        return p.score > 0 ? p.score : 1000
+    }
+
+    public func currentLLMConfig() -> LLMConfig? {
+        let cfg = settings.makeActiveLLMConfig()
+        return cfg.isConfigured ? cfg : nil
+    }
+
+    public func currentSTTConfig() -> STTConfig {
+        let sttKey = settings.customSTTAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        return STTConfig(
+            preferredProvider: settings.sttProvider,
+            geminiAPIKey: settings.geminiAPIKey,
+            geminiModel: settings.geminiModel,
+            openAIAPIKey: settings.openAIAPIKey,
+            elevenLabsAPIKey: settings.elevenLabsAPIKey,
+            openAISTTModel: settings.openAISTTModel,
+            elevenLabsSTTModel: settings.elevenLabsSTTModel,
+            customSTTEndpointURL: settings.customSTTEndpointURL,
+            customSTTAPIKey: sttKey.isEmpty ? settings.customLLMAPIKey : sttKey,
+            customSTTModel: settings.customSTTModel,
+            customSTTAuthStyle: settings.customSTTAuthStyle
+        )
+    }
+
+    public func currentTTSConfig() -> TTSConfig {
+        TTSConfig(
+            apiKey: settings.elevenLabsAPIKey,
+            voiceId: settings.elevenLabsVoiceId,
+            modelId: settings.elevenLabsModelId,
+            stability: settings.voiceStability,
+            similarityBoost: settings.voiceSimilarityBoost,
+            style: settings.voiceStyle,
+            cacheDirectory: settings.audioCacheDirectory
+        )
+    }
+
+    // MARK: - Player Lobby Management
+
+    @discardableResult
+    public func registerOrReconnectPlayer(
+        existingId: String?,
+        name: String,
+        colorHex: String?,
+        signatureDataURL: String?
+    ) -> Result<Player, EngineError> {
+        let cleanName = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(20))
+        guard !cleanName.isEmpty else {
+            return .failure(.invalidInput("Please enter your name."))
+        }
+
+        if let existingId, let idx = players.firstIndex(where: { $0.id == existingId }) {
+            players[idx].name = cleanName
+            players[idx].isConnected = true
+            if let c = colorHex, !c.isEmpty { players[idx].colorHex = c }
+            if let sig = signatureDataURL, !sig.isEmpty { players[idx].signatureDataURL = sig }
+            log("\(cleanName) reconnected.")
+            broadcast()
+            return .success(players[idx])
+        }
+
+        // Also allow reconnect by exact name match (case-insensitive)
+        if let idx = players.firstIndex(where: { $0.name.caseInsensitiveCompare(cleanName) == .orderedSame }) {
+            players[idx].isConnected = true
+            if let sig = signatureDataURL, !sig.isEmpty { players[idx].signatureDataURL = sig }
+            log("\(cleanName) rejoined.")
+            broadcast()
+            return .success(players[idx])
+        }
+
+        guard players.count < settings.maxPlayers else {
+            return .failure(.roomFull(settings.maxPlayers))
+        }
+
+        let palette = ["#F5B700", "#00D2FF", "#FF5A7E", "#4EE198", "#B47BFF", "#FF944D"]
+        let assignedColor = (colorHex?.isEmpty == false) ? colorHex! : palette[players.count % palette.count]
+        let player = Player(
+            name: cleanName,
+            colorHex: assignedColor,
+            score: 0,
+            isConnected: true,
+            signatureDataURL: signatureDataURL
+        )
+        players.append(player)
+        if selectingPlayerId == nil {
+            selectingPlayerId = player.id
+        }
+        log("\(player.name) joined the game.")
+        broadcast()
+        return .success(player)
+    }
+
+    public func markPlayerDisconnected(_ playerId: String) {
+        if let idx = players.firstIndex(where: { $0.id == playerId }) {
+            players[idx].isConnected = false
+            broadcast()
+        }
+    }
+
+    public func removePlayer(_ playerId: String) {
+        players.removeAll { $0.id == playerId }
+        if selectingPlayerId == playerId {
+            selectingPlayerId = players.first?.id
+        }
+        broadcast()
+    }
+
+    public func addLocalTestPlayer(name: String? = nil) {
+        let fallbackNames = ["Alex", "Ken", "Jennings", "Amy", "Brad", "James"]
+        let chosen = name ?? fallbackNames[players.count % fallbackNames.count]
+        _ = registerOrReconnectPlayer(existingId: nil, name: chosen, colorHex: nil, signatureDataURL: nil)
+    }
+
+    // MARK: - Game Lifecycle
+
+    public func selectBoard(_ board: GameBoard) {
+        selectedBoard = board
+        if phase == .lobby {
+            activeSingleCategories = resetUsage(board.singleRound)
+            activeDoubleCategories = resetUsage(board.doubleRound)
+            broadcast()
+        }
+    }
+
+    public func resetToLobby(keepPlayers: Bool = true) {
+        cancelTimersAndSpeech()
+        sfx.stopThinkingMusic()
+        phase = .lobby
+        round = .single
+        activeSingleCategories = resetUsage(selectedBoard.singleRound)
+        activeDoubleCategories = resetUsage(selectedBoard.doubleRound)
+        activeClue = nil
+        finalContext = nil
+        highlightedCategoryIndex = nil
+        highlightedClueIndex = nil
+        lastCategoryIndex = nil
+        buzzerLockoutUntilEpochMs = [:]
+        streakByPlayerId = [:]
+        hostBannerText = nil
+        if keepPlayers {
+            for i in players.indices {
+                players[i].score = 0
+                players[i].usedSingleRoundPhrasingWarning = false
+                players[i].stats = PlayerStats()
+            }
+            selectingPlayerId = players.first?.id
+        } else {
+            players = []
+            selectingPlayerId = nil
+        }
+        roomCode = Self.generateRoomCode()
+        onRoomCodeChanged?()
+        log("Reset to lobby (Room \(roomCode)).")
+        syncAudioSettings(autoStartLobby: true)
+        broadcast()
+    }
+
+    public func startGame() {
+        guard !players.isEmpty else {
+            hostBannerText = "Waiting for at least 1 player to join."
+            broadcast()
+            return
+        }
+        cancelTimersAndSpeech()
+        sfx.stopLobbyMusic()
+        syncAudioSettings()
+        activeSingleCategories = resetUsage(selectedBoard.singleRound)
+        activeDoubleCategories = resetUsage(selectedBoard.doubleRound)
+        for i in players.indices {
+            players[i].score = 0
+            players[i].usedSingleRoundPhrasingWarning = false
+            players[i].stats = PlayerStats()
+        }
+        round = .single
+        selectingPlayerId = players.first?.id
+        lastCategoryIndex = nil
+        streakByPlayerId = [:]
+        log("Starting game: \(selectedBoard.title)")
+        beginRoundIntro(for: .single)
+    }
+
+    public func beginRoundIntro(for targetRound: RoundKind) {
+        cancelTimersAndSpeech()
+        sfx.stopThinkingMusic()
+        round = targetRound
+        activeClue = nil
+        highlightedCategoryIndex = nil
+        highlightedClueIndex = nil
+        lastCategoryIndex = nil
+
+        if targetRound == .double {
+            // In authentic Jeopardy, the player in last place selects first in Double Peril!
+            if let lowest = players.min(by: { $0.score < $1.score }) {
+                selectingPlayerId = lowest.id
+            }
+        }
+
+        if targetRound == .final {
+            beginFinalPeril()
+            return
+        }
+
+        phase = .roundIntro
+        roundIntroCategoryIndex = -1
+        let categories = currentCategories
+        let selectorName = player(id: selectingPlayerId)?.name ?? "Player 1"
+        let hostProfile = settings.activeHostProfile
+        let llmCfg = currentLLMConfig()
+        let boardTitle = selectedBoard.title
+
+        let initialBanner = targetRound == .single
+            ? hostProfile.fallbackIntro(boardTitle: boardTitle)
+            : "It's time for Double Peril! Values are doubled, and \(selectorName) selects first."
+        hostBannerText = initialBanner
+        playSFX(.boardFill)
+        broadcast()
+
+        // Prefetch category introductions (including wordplay rule notes!) & common short studio reactions
+        let ttsCfg = currentTTSConfig()
+        hostAudio.prefetch(
+            texts: categories.map(\.spokenIntroduction) + [
+                "Buzzers are open.",
+                "Time is up!"
+            ],
+            config: ttsCfg
+        )
+
+        speechFlowTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let introLine: String
+            if targetRound == .single {
+                introLine = await self.judgeService.generateHostIntro(
+                    hostProfile: hostProfile,
+                    boardTitle: boardTitle,
+                    llmConfig: llmCfg
+                )
+            } else {
+                introLine = initialBanner
+            }
+            guard !Task.isCancelled, self.phase == .roundIntro else { return }
+            self.hostBannerText = introLine
+            self.broadcast()
+            await self.speakHost(introLine)
+            guard !Task.isCancelled, self.phase == .roundIntro else { return }
+
+            for (idx, cat) in categories.enumerated() {
+                self.roundIntroCategoryIndex = idx
+                self.hostBannerText = cat.spokenIntroduction
+                self.broadcast()
+                await self.speakHost(cat.spokenIntroduction)
+                if Task.isCancelled || self.phase != .roundIntro { return }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+
+            guard !Task.isCancelled, self.phase == .roundIntro else { return }
+            self.enterBoardPhase(announceSelector: true)
+        }
+    }
+
+    public func skipRoundIntro() {
+        guard phase == .roundIntro else { return }
+        cancelTimersAndSpeech()
+        enterBoardPhase(announceSelector: true)
+    }
+
+    private func enterBoardPhase(announceSelector: Bool) {
+        activeClue = nil
+        highlightedCategoryIndex = nil
+        highlightedClueIndex = nil
+        buzzerLockoutUntilEpochMs = [:]
+        phase = .board
+
+        // Check if current round is completely cleared
+        let hasRemaining = currentCategories.contains { cat in cat.clues.contains { !$0.isUsed } }
+        if !hasRemaining {
+            if round == .single {
+                beginRoundIntro(for: .double)
+            } else if round == .double {
+                beginFinalPeril()
+            }
+            return
+        }
+
+        if selectingPlayerId == nil {
+            selectingPlayerId = players.first?.id
+        }
+        let remainingClueCount = currentCategories.flatMap(\.clues).filter { !$0.isUsed }.count
+        let selectorName = player(id: selectingPlayerId)?.name ?? "Contestant"
+        hostBannerText = remainingClueCount == 1
+            ? "One clue left on the board—\(selectorName), take us home!"
+            : "\(selectorName), select a category and amount—by voice or tap."
+        broadcast()
+
+        // Smart prefetch: warm cache for likely next clues (next in same category + top open rows) for 0ms clue playback!
+        prefetchLikelyNextClues()
+
+        if announceSelector {
+            let controlLine = [
+                "\(selectorName), you've got the board.",
+                "Over to you, \(selectorName). Where are we going first?",
+                "\(selectorName), take your pick."
+            ].randomElement()!
+            speechFlowTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.speakHost(controlLine)
+            }
+        }
+    }
+
+    private func prefetchLikelyNextClues() {
+        let ttsCfg = currentTTSConfig()
+        guard ttsCfg.isConfigured else { return }
+        var upcoming: [String] = []
+        if let lastCat = lastCategoryIndex, currentCategories.indices.contains(lastCat) {
+            for clue in currentCategories[lastCat].clues where !clue.isUsed && !clue.isDailyDouble {
+                upcoming.append(clue.prompt)
+                if upcoming.count >= 2 { break }
+            }
+        }
+        for cat in currentCategories {
+            if let firstOpen = cat.clues.first(where: { !$0.isUsed && !$0.isDailyDouble }) {
+                if !upcoming.contains(firstOpen.prompt) {
+                    upcoming.append(firstOpen.prompt)
+                }
+            }
+            if upcoming.count >= 4 { break }
+        }
+        if !upcoming.isEmpty {
+            hostAudio.prefetch(texts: upcoming, config: ttsCfg)
+        }
+    }
+
+    // MARK: - Board Clue Selection (Tap OR Voice!)
+
+    public func handleVoiceClueSelection(
+        playerId: String,
+        audioData: Data?,
+        mimeType: String?,
+        textFallback: String?
+    ) {
+        guard phase == .board else { return }
+        // Only the controlling player (or anyone if host hasn't assigned) can pick
+        if let selector = selectingPlayerId, selector != playerId {
+            return
+        }
+        guard !isProcessingVoiceCommand else { return }
+
+        let playerName = player(id: playerId)?.name ?? "Player"
+        isProcessingVoiceCommand = true
+        hostBannerText = "Listening to \(playerName)'s board selection..."
+        broadcast()
+
+        let categoriesSnapshot = currentCategories
+        let lastCat = lastCategoryIndex
+        let sttCfg = currentSTTConfig()
+        let llmCfg = currentLLMConfig()
+        let hints = categoriesSnapshot.map(\.title) + ["200", "400", "600", "800", "1000", "1200", "1600", "2000", "same category"]
+
+        voiceCommandTask?.cancel()
+        voiceCommandTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isProcessingVoiceCommand = false }
+
+            var transcript = textFallback?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if transcript.isEmpty, let data = audioData, !data.isEmpty {
+                do {
+                    transcript = try await self.sttService.transcribe(
+                        audioData: data,
+                        mimeType: mimeType ?? "audio/wav",
+                        hintPhrases: hints,
+                        config: sttCfg
+                    )
+                } catch {
+                    guard !Task.isCancelled, self.phase == .board else { return }
+                    self.log("Voice pick STT error: \(error.localizedDescription)")
+                    self.hostBannerText = "Didn't catch that, \(playerName). Try speaking again or tap a clue."
+                    self.broadcast()
+                    return
+                }
+            }
+
+            guard !Task.isCancelled, self.phase == .board else { return }
+            guard !transcript.isEmpty else {
+                self.hostBannerText = "Didn't hear a category, \(playerName). Try again or tap the board."
+                self.broadcast()
+                return
+            }
+
+            self.log("\(playerName) voice pick: \"\(transcript)\"")
+
+            if let match = await self.voiceCommandParser.parseClueSelection(
+                transcript: transcript,
+                categories: categoriesSnapshot,
+                lastCategoryIndex: lastCat,
+                llmConfig: llmCfg
+            ) {
+                guard !Task.isCancelled, self.phase == .board else { return }
+                let chosenCat = categoriesSnapshot[match.categoryIndex]
+                let chosenClue = chosenCat.clues[match.clueIndex]
+                self.highlightedCategoryIndex = match.categoryIndex
+                self.highlightedClueIndex = match.clueIndex
+                self.hostBannerText = "\(playerName): \"\(chosenCat.title) for $\(chosenClue.value)\""
+                self.playSFX(.voiceSelect)
+                self.broadcast()
+
+                // Snappy visual highlight on TV board so everyone sees the chosen tile pop!
+                try? await Task.sleep(for: .milliseconds(380))
+                guard !Task.isCancelled, self.phase == .board else { return }
+                self.selectClue(categoryIndex: match.categoryIndex, clueIndex: match.clueIndex, byPlayerId: playerId)
+            } else {
+                guard !Task.isCancelled, self.phase == .board else { return }
+                self.hostBannerText = "\(playerName) said \"\(transcript)\" — couldn't match an open tile. Try again or tap!"
+                self.broadcast()
+                self.speechFlowTask?.cancel()
+                self.speechFlowTask = Task { @MainActor [weak self] in
+                    await self?.speakHost("I didn't quite catch that category, \(playerName). Please try again.")
+                }
+            }
+        }
+    }
+
+    public func selectClue(categoryIndex: Int, clueIndex: Int, byPlayerId: String? = nil) {
+        guard phase == .board else { return }
+        if let pid = byPlayerId, let selector = selectingPlayerId, pid != selector {
+            return
+        }
+        guard currentCategories.indices.contains(categoryIndex),
+              currentCategories[categoryIndex].clues.indices.contains(clueIndex) else { return }
+
+        let clue = currentCategories[categoryIndex].clues[clueIndex]
+        guard !clue.isUsed else { return }
+
+        cancelTimersAndSpeech()
+        highlightedCategoryIndex = nil
+        highlightedClueIndex = nil
+        lastCategoryIndex = categoryIndex
+
+        updateCurrentCategories { cats in
+            cats[categoryIndex].clues[clueIndex].isUsed = true
+        }
+
+        let catTitle = currentCategories[categoryIndex].title
+        let pickerId = selectingPlayerId ?? byPlayerId ?? players.first?.id
+
+        if clue.isDailyDouble {
+            let ctx = ActiveClueContext(
+                categoryIndex: categoryIndex,
+                clueIndex: clueIndex,
+                categoryTitle: catTitle,
+                clue: clue,
+                effectiveWager: clue.value,
+                isDailyDouble: true,
+                dailyDoublePlayerId: pickerId
+            )
+            activeClue = ctx
+            phase = .dailyDoubleIntro
+            let pickerName = player(id: pickerId)?.name ?? "Contestant"
+            let maxWager = currentMaxDailyDoubleWager ?? round.maxDailyDoubleMinimum
+            hostBannerText = "DAILY DOUBLE! \(pickerName), you may wager up to $\(maxWager)."
+            log("Daily Double hit by \(pickerName) in \(catTitle) (max $\(maxWager)).")
+            playSFX(.dailyDouble)
+            broadcast()
+
+            // Prefetch the Daily Double clue audio while the contestant picks their wager!
+            hostAudio.prefetch(texts: [clue.prompt], config: currentTTSConfig())
+
+            let ddIntro = settings.activeHostProfile.fallbackDailyDoubleIntro(
+                playerName: pickerName,
+                category: catTitle,
+                maxWager: maxWager
+            )
+
+            speechFlowTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.speakHost(ddIntro)
+                guard !Task.isCancelled, self.phase == .dailyDoubleIntro else { return }
+                self.phase = .dailyDoubleWager
+                self.broadcast()
+            }
+        } else {
+            let ctx = ActiveClueContext(
+                categoryIndex: categoryIndex,
+                clueIndex: clueIndex,
+                categoryTitle: catTitle,
+                clue: clue,
+                effectiveWager: clue.value,
+                isDailyDouble: false
+            )
+            activeClue = ctx
+            beginReadingActiveClue()
+        }
+    }
+
+    // MARK: - Daily Double Wager (Voice OR Tap)
+
+    public func handleVoiceWager(
+        playerId: String,
+        audioData: Data?,
+        mimeType: String?,
+        textFallback: String?
+    ) {
+        if phase == .dailyDoubleIntro || phase == .dailyDoubleWager {
+            guard activeClue?.dailyDoublePlayerId == playerId else { return }
+            let maxWager = currentMaxDailyDoubleWager ?? round.maxDailyDoubleMinimum
+            parseAndApplyVoiceWager(
+                playerId: playerId,
+                minWager: 5,
+                maxWager: maxWager,
+                audioData: audioData,
+                mimeType: mimeType,
+                textFallback: textFallback
+            ) { [weak self] wager, transcript in
+                guard let self else { return }
+                let pName = self.player(id: playerId)?.name ?? "Player"
+                self.log("\(pName) spoke Daily Double wager \"\(transcript)\" -> $\(wager)")
+                self.submitDailyDoubleWager(playerId: playerId, wager: wager)
+            }
+        } else if phase == .finalCategoryWager {
+            guard finalContext?.eligiblePlayerIds.contains(playerId) == true else { return }
+            let maxWager = maxFinalWager(for: playerId)
+            parseAndApplyVoiceWager(
+                playerId: playerId,
+                minWager: 0,
+                maxWager: maxWager,
+                audioData: audioData,
+                mimeType: mimeType,
+                textFallback: textFallback
+            ) { [weak self] wager, transcript in
+                guard let self else { return }
+                let pName = self.player(id: playerId)?.name ?? "Player"
+                self.log("\(pName) spoke Final Peril wager (locked).")
+                self.submitFinalWager(playerId: playerId, wager: wager)
+                _ = transcript
+            }
+        }
+    }
+
+    private func parseAndApplyVoiceWager(
+        playerId: String,
+        minWager: Int,
+        maxWager: Int,
+        audioData: Data?,
+        mimeType: String?,
+        textFallback: String?,
+        onParsed: @escaping @MainActor (Int, String) -> Void
+    ) {
+        let playerName = player(id: playerId)?.name ?? "Player"
+        let sttCfg = currentSTTConfig()
+        let llmCfg = currentLLMConfig()
+        let isFinal = (phase == .finalCategoryWager)
+        if !isFinal {
+            isProcessingVoiceCommand = true
+            hostBannerText = "Listening to \(playerName)'s wager..."
+            broadcast()
+        }
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if !isFinal { self.isProcessingVoiceCommand = false }
+            }
+
+            var transcript = textFallback?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if transcript.isEmpty, let data = audioData, !data.isEmpty {
+                do {
+                    transcript = try await self.sttService.transcribe(
+                        audioData: data,
+                        mimeType: mimeType ?? "audio/wav",
+                        hintPhrases: ["true daily double", "all in", "500", "1000", "1500", "2000"],
+                        config: sttCfg
+                    )
+                } catch {
+                    self.hostBannerText = "Didn't catch that wager, \(playerName). Please speak again or use the slider."
+                    self.broadcast()
+                    return
+                }
+            }
+
+            if let parsed = await self.voiceCommandParser.parseWager(
+                transcript: transcript,
+                minWager: minWager,
+                maxWager: maxWager,
+                llmConfig: llmCfg
+            ) {
+                onParsed(parsed, transcript)
+            } else {
+                if self.phase != .finalCategoryWager {
+                    self.hostBannerText = "Couldn't understand wager \"\(transcript)\" — try saying a dollar amount or \"True Daily Double\"."
+                    self.broadcast()
+                }
+            }
+        }
+    }
+
+    public func submitDailyDoubleWager(playerId: String, wager: Int) {
+        guard phase == .dailyDoubleIntro || phase == .dailyDoubleWager,
+              var ctx = activeClue, ctx.isDailyDouble, ctx.dailyDoublePlayerId == playerId else { return }
+
+        let maxWager = currentMaxDailyDoubleWager ?? round.maxDailyDoubleMinimum
+        let clamped = min(max(wager, 5), maxWager)
+        ctx.effectiveWager = clamped
+        activeClue = ctx
+        cancelTimersAndSpeech()
+
+        let pName = player(id: playerId)?.name ?? "Contestant"
+        let isTrueDD = (player(id: playerId)?.score ?? 0) > 0 && clamped == (player(id: playerId)?.score ?? 0)
+        let wagerLine = isTrueDD
+            ? [
+                "A true Daily Double—\(clamped) dollars. Bold move, \(pName).",
+                "All of it! \(clamped) dollars on the line, \(pName). Let's see what happens."
+            ].randomElement()!
+            : "\(clamped) dollars it is, \(pName)."
+        hostBannerText = wagerLine
+        log(wagerLine)
+        playSFX(.voiceSelect)
+        beginReadingActiveClue(prefixAnnouncement: wagerLine)
+    }
+
+    // MARK: - Reading Clue & Buzzer Mechanics
+
+    private func beginReadingActiveClue(prefixAnnouncement: String? = nil) {
+        guard let ctx = activeClue else { return }
+        cancelTimersAndSpeech()
+        phase = .clueReading
+        buzzerLockoutUntilEpochMs = [:]
+        hostBannerText = "\(ctx.categoryTitle) — $\(ctx.effectiveWager)"
+        log("Clue: [\(ctx.categoryTitle) $\(ctx.effectiveWager)] \(ctx.clue.prompt)")
+        broadcast()
+
+        let speechText: String
+        if let prefix = prefixAnnouncement {
+            speechText = "\(prefix) Here is the clue: \(ctx.clue.prompt)"
+        } else {
+            speechText = ctx.clue.prompt
+        }
+
+        speechFlowTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.speakHost(speechText)
+            guard !Task.isCancelled, self.phase == .clueReading else { return }
+
+            if let current = self.activeClue, current.isDailyDouble, let ddPlayer = current.dailyDoublePlayerId {
+                self.beginPlayerAnswering(playerId: ddPlayer, buzzMs: nil)
+            } else {
+                self.openBuzzers()
+            }
+        }
+    }
+
+    public func hostForceOpenBuzzers() {
+        guard (phase == .clueReading || phase == .reboundPause), let ctx = activeClue else { return }
+        cancelTimersAndSpeech()
+        if ctx.isDailyDouble, let ddPlayer = ctx.dailyDoublePlayerId {
+            beginPlayerAnswering(playerId: ddPlayer, buzzMs: nil)
+        } else {
+            openBuzzers()
+        }
+    }
+
+    public func openBuzzers() {
+        guard var ctx = activeClue else { return }
+        cancelTimersAndSpeech()
+
+        // If all connected/existing players already attempted, reveal answer
+        let remainingEligible = players.filter { !ctx.attemptedPlayerIds.contains($0.id) }
+        if remainingEligible.isEmpty {
+            finishClueNoWinner()
+            return
+        }
+
+        let now = Self.nowEpochMs()
+        ctx.buzzersOpenedAtEpochMs = now
+        ctx.activeBuzzerPlayerId = nil
+        ctx.answerDeadlineEpochMs = now + Int64(settings.buzzWindowSeconds * 1000)
+        activeClue = ctx
+        phase = .buzzersOpen
+        hostBannerText = "Buzzers are OPEN!"
+        playSFX(.buzzOpen)
+        broadcast()
+
+        let windowSecs = settings.buzzWindowSeconds
+        timerTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(windowSecs))
+            guard let self, !Task.isCancelled, self.phase == .buzzersOpen else { return }
+            self.finishClueNoWinner()
+        }
+    }
+
+    public func handleBuzz(playerId: String) {
+        guard let ctx = activeClue else { return }
+        let now = Self.nowEpochMs()
+
+        // Early buzz during clue reading -> Authentic 250ms lockout penalty!
+        if phase == .clueReading {
+            let lockUntil = now + Int64(settings.buzzerLockoutMs)
+            buzzerLockoutUntilEpochMs[playerId] = lockUntil
+            if let idx = players.firstIndex(where: { $0.id == playerId }) {
+                players[idx].stats.earlyBuzzLockouts += 1
+            }
+            onNotifyPlayerLockout?(playerId, settings.buzzerLockoutMs)
+            broadcast()
+            return
+        }
+
+        guard phase == .buzzersOpen else { return }
+        guard !ctx.attemptedPlayerIds.contains(playerId) else { return }
+
+        // Check active lockout penalty
+        if let lockUntil = buzzerLockoutUntilEpochMs[playerId], now < lockUntil {
+            let remaining = Int(lockUntil - now)
+            onNotifyPlayerLockout?(playerId, remaining)
+            return
+        }
+
+        let reactionMs = ctx.buzzersOpenedAtEpochMs.map { Int(max(0, now - $0)) }
+        beginPlayerAnswering(playerId: playerId, buzzMs: reactionMs)
+    }
+
+    private func beginPlayerAnswering(playerId: String, buzzMs: Int?) {
+        guard var ctx = activeClue else { return }
+        cancelTimersAndSpeech()
+
+        let now = Self.nowEpochMs()
+        ctx.activeBuzzerPlayerId = playerId
+        ctx.buzzedAtMs = buzzMs
+        ctx.liveTranscript = nil
+        ctx.answerDeadlineEpochMs = now + Int64(settings.answerTimeSeconds * 1000)
+        activeClue = ctx
+        phase = .playerAnswering
+
+        if let idx = players.firstIndex(where: { $0.id == playerId }) {
+            players[idx].stats.buzzWins += 1
+            if let ms = buzzMs {
+                if let fastest = players[idx].stats.fastestBuzzMs {
+                    players[idx].stats.fastestBuzzMs = min(fastest, ms)
+                } else {
+                    players[idx].stats.fastestBuzzMs = ms
+                }
+            }
+        }
+
+        let pName = player(id: playerId)?.name ?? "Player"
+        hostBannerText = "\(pName) buzzed in! Listening for your question..."
+        log("\(pName) buzzed in" + (buzzMs.map { " (\($0)ms)" } ?? "") + ".")
+        playSFX(.buzzIn)
+        broadcast()
+
+        let answerSecs = settings.answerTimeSeconds
+        timerTask = Task { @MainActor [weak self] in
+            // Give a 1.5s grace buffer for audio upload after countdown hits 0
+            try? await Task.sleep(for: .milliseconds(answerSecs * 1000 + 1500))
+            guard let self, !Task.isCancelled, self.phase == .playerAnswering else { return }
+            self.evaluatePlayerResponse(playerId: playerId, audioData: nil, mimeType: nil, textAnswer: "")
+        }
+    }
+
+    // MARK: - Answering & LLM Judging
+
+    public func evaluatePlayerResponse(
+        playerId: String,
+        audioData: Data?,
+        mimeType: String?,
+        textAnswer: String?
+    ) {
+        guard phase == .playerAnswering,
+              let ctx = activeClue,
+              ctx.activeBuzzerPlayerId == playerId else { return }
+
+        cancelTimersAndSpeech()
+        phase = .judging
+        let playerObj = player(id: playerId)
+        let playerName = playerObj?.name ?? "Contestant"
+        let alreadyWarned = playerObj?.usedSingleRoundPhrasingWarning ?? false
+        hostBannerText = "Judging \(playerName)'s response..."
+        broadcast()
+
+        let sttCfg = currentSTTConfig()
+        let sttProvider = settings.sttProvider
+        let llmCfg = currentLLMConfig()
+        let hostProfile = settings.activeHostProfile
+        let fastMode = settings.fastJudgingEnabled
+        let currentRound = round
+        let strictness = settings.questionStrictness
+        let hints = [ctx.categoryTitle, ctx.clue.answer] + ctx.clue.acceptableAnswers + ["What is", "Who is", "Where is"]
+        let matchContext = buildMatchContext(for: ctx, playerId: playerId)
+
+        speechFlowTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+
+            let typedText = textAnswer?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+            // ULTRA-FAST PATH: When Gemini is the active LLM and audio was recorded,
+            // transcribe + judge in ONE single multimodal Gemini call (~1.2-2.0s faster!).
+            if fastMode,
+               typedText.isEmpty,
+               let audio = audioData, !audio.isEmpty,
+               let activeLLM = llmCfg,
+               activeLLM.provider == .gemini,
+               activeLLM.isConfigured,
+               (sttProvider == .auto || sttProvider == .gemini) {
+                if let directResult = try? await self.judgeService.evaluateAudioDirectlyWithGemini(
+                    category: ctx.categoryTitle,
+                    cluePrompt: ctx.clue.prompt,
+                    expectedAnswer: ctx.clue.answer,
+                    acceptableAnswers: ctx.clue.acceptableAnswers,
+                    playerName: playerName,
+                    audioData: audio,
+                    mimeType: mimeType ?? "audio/wav",
+                    round: currentRound,
+                    strictness: strictness,
+                    playerAlreadyUsedWarning: alreadyWarned,
+                    hostProfile: hostProfile,
+                    matchContext: matchContext,
+                    config: activeLLM
+                ) {
+                    guard !Task.isCancelled, self.phase == .judging else { return }
+                    if var updated = self.activeClue {
+                        updated.liveTranscript = directResult.transcript.isEmpty ? "(No speech detected)" : directResult.transcript
+                        self.activeClue = updated
+                        self.broadcast()
+                    }
+                    await self.applyJudgeResult(directResult, forPlayerId: playerId)
+                    return
+                }
+            }
+
+            var transcript = typedText
+            if transcript.isEmpty, let audio = audioData, !audio.isEmpty {
+                do {
+                    transcript = try await self.sttService.transcribe(
+                        audioData: audio,
+                        mimeType: mimeType ?? "audio/wav",
+                        hintPhrases: hints,
+                        config: sttCfg
+                    )
+                } catch {
+                    self.log("STT error: \(error.localizedDescription)")
+                    transcript = ""
+                }
+            }
+
+            if var updated = self.activeClue {
+                updated.liveTranscript = transcript.isEmpty ? "(No speech detected)" : transcript
+                self.activeClue = updated
+                self.broadcast()
+            }
+
+            let result = await self.judgeService.evaluateAnswer(
+                category: ctx.categoryTitle,
+                cluePrompt: ctx.clue.prompt,
+                expectedAnswer: ctx.clue.answer,
+                acceptableAnswers: ctx.clue.acceptableAnswers,
+                playerName: playerName,
+                playerTranscript: transcript,
+                round: currentRound,
+                strictness: strictness,
+                playerAlreadyUsedWarning: alreadyWarned,
+                hostProfile: hostProfile,
+                matchContext: matchContext,
+                fastExactMatchEnabled: fastMode,
+                llmConfig: llmCfg
+            )
+
+            guard !Task.isCancelled, self.phase == .judging else { return }
+            await self.applyJudgeResult(result, forPlayerId: playerId)
+        }
+    }
+
+    private func buildMatchContext(for ctx: ActiveClueContext, playerId: String) -> JudgeMatchContext {
+        let canRebound = !ctx.isDailyDouble && players.contains(where: { $0.id != playerId && !ctx.attemptedPlayerIds.contains($0.id) })
+        let allowSpecific = !ctx.promptedSpecificityPlayerIds.contains(playerId)
+        let currentScore = player(id: playerId)?.score ?? 0
+        let topOtherScore = players.filter { $0.id != playerId }.map(\.score).max() ?? Int.min
+        let takesLead = players.count > 1 && currentScore <= topOtherScore && (currentScore + ctx.effectiveWager) > topOtherScore
+        let streak = streakByPlayerId[playerId, default: 0]
+        let completesCat = currentCategories.indices.contains(ctx.categoryIndex)
+            && currentCategories[ctx.categoryIndex].clues.allSatisfy(\.isUsed)
+        return JudgeMatchContext(
+            canRebound: canRebound,
+            allowBeMoreSpecific: allowSpecific,
+            takesLeadIfCorrect: takesLead,
+            currentStreak: streak,
+            completesCategory: completesCat
+        )
+    }
+
+    private func applyJudgeResult(_ result: JudgeResult, forPlayerId playerId: String) async {
+        guard var ctx = activeClue else { return }
+        let pName = player(id: playerId)?.name ?? "Player"
+
+        // Authentic Jeopardy "Be more specific!" follow-up — gives the player 4 seconds to clarify without docking points!
+        if result.verdict == .needsMoreSpecific && !ctx.promptedSpecificityPlayerIds.contains(playerId) {
+            ctx.promptedSpecificityPlayerIds.append(playerId)
+            ctx.lastJudgeResult = result
+            activeClue = ctx
+            phase = .reboundPause
+            hostBannerText = result.hostResponse
+            log("\(pName) said \"\(result.transcript)\" -> BE MORE SPECIFIC.")
+            broadcast()
+
+            await speakHost(result.hostResponse)
+            guard !Task.isCancelled, phase == .reboundPause else { return }
+            beginSpecificityFollowUp(playerId: playerId)
+            return
+        }
+
+        let isCorrect = (result.verdict == .correct || result.verdict == .phrasingWarning)
+        let delta = isCorrect ? ctx.effectiveWager : -ctx.effectiveWager
+
+        if let idx = players.firstIndex(where: { $0.id == playerId }) {
+            players[idx].score += delta
+            if isCorrect {
+                players[idx].stats.correctCount += 1
+                streakByPlayerId[playerId, default: 0] += 1
+                if result.verdict == .phrasingWarning {
+                    players[idx].usedSingleRoundPhrasingWarning = true
+                }
+            } else {
+                players[idx].stats.incorrectCount += 1
+                streakByPlayerId[playerId] = 0
+            }
+        }
+
+        ctx.lastJudgeResult = result
+        ctx.lastAwardedDelta = delta
+        ctx.lastAnsweredPlayerId = playerId
+        if !ctx.attemptedPlayerIds.contains(playerId) {
+            ctx.attemptedPlayerIds.append(playerId)
+        }
+        activeClue = ctx
+
+        log("\(pName) said \"\(result.transcript)\" -> \(result.verdict.rawValue.uppercased()) (\(delta >= 0 ? "+" : "")$\(delta)). \(result.reasoning)")
+
+        if isCorrect {
+            selectingPlayerId = playerId
+            phase = .clueResult
+            hostBannerText = result.hostResponse
+            playSFX(.correct)
+            broadcast()
+
+            await speakHost(result.hostResponse)
+            guard !Task.isCancelled, phase == .clueResult else { return }
+            try? await Task.sleep(for: .milliseconds(750))
+            guard !Task.isCancelled, phase == .clueResult else { return }
+            enterBoardPhase(announceSelector: false)
+        } else {
+            hostBannerText = result.hostResponse
+            playSFX(.incorrect)
+
+            let anyoneLeft = !ctx.isDailyDouble && players.contains(where: { !ctx.attemptedPlayerIds.contains($0.id) })
+            if anyoneLeft {
+                // Dedicated rebound pause while host reacts (no unfair early-buzz lockout!)
+                phase = .reboundPause
+                broadcast()
+                await speakHost(result.hostResponse)
+                guard !Task.isCancelled, phase == .reboundPause else { return }
+                openBuzzers()
+            } else {
+                phase = .clueResult
+                let alreadyRevealed = result.hostResponse.localizedCaseInsensitiveContains(ctx.clue.answer)
+                let revealLine = alreadyRevealed
+                    ? result.hostResponse
+                    : "\(result.hostResponse) We were looking for \(ctx.clue.answer)."
+                hostBannerText = revealLine
+                broadcast()
+                await speakHost(revealLine)
+                guard !Task.isCancelled, phase == .clueResult else { return }
+                try? await Task.sleep(for: .milliseconds(900))
+                guard !Task.isCancelled, phase == .clueResult else { return }
+                enterBoardPhase(announceSelector: false)
+            }
+        }
+    }
+
+    private func beginSpecificityFollowUp(playerId: String) {
+        guard var ctx = activeClue else { return }
+        cancelTimersAndSpeech()
+        let followUpSecs = 5
+        let now = Self.nowEpochMs()
+        ctx.activeBuzzerPlayerId = playerId
+        ctx.liveTranscript = nil
+        ctx.answerDeadlineEpochMs = now + Int64(followUpSecs * 1000)
+        activeClue = ctx
+        phase = .playerAnswering
+
+        let pName = player(id: playerId)?.name ?? "Player"
+        hostBannerText = "\(pName), be more specific..."
+        playSFX(.buzzOpen)
+        broadcast()
+
+        timerTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(followUpSecs * 1000 + 1200))
+            guard let self, !Task.isCancelled, self.phase == .playerAnswering else { return }
+            self.evaluatePlayerResponse(playerId: playerId, audioData: nil, mimeType: nil, textAnswer: "")
+        }
+    }
+
+    private func finishClueNoWinner() {
+        guard let ctx = activeClue else { return }
+        cancelTimersAndSpeech()
+        phase = .clueResult
+        let immediateBanner = "Time's up — \(ctx.clue.answer)"
+        hostBannerText = immediateBanner
+        log("No winner. Answer: \(ctx.clue.answer)")
+        playSFX(.timesUp)
+        broadcast()
+
+        let llmCfg = currentLLMConfig()
+        let hostProfile = settings.activeHostProfile
+        let category = ctx.categoryTitle
+        let prompt = ctx.clue.prompt
+        let answer = ctx.clue.answer
+
+        speechFlowTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let revealText = await self.judgeService.generateNoWinnerReveal(
+                category: category,
+                cluePrompt: prompt,
+                expectedAnswer: answer,
+                hostProfile: hostProfile,
+                llmConfig: llmCfg
+            )
+            guard !Task.isCancelled, self.phase == .clueResult else { return }
+            self.hostBannerText = revealText
+            self.broadcast()
+            await self.speakHost(revealText)
+            guard !Task.isCancelled, self.phase == .clueResult else { return }
+            try? await Task.sleep(for: .milliseconds(900))
+            guard !Task.isCancelled, self.phase == .clueResult else { return }
+            self.enterBoardPhase(announceSelector: false)
+        }
+    }
+
+    // MARK: - Host Override Controls
+
+    public func hostOverrideLastVerdict(accept: Bool) {
+        guard var ctx = activeClue,
+              let lastPlayerId = ctx.lastAnsweredPlayerId,
+              let idx = players.firstIndex(where: { $0.id == lastPlayerId }) else { return }
+
+        cancelTimersAndSpeech()
+        let prevDelta = ctx.lastAwardedDelta ?? 0
+        let newDelta = accept ? ctx.effectiveWager : -ctx.effectiveWager
+        let adjustment = newDelta - prevDelta
+        players[idx].score += adjustment
+
+        let pName = players[idx].name
+        let rulingLine = accept
+            ? "Our judges have reviewed that—we're going to credit \(pName)!"
+            : "After review, our judges cannot accept that response, \(pName)."
+        ctx.lastAwardedDelta = newDelta
+        ctx.lastJudgeResult = JudgeResult(
+            verdict: accept ? .correct : .incorrect,
+            confidence: 1.0,
+            hostResponse: rulingLine,
+            reasoning: "Manual host override.",
+            transcript: ctx.liveTranscript ?? "",
+            usedFallback: false
+        )
+        activeClue = ctx
+        hostBannerText = rulingLine
+        log("Host override for \(pName): \(accept ? "ACCEPTED" : "REJECTED") (adjustment \(adjustment >= 0 ? "+" : "")$\(adjustment)).")
+
+        if accept {
+            selectingPlayerId = lastPlayerId
+            phase = .clueResult
+            playSFX(.correct)
+            broadcast()
+            speechFlowTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.speakHost(rulingLine)
+                guard !Task.isCancelled, self.phase == .clueResult else { return }
+                try? await Task.sleep(for: .milliseconds(1500))
+                guard !Task.isCancelled, self.phase == .clueResult else { return }
+                self.enterBoardPhase(announceSelector: false)
+            }
+        } else {
+            playSFX(.incorrect)
+            let anyoneLeft = !ctx.isDailyDouble && players.contains(where: { !ctx.attemptedPlayerIds.contains($0.id) })
+            if anyoneLeft {
+                phase = .reboundPause
+                broadcast()
+                speechFlowTask = Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    await self.speakHost(rulingLine)
+                    guard !Task.isCancelled, self.phase == .reboundPause else { return }
+                    self.openBuzzers()
+                }
+            } else {
+                phase = .clueResult
+                broadcast()
+                speechFlowTask = Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    await self.speakHost("\(rulingLine) The correct response is: What is \(ctx.clue.answer)?")
+                    guard !Task.isCancelled, self.phase == .clueResult else { return }
+                    try? await Task.sleep(for: .milliseconds(1600))
+                    guard !Task.isCancelled, self.phase == .clueResult else { return }
+                    self.enterBoardPhase(announceSelector: false)
+                }
+            }
+        }
+    }
+
+    public func hostGiveBoardControl(toPlayerId playerId: String) {
+        guard let p = player(id: playerId) else { return }
+        selectingPlayerId = playerId
+        log("Host gave board control to \(p.name).")
+        if phase == .board {
+            hostBannerText = "\(p.name), select a category and amount—by voice or tap."
+        }
+        broadcast()
+    }
+
+    public func hostReturnToBoard() {
+        cancelTimersAndSpeech()
+        sfx.stopThinkingMusic()
+        enterBoardPhase(announceSelector: false)
+    }
+
+    public func hostAdjustScore(playerId: String, delta: Int) {
+        guard let idx = players.firstIndex(where: { $0.id == playerId }) else { return }
+        players[idx].score += delta
+        log("Host adjusted \(players[idx].name)'s score by \(delta >= 0 ? "+" : "")$\(delta).")
+        broadcast()
+    }
+
+    public func hostRereadClue() {
+        guard let ctx = activeClue else { return }
+        speechFlowTask?.cancel()
+        speechFlowTask = Task { @MainActor [weak self] in
+            await self?.speakHost(ctx.clue.prompt)
+        }
+    }
+
+    // MARK: - Final Peril
+
+    public func beginFinalPeril() {
+        cancelTimersAndSpeech()
+        sfx.stopThinkingMusic()
+        round = .final
+        activeClue = nil
+
+        // Authentic rule: positive scorers compete; if everyone is <= 0, let everyone play with $1,000 cap!
+        let positive = players.filter { $0.score > 0 }.map(\.id)
+        let eligible = positive.isEmpty ? players.map(\.id) : positive
+
+        let fc = selectedBoard.finalClue
+        finalContext = FinalPerilContext(
+            category: fc.category,
+            prompt: fc.prompt,
+            answer: fc.answer,
+            eligiblePlayerIds: eligible
+        )
+        phase = .finalCategoryWager
+        hostBannerText = "FINAL PERIL! Category: \(fc.category). Lock in your wagers on your phones!"
+        log("Final Peril started — Category: \(fc.category)")
+        playSFX(.boardFill)
+        broadcast()
+
+        speechFlowTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.speakHost("It is time for Final Peril! Tonight's category is: \(fc.category). Players, please lock in your wagers.")
+        }
+    }
+
+    public func submitFinalWager(playerId: String, wager: Int) {
+        guard phase == .finalCategoryWager,
+              var fc = finalContext,
+              fc.eligiblePlayerIds.contains(playerId) else { return }
+
+        let maxW = maxFinalWager(for: playerId)
+        let clamped = min(max(wager, 0), maxW)
+        var sub = fc.submissions[playerId] ?? FinalSubmission(playerId: playerId)
+        sub.wager = clamped
+        fc.submissions[playerId] = sub
+        finalContext = fc
+        broadcast()
+
+        let allLocked = fc.eligiblePlayerIds.allSatisfy { fc.submissions[$0]?.wager != nil }
+        if allLocked {
+            startFinalPerilClue()
+        }
+    }
+
+    public func startFinalPerilClue() {
+        guard phase == .finalCategoryWager, var fc = finalContext else { return }
+        cancelTimersAndSpeech()
+
+        // Default any missing wagers to 0
+        for pid in fc.eligiblePlayerIds where fc.submissions[pid]?.wager == nil {
+            var sub = fc.submissions[pid] ?? FinalSubmission(playerId: pid)
+            sub.wager = 0
+            fc.submissions[pid] = sub
+        }
+
+        let secs = settings.finalPerilSeconds
+        fc.answerDeadlineEpochMs = nil // Countdown begins right after host finishes reading the clue!
+        finalContext = fc
+        phase = .finalClueAnswering
+        hostBannerText = "FINAL PERIL — Listen to the clue..."
+        broadcast()
+
+        speechFlowTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.speakHost("Here is your Final Peril clue: \(fc.prompt). Good luck—\(secs) seconds.")
+            guard !Task.isCancelled, self.phase == .finalClueAnswering else { return }
+            if var liveFC = self.finalContext {
+                liveFC.answerDeadlineEpochMs = Self.nowEpochMs() + Int64(secs * 1000)
+                self.finalContext = liveFC
+            }
+            self.hostBannerText = "FINAL PERIL — \(secs) seconds on the clock! Submit your response."
+            self.playSFX(.finalThink)
+
+            self.timerTask?.cancel()
+            self.timerTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(secs + 1))
+                guard let self, !Task.isCancelled, self.phase == .finalClueAnswering else { return }
+                self.finishFinalPerilAnswering()
+            }
+        }
+    }
+
+    public func submitFinalResponse(
+        playerId: String,
+        audioData: Data?,
+        mimeType: String?,
+        textAnswer: String?
+    ) {
+        guard phase == .finalClueAnswering,
+              let fc = finalContext,
+              fc.eligiblePlayerIds.contains(playerId) else { return }
+
+        let sttCfg = currentSTTConfig()
+        let hints = [fc.category, fc.answer] + selectedBoard.finalClue.acceptableAnswers + ["What is", "Who is"]
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            var answerText = textAnswer?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if answerText.isEmpty, let audio = audioData, !audio.isEmpty {
+                answerText = (try? await self.sttService.transcribe(
+                    audioData: audio,
+                    mimeType: mimeType ?? "audio/wav",
+                    hintPhrases: hints,
+                    config: sttCfg
+                )) ?? ""
+            }
+
+            guard var latestFC = self.finalContext else { return }
+            var sub = latestFC.submissions[playerId] ?? FinalSubmission(playerId: playerId)
+            sub.responseText = answerText
+            latestFC.submissions[playerId] = sub
+            self.finalContext = latestFC
+            self.broadcast()
+
+            let allSubmitted = latestFC.eligiblePlayerIds.allSatisfy { latestFC.submissions[$0]?.responseText != nil }
+            if allSubmitted && self.phase == .finalClueAnswering {
+                self.finishFinalPerilAnswering()
+            }
+        }
+    }
+
+    public func finishFinalPerilAnswering() {
+        guard phase == .finalClueAnswering, let fc = finalContext else { return }
+        cancelTimersAndSpeech()
+        sfx.stopThinkingMusic()
+        playSFX(.timesUp)
+        phase = .finalReveal
+        hostBannerText = "Time's up! Judging Final Peril responses..."
+        broadcast()
+
+        let llmCfg = currentLLMConfig()
+        let hostProfile = settings.activeHostProfile
+        let fastMode = settings.fastJudgingEnabled
+        let strictness = settings.questionStrictness
+        let finalClue = selectedBoard.finalClue
+
+        speechFlowTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            // Order reveal from lowest score to highest score for maximum drama!
+            let orderedIds = fc.eligiblePlayerIds.sorted {
+                (self.player(id: $0)?.score ?? 0) < (self.player(id: $1)?.score ?? 0)
+            }
+            var updatedFC = fc
+            updatedFC.eligiblePlayerIds = orderedIds
+
+            let judgeRef = self.judgeService
+            let jobs: [(String, String, String)] = orderedIds.map { pid in
+                let pName = self.player(id: pid)?.name ?? "Player"
+                let resp = updatedFC.submissions[pid]?.responseText ?? ""
+                return (pid, pName, resp)
+            }
+
+            // Judge all Final Peril players concurrently!
+            let judgedById: [String: JudgeResult] = await withTaskGroup(of: (String, JudgeResult).self) { group in
+                for (pid, pName, resp) in jobs {
+                    group.addTask {
+                        let judged = await judgeRef.evaluateAnswer(
+                            category: finalClue.category,
+                            cluePrompt: finalClue.prompt,
+                            expectedAnswer: finalClue.answer,
+                            acceptableAnswers: finalClue.acceptableAnswers,
+                            playerName: pName,
+                            playerTranscript: resp,
+                            round: .final,
+                            strictness: strictness,
+                            playerAlreadyUsedWarning: true,
+                            hostProfile: hostProfile,
+                            fastExactMatchEnabled: fastMode,
+                            llmConfig: llmCfg
+                        )
+                        return (pid, judged)
+                    }
+                }
+                var map: [String: JudgeResult] = [:]
+                for await (pid, res) in group { map[pid] = res }
+                return map
+            }
+
+            for (pid, judged) in judgedById {
+                var sub = updatedFC.submissions[pid] ?? FinalSubmission(playerId: pid)
+                sub.judgeResult = judged
+                updatedFC.submissions[pid] = sub
+            }
+
+            updatedFC.currentRevealIndex = -1
+            self.finalContext = updatedFC
+            self.hostBannerText = "Pens down! Let's reveal the Final Peril results."
+            self.broadcast()
+            await self.speakHost("Time is up! Let's see what everyone wrote for Final Peril.")
+            // Auto-reveal first player after short pause
+            try? await Task.sleep(for: .milliseconds(900))
+            if !Task.isCancelled, self.phase == .finalReveal {
+                self.revealNextFinalPlayer()
+            }
+        }
+    }
+
+    public func revealNextFinalPlayer() {
+        guard phase == .finalReveal, var fc = finalContext else { return }
+        let nextIndex = fc.currentRevealIndex + 1
+        if nextIndex >= fc.eligiblePlayerIds.count {
+            finishGame()
+            return
+        }
+
+        fc.currentRevealIndex = nextIndex
+        let pid = fc.eligiblePlayerIds[nextIndex]
+        if var sub = fc.submissions[pid] {
+            sub.isRevealed = true
+            let wager = sub.wager ?? 0
+            let isCorrect = sub.judgeResult?.verdict == .correct || sub.judgeResult?.verdict == .phrasingWarning
+            if let pIdx = players.firstIndex(where: { $0.id == pid }) {
+                players[pIdx].score += isCorrect ? wager : -wager
+            }
+            fc.submissions[pid] = sub
+            finalContext = fc
+
+            let pName = player(id: pid)?.name ?? "Player"
+            let wrote = sub.responseText?.isEmpty == false ? sub.responseText! : "nothing"
+            let outcome = isCorrect ? "Correct! Adding $\(wager)" : "Sorry, that costs $\(wager)"
+            hostBannerText = "\(pName): \"\(wrote)\" — \(outcome)"
+            playSFX(isCorrect ? .correct : .incorrect)
+            broadcast()
+
+            speechFlowTask?.cancel()
+            speechFlowTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                let newScore = self.player(id: pid)?.score ?? 0
+                await self.speakHost("\(pName), you wrote: \(wrote). \(outcome), bringing your total to \(newScore) dollars.")
+            }
+        }
+    }
+
+    public func finishGame() {
+        cancelTimersAndSpeech()
+        sfx.stopThinkingMusic()
+        phase = .gameOver
+        let winner = players.max(by: { $0.score < $1.score })
+        let winLine = winner.map { "Congratulations to \($0.name), tonight's Peril champion with $\($0.score)!" } ?? "Thanks for playing Peril!"
+        hostBannerText = winLine
+        log(winLine)
+        playSFX(.gameWin)
+        broadcast()
+
+        speechFlowTask = Task { @MainActor [weak self] in
+            await self?.speakHost(winLine)
+        }
+    }
+
+    // MARK: - Snapshot Builder
+
+    public func makePublicSnapshot() -> PublicGameSnapshot {
+        let publicCats = currentCategories.enumerated().map { cIdx, cat in
+            PublicBoardCategory(
+                index: cIdx,
+                title: cat.title,
+                clues: cat.clues.enumerated().map { qIdx, q in
+                    PublicBoardClue(index: qIdx, value: q.value, isUsed: q.isUsed)
+                }
+            )
+        }
+
+        let publicClue: PublicActiveClue? = activeClue.map { ctx in
+            let revealAnswer = (phase == .clueResult) ? ctx.clue.answer : nil
+            return PublicActiveClue(
+                categoryTitle: ctx.categoryTitle,
+                value: ctx.clue.value,
+                effectiveWager: ctx.effectiveWager,
+                prompt: (phase == .dailyDoubleIntro || phase == .dailyDoubleWager) ? "" : ctx.clue.prompt,
+                isDailyDouble: ctx.isDailyDouble,
+                dailyDoublePlayerId: ctx.dailyDoublePlayerId,
+                activeBuzzerPlayerId: ctx.activeBuzzerPlayerId,
+                buzzedAtMs: ctx.buzzedAtMs,
+                attemptedPlayerIds: ctx.attemptedPlayerIds,
+                answerDeadlineEpochMs: ctx.answerDeadlineEpochMs,
+                liveTranscript: ctx.liveTranscript,
+                verdict: ctx.lastJudgeResult?.verdict,
+                hostResponse: ctx.lastJudgeResult?.hostResponse,
+                revealedAnswer: revealAnswer,
+                lastAwardedDelta: ctx.lastAwardedDelta,
+                lastAnsweredPlayerId: ctx.lastAnsweredPlayerId
+            )
+        }
+
+        let publicFinal: PublicFinalState? = finalContext.map { fc in
+            let currentRevealPid = (fc.currentRevealIndex >= 0 && fc.currentRevealIndex < fc.eligiblePlayerIds.count)
+                ? fc.eligiblePlayerIds[fc.currentRevealIndex]
+                : nil
+            let revealedSubs = fc.eligiblePlayerIds.compactMap { pid -> FinalSubmission? in
+                guard let sub = fc.submissions[pid], sub.isRevealed else { return nil }
+                return sub
+            }
+            return PublicFinalState(
+                category: fc.category,
+                prompt: phase == .finalCategoryWager ? nil : fc.prompt,
+                revealedAnswer: (phase == .finalReveal || phase == .gameOver) ? fc.answer : nil,
+                eligiblePlayerIds: fc.eligiblePlayerIds,
+                wagerLockedPlayerIds: fc.eligiblePlayerIds.filter { fc.submissions[$0]?.wager != nil },
+                answerLockedPlayerIds: fc.eligiblePlayerIds.filter { fc.submissions[$0]?.responseText != nil },
+                answerDeadlineEpochMs: fc.answerDeadlineEpochMs,
+                currentRevealPlayerId: currentRevealPid,
+                revealedSubmissions: revealedSubs
+            )
+        }
+
+        return PublicGameSnapshot(
+            roomCode: roomCode,
+            phase: phase,
+            round: round,
+            boardTitle: selectedBoard.title,
+            joinURL: joinURL,
+            httpsJoinURL: httpsJoinURL,
+            players: players,
+            selectingPlayerId: selectingPlayerId,
+            roundIntroCategoryIndex: roundIntroCategoryIndex,
+            categories: publicCats,
+            activeClue: publicClue,
+            finalState: publicFinal,
+            hostBannerText: hostBannerText,
+            highlightedCategoryIndex: highlightedCategoryIndex,
+            highlightedClueIndex: highlightedClueIndex,
+            latestAudioClipURL: latestClipIdForWeb.map { "/audio/\($0).mp3" },
+            latestAudioClipId: latestClipIdForWeb,
+            serverEpochMs: Self.nowEpochMs(),
+            buzzerLockoutUntilEpochMs: buzzerLockoutUntilEpochMs,
+            maxDailyDoubleWager: currentMaxDailyDoubleWager,
+            hostIsSpeaking: hostAudio.isSpeaking
+        )
+    }
+
+    // MARK: - Utilities
+
+    private func speakHost(_ text: String) async {
+        let cfg = currentTTSConfig()
+        _ = await hostAudio.speak(text, enabled: settings.hostVoiceEnabled, config: cfg) { [weak self] clipId in
+            guard let self else { return }
+            self.latestClipIdForWeb = clipId
+            self.broadcast(audioURL: "/audio/\(clipId).mp3")
+        }
+        // Broadcast once host finishes speaking so player phones know it's safe to auto-open the mic!
+        broadcast()
+    }
+
+    private func playSFX(_ cue: SoundCue) {
+        syncAudioSettings()
+        sfx.play(cue)
+        broadcast(sfx: cue.rawValue)
+    }
+
+    public func broadcast(sfx: String? = nil, audioURL: String? = nil) {
+        onBroadcastState?(makePublicSnapshot(), sfx, audioURL)
+    }
+
+    private func cancelTimersAndSpeech() {
+        timerTask?.cancel()
+        timerTask = nil
+        speechFlowTask?.cancel()
+        speechFlowTask = nil
+        voiceCommandTask?.cancel()
+        voiceCommandTask = nil
+        isProcessingVoiceCommand = false
+        hostAudio.stop()
+    }
+
+    private func resetUsage(_ categories: [TriviaCategory]) -> [TriviaCategory] {
+        categories.map { cat in
+            TriviaCategory(
+                id: cat.id,
+                title: cat.title,
+                subtitle: cat.subtitle,
+                clues: cat.clues.map { c in
+                    var copy = c
+                    copy.isUsed = false
+                    return copy
+                }
+            )
+        }
+    }
+
+    public func log(_ message: String) {
+        let df = DateFormatter()
+        df.dateFormat = "HH:mm:ss"
+        eventLog.insert("[\(df.string(from: Date()))] \(message)", at: 0)
+        if eventLog.count > 80 { eventLog.removeLast() }
+    }
+
+    public static func nowEpochMs() -> Int64 {
+        Int64(Date().timeIntervalSince1970 * 1000)
+    }
+
+    public static func generateRoomCode() -> String {
+        let chars = Array("ABCDEFGHJKLMNPQRSTUVWXYZ")
+        return String((0..<4).map { _ in chars.randomElement()! })
+    }
+}
+
+public enum EngineError: LocalizedError {
+    case invalidInput(String)
+    case roomFull(Int)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidInput(let msg): return msg
+        case .roomFull(let max): return "Room is full (maximum \(max) players)."
+        }
+    }
+}
