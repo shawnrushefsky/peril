@@ -352,15 +352,40 @@ public final class QuestionBankStore: ObservableObject {
 
         let sorted = scored.sorted { $0.score > $1.score }
         var picked: [BankClue] = []
+        var pickedIds = Set<String>()
         var perCatCount: [String: Int] = [:]
-        let maxPerCat = tokens.isEmpty ? 14 : 26
+        // Treat theme tokens as general inspiration (~65% theme-matched, ~35% diverse wildcard categories)
+        // so Single & Double Peril always have wide, lively Jeopardy variety instead of repeating the same 3-4 topics!
+        let maxPerCat = tokens.isEmpty ? 14 : 18
+        let themeQuota = tokens.isEmpty ? limit : Int(Double(limit) * 0.65)
 
         for entry in sorted {
-            if picked.count >= limit { break }
+            if picked.count >= themeQuota { break }
             let count = perCatCount[entry.clue.category, default: 0]
-            if count < maxPerCat {
+            if count < maxPerCat, pickedIds.insert(entry.clue.id).inserted {
                 picked.append(entry.clue)
                 perCatCount[entry.clue.category] = count + 1
+            }
+        }
+
+        if picked.count < limit {
+            let preferredCats = Set(picked.map(\.category))
+            let wildcardPool = allClues
+                .filter { !pickedIds.contains($0.id) }
+                .shuffled()
+                .sorted { a, b in
+                    let aNew = !preferredCats.contains(a.category)
+                    let bNew = !preferredCats.contains(b.category)
+                    if aNew != bNew { return aNew }
+                    return abs(a.difficultyRank - targetRank) < abs(b.difficultyRank - targetRank)
+                }
+            for clue in wildcardPool {
+                if picked.count >= limit { break }
+                let count = perCatCount[clue.category, default: 0]
+                if count < 14, pickedIds.insert(clue.id).inserted {
+                    picked.append(clue)
+                    perCatCount[clue.category] = count + 1
+                }
             }
         }
         return picked

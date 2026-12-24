@@ -93,9 +93,12 @@ public struct BoardGeneratorSheet: View {
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("Theme or Topics").font(.headline)
-                TextField("e.g. Science & Space, Classic Cinema, World History...", text: $theme)
+                Text("General Theme & Inspiration").font(.headline)
+                TextField("Loose vibe or starting topics (e.g. Science & Space, Classic Cinema, Cozy Night In)...", text: $theme)
                     .textFieldStyle(.roundedBorder)
+                Text("Used as creative inspiration — Peril will riff freely with varied angles, wordplay, and surprise categories.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
 
                 HStack(spacing: 8) {
                     ForEach(exampleThemes, id: \.self) { ex in

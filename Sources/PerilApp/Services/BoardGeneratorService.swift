@@ -289,6 +289,7 @@ public final class BoardGeneratorService: Sendable {
         Build 6 punchy ALL-CAPS categories with 5 escalating clues each (\(valuesList)) for \(round.displayTitle).
         \(gapRule)
         Rules:
+        - Treat the user's theme/topics as a LOOSE CREATIVE INSPIRATION — NOT a rigid checklist or literal category list! Riff freely on unexpected sub-angles, adjacent subjects, pop-culture twists, wordplay categories, and a couple of fun wildcard categories so the board feels like an authentic, varied Jeopardy episode rather than literal copies of the prompt words.
         - EVERY clue prompt MUST be written as a declarative statement (the "answer" presented on screen so contestants respond in the form of a question like "What is...?" or "Who is...?"). NEVER phrase a clue as a question or end it with "?".
         \(uniquenessRule)
         - Never reuse the same bankId twice.
@@ -314,7 +315,7 @@ public final class BoardGeneratorService: Sendable {
             : "\nDO NOT REPEAT OR OVERLAP THESE SINGLE PERIL CATEGORIES: \(avoidCategoryTitles.joined(separator: " | "))"
         let userPrompt = """
         Round: \(round.displayTitle)
-        Theme: \(theme)
+        General Theme Inspiration (loose guide, not strict requirements): \(theme)
         Difficulty: \(difficulty)\(notes)\(avoidNote)
         Pre-Validated Clue Catalog:
         \(catalogLines)
@@ -515,6 +516,7 @@ public final class BoardGeneratorService: Sendable {
         You are a head writer for "Peril!", a classic Jeopardy-style trivia show.
         Write 6 clever, crisp, distinct categories with 5 escalating clues each (values: \(valuesList)).
         Rules:
+        - Treat the user's theme/topics as a LOOSE CREATIVE INSPIRATION — NOT a rigid checklist or literal category list! Riff freely on clever sub-angles, adjacent topics, playful wordplay categories (like quoted letters, Before & After, or Rhyme Time), and fresh surprise angles so the show feels richly varied.
         - Every clue is written as a declarative statement (the "answer") that contestants respond to with a question ("What is ...?").
         - Every "answer" field must be the concise canonical answer (e.g. "Paris", "The Magna Carta", "Alan Turing")—do NOT include "What is".
         - Ensure 100% factual accuracy and unambiguous answers.
@@ -542,7 +544,7 @@ public final class BoardGeneratorService: Sendable {
             : "\nDO NOT REPEAT OR OVERLAP THESE SINGLE PERIL CATEGORIES: \(avoidCategoryTitles.joined(separator: " | "))"
         let userPrompt = """
         Round: \(round.displayTitle)
-        Theme / Topics: \(theme)
+        General Theme Inspiration (loose guide, not strict requirements): \(theme)
         Difficulty: \(difficulty)\(notes)\(avoidLine)
         Generate exactly 6 fresh categories with 5 clues each (30 clues total).
         """
