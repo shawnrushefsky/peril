@@ -9,6 +9,7 @@ public struct TTSConfig: Sendable {
     public let stability: Double
     public let similarityBoost: Double
     public let style: Double
+    public let speed: Double
     public let cacheDirectory: URL
 
     public init(
@@ -18,6 +19,7 @@ public struct TTSConfig: Sendable {
         stability: Double,
         similarityBoost: Double,
         style: Double,
+        speed: Double = 1.0,
         cacheDirectory: URL
     ) {
         self.apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -26,6 +28,7 @@ public struct TTSConfig: Sendable {
         self.stability = stability
         self.similarityBoost = similarityBoost
         self.style = style
+        self.speed = min(1.35, max(0.85, speed))
         self.cacheDirectory = cacheDirectory
     }
 
@@ -309,12 +312,21 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
         isSpeaking = false
     }
 
+    /// Adjusts the active AVAudioPlayer playback rate live mid-sentence with zero credit cost.
+    public func setLivePlaybackRate(_ speed: Double) {
+        let clamped = Float(min(1.35, max(0.85, speed)))
+        if let player = audioPlayer, player.isPlaying {
+            player.enableRate = true
+            player.rate = clamped
+        }
+    }
+
     /// Plays a raw MP3 preview buffer (e.g. an ElevenLabs voice's free `preview_url` sample).
-    public func playPreviewMP3(_ data: Data) async {
+    public func playPreviewMP3(_ data: Data, rate: Double = 1.0) async {
         stop()
         isSpeaking = true
         defer { isSpeaking = false }
-        await playMP3(data)
+        await playMP3(data, rate: rate)
     }
 
     /// Speaks a host line and awaits completion. Returns clipId if ElevenLabs MP3 was generated.
@@ -338,7 +350,7 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
                 lastTTSError = nil
                 let clipId = storeClip(mp3Data)
                 onClipReady?(clipId)
-                await playMP3(mp3Data)
+                await playMP3(mp3Data, rate: config.speed)
                 return clipId
             } catch {
                 lastTTSError = error.localizedDescription
@@ -346,7 +358,7 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
             }
         }
 
-        await speakWithSystemVoice(clean)
+        await speakWithSystemVoice(clean, speed: config.speed)
         return nil
     }
 
@@ -360,11 +372,13 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
         }
     }
 
-    private func playMP3(_ data: Data) async {
+    private func playMP3(_ data: Data, rate: Double = 1.0) async {
         guard !Task.isCancelled else { return }
         guard let player = try? AVAudioPlayer(data: data) else { return }
         player.delegate = self
         player.volume = 1.0
+        player.enableRate = true
+        player.rate = Float(min(1.35, max(0.85, rate)))
         player.prepareToPlay()
         self.audioPlayer = player
 
@@ -383,7 +397,7 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
         }
     }
 
-    private func speakWithSystemVoice(_ text: String) async {
+    private func speakWithSystemVoice(_ text: String, speed: Double = 1.0) async {
         guard !Task.isCancelled else { return }
         let utterance = AVSpeechUtterance(string: text)
         // Prefer a poised, warm English voice if available on macOS
@@ -394,7 +408,8 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
         } else {
             utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
         }
-        utterance.rate = 0.50
+        let clampedSpeed = min(1.35, max(0.85, speed))
+        utterance.rate = Float(min(0.68, max(0.38, 0.50 * clampedSpeed)))
         utterance.pitchMultiplier = 0.96
 
         await withTaskCancellationHandler {

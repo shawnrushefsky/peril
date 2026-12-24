@@ -145,6 +145,44 @@ public struct HostDashboardView: View {
             .buttonStyle(.plain)
             .help("Open Host Casting Studio — cast voice & customize \(settings.hostName)'s persona")
 
+            // Quick Live Host Delivery Speed Picker (applies immediately mid-game with 0 extra credits!)
+            Menu {
+                ForEach([
+                    (0.90, "0.90× — Relaxed"),
+                    (1.00, "1.00× — Classic Broadcast"),
+                    (1.10, "1.10× — Brisk"),
+                    (1.20, "1.20× — Snappy"),
+                    (1.30, "1.30× — Rapid-Fire")
+                ], id: \.0) { preset in
+                    Button {
+                        engine.updateHostSpeechSpeed(preset.0)
+                    } label: {
+                        if abs(settings.voiceSpeed - preset.0) < 0.025 {
+                            Label(preset.1, systemImage: "checkmark")
+                        } else {
+                            Text(preset.1)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "gauge.with.needle.fill")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(settings.voiceSpeed > 1.02 ? emerald : gold)
+                    Text(String(format: "%.2g×", settings.voiceSpeed))
+                        .font(.system(size: 11, weight: .black, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(Color.white.opacity(0.08), in: Capsule())
+                .overlay(Capsule().stroke((settings.voiceSpeed > 1.02 ? emerald : Color.white).opacity(0.28), lineWidth: 1))
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Host delivery speed (changes live mid-game with zero extra TTS credits)")
+
             Spacer()
 
             // AirPlay Display / TV Stage Menu

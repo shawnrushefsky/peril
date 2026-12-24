@@ -32,6 +32,7 @@ private struct PersistedSettings: Codable {
     var voiceStability: Double?
     var voiceSimilarityBoost: Double?
     var voiceStyle: Double?
+    var voiceSpeed: Double?
     var hostVoiceEnabled: Bool?
 
     var hostName: String?
@@ -94,6 +95,7 @@ public final class SettingsStore: ObservableObject {
     @Published public var voiceStability: Double { didSet { save() } }
     @Published public var voiceSimilarityBoost: Double { didSet { save() } }
     @Published public var voiceStyle: Double { didSet { save() } }
+    @Published public var voiceSpeed: Double { didSet { save() } }
     @Published public var hostVoiceEnabled: Bool { didSet { save() } }
 
     // MARK: - Host Persona & Judging Speed
@@ -190,6 +192,7 @@ public final class SettingsStore: ObservableObject {
         self.voiceStability = dbl(disk?.voiceStability, "peril.voiceStability", 0.58)
         self.voiceSimilarityBoost = dbl(disk?.voiceSimilarityBoost, "peril.voiceSimilarityBoost", 0.78)
         self.voiceStyle = dbl(disk?.voiceStyle, "peril.voiceStyle", 0.25)
+        self.voiceSpeed = min(1.35, max(0.85, dbl(disk?.voiceSpeed, "peril.voiceSpeed", 1.0)))
         self.hostVoiceEnabled = flag(disk?.hostVoiceEnabled, "peril.hostVoiceEnabled", true)
 
         let loadedPreset = HostPersonaPreset(rawValue: str(disk?.hostPersonaPreset, "peril.hostPersonaPreset", "")) ?? .classic
@@ -253,6 +256,7 @@ public final class SettingsStore: ObservableObject {
             voiceStability: voiceStability,
             voiceSimilarityBoost: voiceSimilarityBoost,
             voiceStyle: voiceStyle,
+            voiceSpeed: voiceSpeed,
             hostVoiceEnabled: hostVoiceEnabled,
             hostName: hostName,
             hostPersonaPreset: hostPersonaPreset.rawValue,

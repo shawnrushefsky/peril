@@ -1951,7 +1951,10 @@ public enum WebAssets {
               if (msg.audioURL && msg.audioURL !== lastPlayedAudioURL && audioUnlocked) {
                 lastPlayedAudioURL = msg.audioURL;
                 audioEl.src = msg.audioURL;
+                audioEl.playbackRate = (state && state.hostSpeechSpeed) ? state.hostSpeechSpeed : 1.0;
                 audioEl.play().catch(() => {});
+              } else if (state && state.hostSpeechSpeed && !audioEl.paused) {
+                audioEl.playbackRate = state.hostSpeechSpeed;
               }
             };
             ws.onclose = () => setTimeout(connect, 1500);

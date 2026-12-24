@@ -180,6 +180,21 @@ public struct SettingsView: View {
 
                 VStack(alignment: .leading) {
                     HStack {
+                        Text("Host Delivery Speed")
+                        Spacer()
+                        Text(String(format: "%.2f×", settings.voiceSpeed)).monospacedDigit()
+                    }
+                    Slider(value: Binding(
+                        get: { settings.voiceSpeed },
+                        set: { engine.updateHostSpeechSpeed($0) }
+                    ), in: 0.85...1.35, step: 0.05)
+                    Text("Speeds up or slows down both ElevenLabs (including cached clips at zero extra cost) and macOS Speech.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+
+                VStack(alignment: .leading) {
+                    HStack {
                         Text("Stability (poised broadcast cadence)")
                         Spacer()
                         Text(String(format: "%.2f", settings.voiceStability)).monospacedDigit()
@@ -795,6 +810,7 @@ public struct SettingsView: View {
             stability: settings.voiceStability,
             similarityBoost: settings.voiceSimilarityBoost,
             style: settings.voiceStyle,
+            speed: settings.voiceSpeed,
             cacheDirectory: settings.audioCacheDirectory
         )
         Task {
@@ -897,6 +913,7 @@ public struct SettingsView: View {
             stability: settings.voiceStability,
             similarityBoost: settings.voiceSimilarityBoost,
             style: settings.voiceStyle,
+            speed: settings.voiceSpeed,
             cacheDirectory: settings.audioCacheDirectory
         )
         Task {

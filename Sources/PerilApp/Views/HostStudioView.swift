@@ -154,6 +154,45 @@ public struct HostStudioView: View {
 
             Divider()
 
+            // Always-Visible Delivery Speed Control
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Label("Delivery Speed", systemImage: "gauge.with.needle.fill")
+                        .font(.caption.bold())
+                    Spacer()
+                    Text(String(format: "%.2f×", settings.voiceSpeed))
+                        .font(.caption.bold())
+                        .monospacedDigit()
+                        .foregroundStyle(settings.voiceSpeed > 1.02 ? StudioPalette.emerald : StudioPalette.gold)
+                    if abs(settings.voiceSpeed - 1.0) > 0.01 {
+                        Button("Reset") {
+                            engine.updateHostSpeechSpeed(1.0)
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.caption2.bold())
+                    }
+                }
+                Slider(value: Binding(
+                    get: { settings.voiceSpeed },
+                    set: {
+                        engine.updateHostSpeechSpeed($0)
+                        hostAudio.setLivePlaybackRate($0)
+                    }
+                ), in: 0.85...1.35, step: 0.05)
+                    .controlSize(.small)
+                HStack(spacing: 6) {
+                    ForEach([0.90, 1.00, 1.10, 1.20, 1.30], id: \.self) { pace in
+                        Button(String(format: "%.2g×", pace)) {
+                            engine.updateHostSpeechSpeed(pace)
+                            hostAudio.setLivePlaybackRate(pace)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                    Spacer()
+                }
+            }
+
             // Expandable Voice Tuning & Cache
             DisclosureGroup("Voice Tuning, Model & Audio Cache (\(audioCacheStats.clipCount) clips)", isExpanded: $showAdvancedVoiceTuning) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -571,7 +610,7 @@ public struct HostStudioView: View {
             Task {
                 do {
                     let mp3 = try await elevenLabs.fetchPreviewAudio(from: previewURL, voiceId: voice.id, cacheDirectory: cacheDir)
-                    await hostAudio.playPreviewMP3(mp3)
+                    await hostAudio.playPreviewMP3(mp3, rate: settings.voiceSpeed)
                     await MainActor.run {
                         if auditioningVoiceId == voice.id { auditioningVoiceId = nil }
                     }
@@ -644,6 +683,7 @@ public struct HostStudioView: View {
             stability: settings.voiceStability,
             similarityBoost: settings.voiceSimilarityBoost,
             style: settings.voiceStyle,
+            speed: settings.voiceSpeed,
             cacheDirectory: settings.audioCacheDirectory
         )
         _ = await hostAudio.speak(text, enabled: true, config: cfg)

@@ -154,8 +154,16 @@ public final class GameEngine: ObservableObject {
             stability: settings.voiceStability,
             similarityBoost: settings.voiceSimilarityBoost,
             style: settings.voiceStyle,
+            speed: settings.voiceSpeed,
             cacheDirectory: settings.audioCacheDirectory
         )
+    }
+
+    public func updateHostSpeechSpeed(_ speed: Double) {
+        let clamped = (min(1.35, max(0.85, speed)) * 20).rounded() / 20
+        settings.voiceSpeed = clamped
+        hostAudio.setLivePlaybackRate(clamped)
+        broadcast()
     }
 
     // MARK: - Player Lobby Management
@@ -1661,7 +1669,8 @@ public final class GameEngine: ObservableObject {
             serverEpochMs: Self.nowEpochMs(),
             buzzerLockoutUntilEpochMs: buzzerLockoutUntilEpochMs,
             maxDailyDoubleWager: currentMaxDailyDoubleWager,
-            hostIsSpeaking: hostAudio.isSpeaking
+            hostIsSpeaking: hostAudio.isSpeaking,
+            hostSpeechSpeed: settings.voiceSpeed
         )
     }
 
