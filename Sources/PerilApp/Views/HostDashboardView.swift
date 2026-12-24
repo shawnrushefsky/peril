@@ -188,11 +188,25 @@ public struct HostDashboardView: View {
                     }
                 }
             } label: {
-                Label(tvManager.isTVWindowOpen ? "TV Active" : "Launch TV", systemImage: "airplayvideo")
-                    .font(.system(size: 12, weight: .bold))
+                HStack(spacing: 5) {
+                    Image(systemName: "airplayvideo")
+                    Text(tvManager.isTVWindowOpen ? "TV Active" : "Launch TV")
+                }
+                .font(.system(size: 12, weight: .black, design: .rounded))
+                .foregroundStyle(tvManager.isTVWindowOpen ? emerald : gold)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill((tvManager.isTVWindowOpen ? emerald : StudioPalette.boardBlueTop).opacity(0.28))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke((tvManager.isTVWindowOpen ? emerald : gold).opacity(0.65), lineWidth: 1.2)
+                )
             }
-            .menuStyle(.borderedButton)
-            .tint(tvManager.isTVWindowOpen ? emerald : StudioPalette.boardBlueTop)
+            .menuStyle(.borderlessButton)
+            .fixedSize()
 
             // Quick Lobby Music Toggle
             Button {
