@@ -371,8 +371,8 @@ public final class LLMClient: Sendable {
             throw LLMError.invalidResponse("Malformed Gemini URL")
         }
 
-        let hints = hintPhrases.isEmpty ? "" : " Vocabulary context: \(hintPhrases.prefix(22).joined(separator: ", "))."
-        let prompt = "Transcribe the exact spoken words from this trivia contestant's mic. Ignore any chimes, buzzers, beeps, or background SFX—output ONLY the human speaker's verbatim words (or an empty string if there is no speech).\(hints)"
+        let hints = hintPhrases.isEmpty ? "" : " Likely trivia vocabulary / proper nouns: \(hintPhrases.prefix(24).joined(separator: ", "))."
+        let prompt = "Transcribe the exact spoken words from this trivia contestant's mic. Ignore any chimes, buzzers, beeps, or background SFX—output ONLY the human speaker's spoken words (or an empty string if there is no speech). Pay careful attention to short proper nouns and names in the vocabulary list.\(hints)"
 
         let payload: [String: Any] = [
             "contents": [
@@ -390,7 +390,7 @@ public final class LLMClient: Sendable {
             ],
             "generationConfig": [
                 "temperature": 0.0,
-                "maxOutputTokens": 512
+                "maxOutputTokens": 1024
             ]
         ]
 

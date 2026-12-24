@@ -107,11 +107,11 @@ public final class STTService: Sendable {
                     apiKey: config.elevenLabsAPIKey
                 )
             case .appleSpeech, .auto:
-                return try await transcribeWithAppleSpeech(audioData: audioData, mimeType: mimeType)
+                return try await transcribeWithAppleSpeech(audioData: audioData, mimeType: mimeType, hintPhrases: hintPhrases)
             }
         } catch {
             if resolved != .appleSpeech {
-                if let local = try? await transcribeWithAppleSpeech(audioData: audioData, mimeType: mimeType), !local.isEmpty {
+                if let local = try? await transcribeWithAppleSpeech(audioData: audioData, mimeType: mimeType, hintPhrases: hintPhrases), !local.isEmpty {
                     return local
                 }
             }
@@ -171,7 +171,12 @@ public final class STTService: Sendable {
         appendField("model", model)
         appendField("language", "en")
         if !hintPhrases.isEmpty {
-            appendField("prompt", "Trivia player response or board pick. Context: \(hintPhrases.prefix(18).joined(separator: ", "))")
+            let cleanHints = hintPhrases
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .prefix(20)
+                .joined(separator: ", ")
+            appendField("prompt", cleanHints)
         }
 
         body.append("--\(boundary)\r\n".data(using: .utf8)!)
@@ -247,7 +252,11 @@ public final class STTService: Sendable {
 
     // MARK: - Apple On-Device Speech Framework Fallback
 
-    private func transcribeWithAppleSpeech(audioData: Data, mimeType: String) async throws -> String {
+    private func transcribeWithAppleSpeech(
+        audioData: Data,
+        mimeType: String,
+        hintPhrases: [String] = []
+    ) async throws -> String {
         let authStatus = await withCheckedContinuation { cont in
             SFSpeechRecognizer.requestAuthorization { status in
                 cont.resume(returning: status)
@@ -267,6 +276,13 @@ public final class STTService: Sendable {
 
         let request = SFSpeechURLRecognitionRequest(url: tempURL)
         request.shouldReportPartialResults = false
+        request.taskHint = .search
+        let cleanedHints = hintPhrases
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if !cleanedHints.isEmpty {
+            request.contextualStrings = Array(cleanedHints.prefix(40))
+        }
 
         return try await withCheckedThrowingContinuation { cont in
             var resumed = false
@@ -277,10 +293,38 @@ public final class STTService: Sendable {
                     cont.resume(throwing: STTError.failed(error.localizedDescription))
                 } else if let result = result, result.isFinal {
                     resumed = true
-                    cont.resume(returning: result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines))
+                    let candidates = result.transcriptions.prefix(6).map {
+                        $0.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                    let chosen = Self.pickBestCandidate(candidates, hintPhrases: cleanedHints)
+                        ?? result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+                    cont.resume(returning: chosen)
                 }
             }
         }
+    }
+
+    /// Selects the highest-ranked acoustic hypothesis that matches an expected proper-noun hint
+    /// (preventing common English words like "talking" from beating a lower-frequency proper noun like "Toto"
+    /// when both are in the recognizer's top acoustic N-best list).
+    public static func pickBestCandidate(_ candidates: [String], hintPhrases: [String]) -> String? {
+        guard !candidates.isEmpty else { return nil }
+        let genericPrefixes: Set<String> = ["what is", "who is", "where is", "what are", "who are", "same category"]
+        let substantiveHints = hintPhrases
+            .map { $0.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { $0.count >= 3 && !genericPrefixes.contains($0) }
+
+        if !substantiveHints.isEmpty {
+            for candidate in candidates {
+                let lower = candidate.lowercased()
+                if substantiveHints.contains(where: { hint in
+                    lower.range(of: "\\b\(NSRegularExpression.escapedPattern(for: hint))\\b", options: .regularExpression) != nil
+                }) {
+                    return candidate
+                }
+            }
+        }
+        return candidates.first
     }
 
     private static func fileExtension(for mimeType: String) -> String {

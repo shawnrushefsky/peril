@@ -788,7 +788,7 @@ public enum WebAssets {
                 playPhoneBeep('win_buzz');
                 if (navigator.vibrate) navigator.vibrate(55);
                 if (autoMicEnabled && micAvailable && !recordingMode) {
-                  // Let the 150ms phone/TV buzz-in chime finish before opening the mic so it never enters the WAV!
+                  // Let the 140ms phone buzz-in chime finish before opening the mic so it never enters the WAV (without clipping fast answers!)
                   autoMicTimer = setTimeout(() => {
                     autoMicTimer = null;
                     if (state && state.phase === 'playerAnswering' && state.activeClue && state.activeClue.activeBuzzerPlayerId === myPlayerId && !recordingMode && autoMicEnabled) {
@@ -798,7 +798,7 @@ public enum WebAssets {
                       // Stays open across the full timeout while thinking, and auto-submits 1.15s after you finish speaking!
                       startRecording('answer', 1150, remMs);
                     }
-                  }, 240);
+                  }, 165);
                 }
               }
             } else if (recordingMode === 'answer' && nextState.phase !== 'playerAnswering') {
@@ -938,8 +938,8 @@ public enum WebAssets {
                 const now = Date.now();
                 const elapsed = now - recordingStartedAt;
 
-                // Discard the first 150ms of audio so any residual speaker chime or haptic motor tick never enters the WAV or VAD!
-                if (elapsed < 150) {
+                // Discard just the first 50ms of audio to strip any mic-open click/chime tail without clipping fast answers!
+                if (elapsed < 50) {
                   recordedChunks.pop();
                   return;
                 }
@@ -1040,9 +1040,9 @@ public enum WebAssets {
             let offset = 0;
             for (const c of chunks) { merged.set(c, offset); offset += c.length; }
 
-            // Trim leading & trailing silence (keeping 120ms pad) for smaller uploads & faster STT!
-            const padSamples = Math.floor(inputRate * 0.12);
-            const thresh = 0.012;
+            // Generous 280ms pad & gentle 0.005 threshold so soft start/end syllables (like "To-to") are NEVER clipped!
+            const padSamples = Math.floor(inputRate * 0.28);
+            const thresh = 0.005;
             let startIdx = 0;
             while (startIdx < merged.length && Math.abs(merged[startIdx]) < thresh) startIdx++;
             let endIdx = merged.length - 1;
@@ -1051,11 +1051,25 @@ public enum WebAssets {
             const sliceEnd = startIdx < endIdx ? Math.min(merged.length, endIdx + padSamples) : merged.length;
             const trimmed = merged.subarray(sliceStart, sliceEnd);
 
+            // Gentle auto-gain boost for quiet couch speech (avoids clipping, lifts soft voices for crisp STT)
+            let peak = 0;
+            for (let i = 0; i < trimmed.length; i++) {
+              const a = Math.abs(trimmed[i]);
+              if (a > peak) peak = a;
+            }
+            const gain = (peak > 0.015 && peak < 0.45) ? Math.min(3.5, 0.78 / peak) : 1.0;
+
+            // Anti-aliased averaging downsampler (boxcar filter across each ratio window eliminates consonant aliasing!)
             const ratio = inputRate / targetRate;
             const outLen = Math.max(1, Math.floor(trimmed.length / ratio));
             const pcm = new Int16Array(outLen);
             for (let i = 0; i < outLen; i++) {
-              const s = Math.max(-1, Math.min(1, trimmed[Math.floor(i * ratio)] || 0));
+              const winStart = Math.floor(i * ratio);
+              const winEnd = Math.min(trimmed.length, Math.max(winStart + 1, Math.floor((i + 1) * ratio)));
+              let acc = 0;
+              for (let j = winStart; j < winEnd; j++) acc += trimmed[j];
+              const avg = (acc / (winEnd - winStart)) * gain;
+              const s = Math.max(-1, Math.min(1, avg));
               pcm[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
             }
             const buffer = new ArrayBuffer(44 + pcm.length * 2);

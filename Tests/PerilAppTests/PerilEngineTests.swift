@@ -715,5 +715,15 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertFalse(JudgeMatchContext(currentStreak: 1).hasDynamicMatchNote)
         XCTAssertTrue(JudgeMatchContext(currentStreak: 2).hasDynamicMatchNote)
         XCTAssertTrue(JudgeMatchContext(takesLeadIfCorrect: true).hasDynamicMatchNote)
+
+        // 4. Apple Speech N-best candidate disambiguation favors proper-noun hint when acoustically present
+        XCTAssertEqual(
+            STTService.pickBestCandidate(["who is talking", "who is Toto"], hintPhrases: ["FILM DOGS", "Toto", "Who is"]),
+            "who is Toto"
+        )
+        XCTAssertEqual(
+            STTService.pickBestCandidate(["who is Lassie", "who is Scooby"], hintPhrases: ["FILM DOGS", "Toto", "Who is"]),
+            "who is Lassie"
+        )
     }
 }
