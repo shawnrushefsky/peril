@@ -768,4 +768,54 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertEqual(all61Keys.count, 61)
         XCTAssertEqual(Set(all61Keys).count, 61, "All 61 clues on an assembled board must have unique canonical answers")
     }
+
+    @MainActor
+    func testFinalPerilRevealHidesAnswerUntilSolvedOrAllRevealed() async throws {
+        let settings = SettingsStore(persistToDisk: false)
+        settings.hostVoiceEnabled = false
+        settings.soundEffectsEnabled = false
+        settings.llmProvider = .gemini
+        settings.geminiAPIKey = "" // use instant local judge for deterministic test
+        let engine = GameEngine(settings: settings, initialBoard: BundledBoards.openingNightBoard())
+        let p1 = try engine.registerOrReconnectPlayer(existingId: nil, name: "Alice", colorHex: nil, signatureDataURL: nil).get()
+        let p2 = try engine.registerOrReconnectPlayer(existingId: nil, name: "Bob", colorHex: nil, signatureDataURL: nil).get()
+        engine.hostAdjustScore(playerId: p1.id, delta: 1000)
+        engine.hostAdjustScore(playerId: p2.id, delta: 2000)
+
+        engine.beginFinalPeril()
+        XCTAssertEqual(engine.phase, .finalCategoryWager)
+        engine.submitFinalWager(playerId: p1.id, wager: 500)
+        engine.submitFinalWager(playerId: p2.id, wager: 1000)
+        XCTAssertEqual(engine.phase, .finalClueAnswering)
+
+        // Both players submit wrong answers -> triggers finishFinalPerilAnswering()!
+        engine.submitFinalResponse(playerId: p1.id, audioData: nil, mimeType: nil, textAnswer: "What is Mars?")
+        engine.submitFinalResponse(playerId: p2.id, audioData: nil, mimeType: nil, textAnswer: "What is Venus?")
+
+        // Wait briefly for concurrent local judging to finish (before the 900ms auto-reveal of p1)
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(engine.phase, .finalReveal)
+        // Before revealing anyone: answer MUST NOT be spoiled!
+        XCTAssertNil(engine.makePublicSnapshot().finalState?.revealedAnswer)
+
+        // Reveal Alice (lowest score, wrong): answer MUST STILL NOT be spoiled before Bob!
+        engine.revealNextFinalPlayer()
+        XCTAssertEqual(engine.finalContext?.currentRevealIndex, 0)
+        XCTAssertEqual(engine.player(id: p1.id)?.score, 500)
+        XCTAssertNil(engine.makePublicSnapshot().finalState?.revealedAnswer)
+
+        // Reveal Bob (higher score, wrong): still waiting for post-contestant canonical answer beat
+        engine.revealNextFinalPlayer()
+        XCTAssertEqual(engine.finalContext?.currentRevealIndex, 1)
+        XCTAssertEqual(engine.player(id: p2.id)?.score, 1000)
+        XCTAssertNil(engine.makePublicSnapshot().finalState?.revealedAnswer)
+
+        // Next step reveals canonical answer (since nobody got it right), then final step finishes game!
+        engine.revealNextFinalPlayer()
+        XCTAssertEqual(engine.finalContext?.isAnswerRevealed, true)
+        XCTAssertNotNil(engine.makePublicSnapshot().finalState?.revealedAnswer)
+
+        engine.revealNextFinalPlayer()
+        XCTAssertEqual(engine.phase, .gameOver)
+    }
 }

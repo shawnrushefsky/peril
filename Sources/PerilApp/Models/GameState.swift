@@ -68,6 +68,7 @@ public struct FinalPerilContext: Codable, Sendable, Equatable {
     public var submissions: [String: FinalSubmission]
     public var answerDeadlineEpochMs: Int64?
     public var currentRevealIndex: Int
+    public var isAnswerRevealed: Bool
 
     public init(
         category: String,
@@ -85,6 +86,7 @@ public struct FinalPerilContext: Codable, Sendable, Equatable {
         }
         self.submissions = map
         self.currentRevealIndex = -1
+        self.isAnswerRevealed = false
     }
 }
 

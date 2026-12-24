@@ -61,6 +61,7 @@ private struct PersistedSettings: Codable {
 @MainActor
 public final class SettingsStore: ObservableObject {
     private var isBootstrapping = true
+    private let persistToDisk: Bool
 
     // MARK: - LLM Settings
     @Published public var llmProvider: LLMProviderKind { didSet { save() } }
@@ -123,14 +124,15 @@ public final class SettingsStore: ObservableObject {
     @Published public var httpsPort: Int { didSet { save() } }
     @Published public var customPublicURL: String { didSet { save() } }
 
-    public init() {
+    public init(persistToDisk: Bool = true) {
+        self.persistToDisk = persistToDisk
         let env = ProcessInfo.processInfo.environment
         let defaults = UserDefaults.standard
         let fileURL = Self.defaultSettingsFileURL()
 
         // Load from unified settings.json if present; otherwise auto-migrate from UserDefaults!
         let disk: PersistedSettings? = {
-            guard let data = try? Data(contentsOf: fileURL) else { return nil }
+            guard persistToDisk, let data = try? Data(contentsOf: fileURL) else { return nil }
             return try? JSONDecoder().decode(PersistedSettings.self, from: data)
         }()
 
@@ -226,7 +228,7 @@ public final class SettingsStore: ObservableObject {
     }
 
     private func save() {
-        guard !isBootstrapping else { return }
+        guard !isBootstrapping, persistToDisk else { return }
         let payload = PersistedSettings(
             llmProvider: llmProvider.rawValue,
             geminiAPIKey: geminiAPIKey,

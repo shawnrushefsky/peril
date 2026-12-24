@@ -2066,11 +2066,14 @@ public enum WebAssets {
                   `;
                 }
               }
+              const revealHeader = fs.revealedAnswer
+                ? `<div class="answer-reveal">Correct Response: What is ${esc(fs.revealedAnswer)}?</div>`
+                : `<div class="clue-prompt" style="font-size:clamp(22px,2.4vw,34px);opacity:0.9;">${esc(fs.prompt || 'PENS DOWN — REVEALING RESPONSES...')}</div>`;
               stage.innerHTML = `
                 <div class="clue-stage">
                   <div class="clue-meta">FINAL PERIL — ${esc(fs.category)}</div>
                   ${state.phase === 'finalReveal'
-                    ? `<div class="answer-reveal">What is ${esc(fs.revealedAnswer)}?</div>${revealBlock}`
+                    ? `${revealHeader}${revealBlock}`
                     : `<div class="clue-prompt">${esc(fs.prompt || 'LOCK IN YOUR WAGERS ON YOUR PHONES')}</div>`}
                 </div>
               `;

@@ -1528,10 +1528,11 @@ public final class GameEngine: ObservableObject {
             }
 
             updatedFC.currentRevealIndex = -1
+            updatedFC.isAnswerRevealed = false
             self.finalContext = updatedFC
-            self.hostBannerText = "Pens down! Let's reveal the Final Peril results."
+            self.hostBannerText = "Pens down! Let's reveal each contestant's Final Peril response."
             self.broadcast()
-            await self.speakHost("Time is up! Let's see what everyone wrote for Final Peril.")
+            await self.speakHost("Time is up! Pens down — let's see what everyone wrote for Final Peril.")
             // Auto-reveal first player after short pause
             try? await Task.sleep(for: .milliseconds(900))
             if !Task.isCancelled, self.phase == .finalReveal {
@@ -1543,36 +1544,69 @@ public final class GameEngine: ObservableObject {
     public func revealNextFinalPlayer() {
         guard phase == .finalReveal, var fc = finalContext else { return }
         let nextIndex = fc.currentRevealIndex + 1
+
+        // All contestants have been revealed!
         if nextIndex >= fc.eligiblePlayerIds.count {
+            // If nobody got it right, reveal the canonical answer now before crowning the champion!
+            if !fc.isAnswerRevealed {
+                fc.isAnswerRevealed = true
+                finalContext = fc
+                let revealBanner = "Correct Response: What is \(fc.answer)?"
+                hostBannerText = revealBanner
+                broadcast()
+
+                speechFlowTask?.cancel()
+                speechFlowTask = Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    await self.speakHost("Tough Final Peril! We were looking for: What is \(fc.answer)?")
+                    try? await Task.sleep(for: .milliseconds(1400))
+                    guard !Task.isCancelled, self.phase == .finalReveal else { return }
+                    self.finishGame()
+                }
+                return
+            }
             finishGame()
             return
         }
 
         fc.currentRevealIndex = nextIndex
         let pid = fc.eligiblePlayerIds[nextIndex]
-        if var sub = fc.submissions[pid] {
-            sub.isRevealed = true
-            let wager = sub.wager ?? 0
-            let isCorrect = sub.judgeResult?.verdict == .correct || sub.judgeResult?.verdict == .phrasingWarning
-            if let pIdx = players.firstIndex(where: { $0.id == pid }) {
-                players[pIdx].score += isCorrect ? wager : -wager
-            }
-            fc.submissions[pid] = sub
-            finalContext = fc
+        var sub = fc.submissions[pid] ?? FinalSubmission(playerId: pid)
+        sub.isRevealed = true
+        let wager = sub.wager ?? 0
+        let isCorrect = sub.judgeResult?.verdict == .correct || sub.judgeResult?.verdict == .phrasingWarning
+        if isCorrect {
+            // Authentic Jeopardy rule: once a contestant reveals the right response, the answer is now known!
+            fc.isAnswerRevealed = true
+        }
+        if let pIdx = players.firstIndex(where: { $0.id == pid }) {
+            players[pIdx].score += isCorrect ? wager : -wager
+        }
+        fc.submissions[pid] = sub
+        finalContext = fc
 
-            let pName = player(id: pid)?.name ?? "Player"
-            let wrote = sub.responseText?.isEmpty == false ? sub.responseText! : "nothing"
-            let outcome = isCorrect ? "Correct! Adding $\(wager)" : "Sorry, that costs $\(wager)"
-            hostBannerText = "\(pName): \"\(wrote)\" — \(outcome)"
-            playSFX(isCorrect ? .correct : .incorrect)
-            broadcast()
+        let pName = player(id: pid)?.name ?? "Player"
+        let wrote = sub.responseText?.isEmpty == false ? sub.responseText! : "nothing"
+        let outcome = isCorrect ? "Correct! Adding $\(wager)" : "Sorry, that costs $\(wager)"
+        hostBannerText = "\(pName): \"\(wrote)\" — \(outcome)"
+        playSFX(isCorrect ? .correct : .incorrect)
+        broadcast()
 
-            speechFlowTask?.cancel()
-            speechFlowTask = Task { @MainActor [weak self] in
-                guard let self else { return }
-                let newScore = self.player(id: pid)?.score ?? 0
-                await self.speakHost("\(pName), you wrote: \(wrote). \(outcome), bringing your total to \(newScore) dollars.")
+        speechFlowTask?.cancel()
+        speechFlowTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let newScore = self.player(id: pid)?.score ?? 0
+            let spokenLine: String
+            if isCorrect {
+                spokenLine = "\(pName), you wrote: \(wrote). That is correct! You wagered \(wager) dollars, bringing your total to \(newScore) dollars."
+            } else {
+                spokenLine = "\(pName), you wrote: \(wrote). Sorry, that's not it. That costs you \(wager) dollars, bringing your total to \(newScore) dollars."
             }
+            await self.speakHost(spokenLine)
+            // Automatically continue down the line to the next contestant (or final answer/champion)!
+            try? await Task.sleep(for: .milliseconds(1300))
+            guard !Task.isCancelled, self.phase == .finalReveal else { return }
+            self.revealNextFinalPlayer()
         }
     }
 
@@ -1638,7 +1672,7 @@ public final class GameEngine: ObservableObject {
             return PublicFinalState(
                 category: fc.category,
                 prompt: phase == .finalCategoryWager ? nil : fc.prompt,
-                revealedAnswer: (phase == .finalReveal || phase == .gameOver) ? fc.answer : nil,
+                revealedAnswer: (phase == .gameOver || fc.isAnswerRevealed) ? fc.answer : nil,
                 eligiblePlayerIds: fc.eligiblePlayerIds,
                 wagerLockedPlayerIds: fc.eligiblePlayerIds.filter { fc.submissions[$0]?.wager != nil },
                 answerLockedPlayerIds: fc.eligiblePlayerIds.filter { fc.submissions[$0]?.responseText != nil },

@@ -563,15 +563,27 @@ public struct TVBoardView: View {
                         }
                     }
                 } else if engine.phase == .finalReveal {
-                    Text("Correct Response: What is \(fc?.answer ?? "")?")
-                        .font(.system(size: 32 * scale, weight: .black))
-                        .foregroundStyle(gold)
+                    if let fc, fc.isAnswerRevealed {
+                        Text("Correct Response: What is \(fc.answer)?")
+                            .font(.system(size: 32 * scale, weight: .black))
+                            .foregroundStyle(gold)
+                            .shadow(color: .black.opacity(0.85), radius: 4, y: 2)
+                    } else if let prompt = fc?.prompt, !prompt.isEmpty {
+                        Text(prompt.uppercased())
+                            .font(.custom("Georgia-Bold", size: 28 * scale))
+                            .minimumScaleFactor(0.6)
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(.white.opacity(0.9))
+                            .padding(.horizontal, 72 * scale)
+                    }
 
                     if let fc, fc.currentRevealIndex >= 0, fc.currentRevealIndex < fc.eligiblePlayerIds.count {
                         let pid = fc.eligiblePlayerIds[fc.currentRevealIndex]
                         let pName = engine.player(id: pid)?.name ?? "Contestant"
                         let sub = fc.submissions[pid]
                         let isRight = sub?.judgeResult?.verdict == .correct || sub?.judgeResult?.verdict == .phrasingWarning
+                        let wager = sub?.wager ?? 0
+                        let newScore = engine.player(id: pid)?.score ?? 0
                         VStack(spacing: 14 * scale) {
                             Text(pName)
                                 .font(.system(size: 40 * scale, weight: .black))
@@ -579,13 +591,24 @@ public struct TVBoardView: View {
                             Text("\"\(sub?.responseText?.isEmpty == false ? sub!.responseText! : "(No response)")\"")
                                 .font(.custom("Georgia-Bold", size: 36 * scale))
                                 .foregroundStyle(isRight ? emerald : crimson)
-                            Text("Wager: $\(sub?.wager ?? 0)")
-                                .font(.system(size: 30 * scale, weight: .bold))
-                                .foregroundStyle(gold)
+                                .multilineTextAlignment(.center)
+                            HStack(spacing: 24 * scale) {
+                                Text("\(isRight ? "+" : "-")$\(wager)")
+                                    .font(.system(size: 30 * scale, weight: .black))
+                                    .foregroundStyle(isRight ? emerald : crimson)
+                                Text("Total: \(newScore < 0 ? "-$" : "$")\(abs(newScore))")
+                                    .font(.system(size: 30 * scale, weight: .bold))
+                                    .foregroundStyle(gold)
+                            }
                         }
                         .padding(32 * scale)
                         .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 18 * scale))
                         .overlay(RoundedRectangle(cornerRadius: 18 * scale).stroke(isRight ? emerald : crimson, lineWidth: 3))
+                    } else {
+                        Text("PENS DOWN — REVEALING RESPONSES...")
+                            .font(.system(size: 34 * scale, weight: .black))
+                            .tracking(2 * scale)
+                            .foregroundStyle(gold)
                     }
                 }
 
