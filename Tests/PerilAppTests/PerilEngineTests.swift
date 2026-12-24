@@ -726,7 +726,7 @@ final class PerilEngineTests: XCTestCase {
             "who is Lassie"
         )
 
-        // 5. Hybrid board candidate partitioning assigns 100% disjoint source categories to Single vs Double Peril
+        // 5. Hybrid board candidate partitioning assigns 100% disjoint source categories & unique answers to Single vs Double Peril
         let multiCatBank: [BankClue] = (0..<12).flatMap { catIdx in
             (0..<8).map { qIdx in
                 BankClue(
@@ -734,16 +734,38 @@ final class PerilEngineTests: XCTestCase {
                     source: "Test",
                     category: "CATEGORY \(catIdx)",
                     prompt: "Fact \(qIdx) in category \(catIdx).",
-                    answer: "Ans \(qIdx)"
+                    answer: "Ans \(catIdx)-\(qIdx)"
                 )
             }
-        }
+        } + [
+            // Deliberate duplicate answer across categories ("The Paris" / "Paris") should be deduplicated
+            BankClue(id: "dup1", source: "Test", category: "CATEGORY 0", prompt: "City of Light.", answer: "Paris"),
+            BankClue(id: "dup2", source: "Test", category: "CATEGORY 6", prompt: "Capital of France.", answer: "The Paris")
+        ]
         let (singlePool, doublePool) = BoardGeneratorService.partitionCandidatesByCategory(multiCatBank)
         let singleCats = Set(singlePool.map(\.category))
         let doubleCats = Set(doublePool.map(\.category))
         XCTAssertEqual(singleCats.count, 6)
         XCTAssertEqual(doubleCats.count, 6)
         XCTAssertTrue(singleCats.isDisjoint(with: doubleCats), "Single & Double Peril candidate pools must have disjoint categories")
-        XCTAssertEqual(singlePool.count + doublePool.count, multiCatBank.count)
+        let allPoolAnswerKeys = (singlePool + doublePool).map { OpenTriviaService.normalizedAnswerKey($0.answer) }
+        XCTAssertEqual(allPoolAnswerKeys.count, Set(allPoolAnswerKeys).count, "No duplicate canonical answers should exist across Single & Double pools")
+
+        // 6. Assembled 61-clue board guarantees 61 completely unique canonical answers
+        let dupBuckets: [String: [OpenClueItem]] = Dictionary(uniqueKeysWithValues: (0..<12).map { catIdx in
+            let items = (0..<7).map { qIdx in
+                OpenClueItem(
+                    category: "CAT \(catIdx)",
+                    prompt: "Unique clue \(catIdx)-\(qIdx).",
+                    answer: qIdx == 0 ? "Paris" : "UniqueAns \(catIdx)-\(qIdx)"
+                )
+            }
+            return ("CAT \(catIdx)", items)
+        })
+        let assembled = try OpenTriviaService.assembleBoard(from: dupBuckets, title: "NoDup", description: "Test", difficulty: "Classic", idPrefix: "nd")
+        let all61Keys = (assembled.singleRound + assembled.doubleRound).flatMap(\.clues).map { OpenTriviaService.normalizedAnswerKey($0.answer) }
+            + [OpenTriviaService.normalizedAnswerKey(assembled.finalClue.answer)]
+        XCTAssertEqual(all61Keys.count, 61)
+        XCTAssertEqual(Set(all61Keys).count, 61, "All 61 clues on an assembled board must have unique canonical answers")
     }
 }

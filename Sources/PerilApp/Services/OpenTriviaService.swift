@@ -643,6 +643,19 @@ public final class OpenTriviaService: Sendable {
 
     // MARK: - Board Assembly & Filtering Helpers
 
+    /// Canonical answer fingerprint (strips leading articles & punctuation) so two clues
+    /// with the same answer (e.g. "The Beatles" and "Beatles") are never placed on the same board.
+    public static func normalizedAnswerKey(_ answer: String) -> String {
+        var lower = answer.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        for prefix in ["the ", "a ", "an "] {
+            if lower.hasPrefix(prefix) {
+                lower = String(lower.dropFirst(prefix.count))
+                break
+            }
+        }
+        return lower.filter { $0.isLetter || $0.isNumber }
+    }
+
     public static func assembleBoard(
         from buckets: [String: [OpenClueItem]],
         title: String,
@@ -650,14 +663,19 @@ public final class OpenTriviaService: Sendable {
         difficulty: String,
         idPrefix: String
     ) throws -> GameBoard {
-        // Deduplicate prompts across buckets
+        // Deduplicate both prompts AND canonical answers across all buckets so no two clues on a board ever share an answer!
         var seenPrompts = Set<String>()
+        var seenAnswers = Set<String>()
         var cleanBuckets: [(title: String, items: [OpenClueItem])] = []
-        for (cat, items) in buckets {
+        for (cat, items) in buckets.shuffled() {
             var unique: [OpenClueItem] = []
-            for item in items {
-                let key = item.prompt.lowercased()
-                if seenPrompts.insert(key).inserted {
+            for item in items.shuffled() {
+                let pKey = item.prompt.lowercased()
+                let aKey = normalizedAnswerKey(item.answer)
+                guard !aKey.isEmpty else { continue }
+                if !seenPrompts.contains(pKey) && !seenAnswers.contains(aKey) {
+                    seenPrompts.insert(pKey)
+                    seenAnswers.insert(aKey)
                     unique.append(item)
                 }
             }
@@ -705,13 +723,17 @@ public final class OpenTriviaService: Sendable {
         placeDailyDoubles(in: &singleRound, count: 1)
         placeDailyDoubles(in: &doubleRound, count: 2)
 
-        // Choose Final Peril clue from unused hard items or leftover pool
+        // Choose Final Peril clue from unused hard items or leftover pool (with a unique answer!)
         let usedPrompts = Set(
             singleRound.flatMap(\.clues).map { $0.prompt.lowercased() } +
             doubleRound.flatMap(\.clues).map { $0.prompt.lowercased() }
         )
+        let usedAnswers = Set(
+            singleRound.flatMap(\.clues).map { normalizedAnswerKey($0.answer) } +
+            doubleRound.flatMap(\.clues).map { normalizedAnswerKey($0.answer) }
+        )
         let finalCandidates = (usableCats.flatMap(\.items) + leftoverPool)
-            .filter { !usedPrompts.contains($0.prompt.lowercased()) }
+            .filter { !usedPrompts.contains($0.prompt.lowercased()) && !usedAnswers.contains(normalizedAnswerKey($0.answer)) }
             .sorted { $0.difficultyRank > $1.difficultyRank }
 
         let finalItem = finalCandidates.first ?? OpenClueItem(

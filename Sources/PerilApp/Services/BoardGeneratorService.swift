@@ -106,13 +106,23 @@ public final class BoardGeneratorService: Sendable {
     // MARK: - Hybrid / Bank-Curated AI Producer Mode
 
     /// Partitions bank candidates into two balanced pools with **100% disjoint source categories**
-    /// whenever enough categories exist, so Single Peril and Double Peril naturally explore completely different topics.
+    /// AND deduplicated canonical answers so Single Peril and Double Peril explore distinct topics with zero repeated answers.
     public static func partitionCandidatesByCategory(_ candidates: [BankClue]) -> (single: [BankClue], double: [BankClue]) {
-        let grouped = Dictionary(grouping: candidates) {
+        // First deduplicate candidates by canonical answer so the same answer never appears twice in the catalog!
+        var seenAnswers = Set<String>()
+        var uniqueCandidates: [BankClue] = []
+        for clue in candidates.shuffled() {
+            let aKey = OpenTriviaService.normalizedAnswerKey(clue.answer)
+            if !aKey.isEmpty && seenAnswers.insert(aKey).inserted {
+                uniqueCandidates.append(clue)
+            }
+        }
+
+        let grouped = Dictionary(grouping: uniqueCandidates) {
             $0.category.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         }
         guard grouped.count >= 6 else {
-            let shuffled = candidates.shuffled()
+            let shuffled = uniqueCandidates.shuffled()
             let mid = max(1, shuffled.count / 2)
             return (Array(shuffled.prefix(mid)), Array(shuffled.dropFirst(mid)))
         }
@@ -144,7 +154,7 @@ public final class BoardGeneratorService: Sendable {
     ) async throws -> GameBoard {
         let lookup = Dictionary(uniqueKeysWithValues: candidates.map { ($0.id, $0) })
 
-        // Partition by source category first so Single & Double Peril get completely different topic pools!
+        // Partition by source category & unique answers first so Single & Double Peril never collide!
         let (singlePool, rawDoublePool) = Self.partitionCandidatesByCategory(candidates)
 
         onProgress("AI Producer curating Single Peril from \(candidates.count) pre-validated clues...")
@@ -159,12 +169,21 @@ public final class BoardGeneratorService: Sendable {
             lookup: lookup,
             avoidCategoryTitles: [],
             excludedBankIds: [],
+            excludedAnswers: [],
+            avoidAnswerLabels: [],
             config: config
         )
 
         let singleTitles = singleResult.categories.map(\.title)
-        let doublePool = rawDoublePool.filter { !singleResult.usedBankIds.contains($0.id) }
-        let fallbackDoublePool = candidates.filter { !singleResult.usedBankIds.contains($0.id) }
+        let singleAnswerLabels = singleResult.categories.flatMap(\.clues).map(\.answer)
+        let doublePool = rawDoublePool.filter {
+            !singleResult.usedBankIds.contains($0.id)
+            && !singleResult.usedAnswerKeys.contains(OpenTriviaService.normalizedAnswerKey($0.answer))
+        }
+        let fallbackDoublePool = candidates.filter {
+            !singleResult.usedBankIds.contains($0.id)
+            && !singleResult.usedAnswerKeys.contains(OpenTriviaService.normalizedAnswerKey($0.answer))
+        }
 
         onProgress("AI Producer curating 6 fresh Double Peril categories...")
 
@@ -178,18 +197,25 @@ public final class BoardGeneratorService: Sendable {
             lookup: lookup,
             avoidCategoryTitles: singleTitles,
             excludedBankIds: singleResult.usedBankIds,
+            excludedAnswers: singleResult.usedAnswerKeys,
+            avoidAnswerLabels: singleAnswerLabels,
             config: config
         )
 
         var singleCats = singleResult.categories
         var doubleCats = doubleResult.categories
         var usedBankIds = singleResult.usedBankIds.union(doubleResult.usedBankIds)
+        let usedAnswerKeys = singleResult.usedAnswerKeys.union(doubleResult.usedAnswerKeys)
+        let allBoardAnswers = (singleCats + doubleCats).flatMap(\.clues).map(\.answer)
 
-        // Pick a challenging unused bank clue (or generate one in hybrid mode) for Final Peril
+        // Pick a challenging unused bank clue with a unique answer (or generate one in hybrid mode) for Final Peril
         onProgress("Selecting Final Peril & placing Daily Doubles...")
         let usedCatTitles = Set((singleCats + doubleCats).map { $0.title.uppercased() })
         let remainingHard = candidates
-            .filter { !usedBankIds.contains($0.id) }
+            .filter {
+                !usedBankIds.contains($0.id)
+                && !usedAnswerKeys.contains(OpenTriviaService.normalizedAnswerKey($0.answer))
+            }
             .sorted { a, b in
                 let aFresh = !usedCatTitles.contains(a.category.uppercased())
                 let bFresh = !usedCatTitles.contains(b.category.uppercased())
@@ -215,6 +241,7 @@ public final class BoardGeneratorService: Sendable {
                 difficulty: difficulty,
                 extraInstructions: extraInstructions,
                 avoidCategoryTitles: Array(usedCatTitles),
+                avoidAnswers: allBoardAnswers,
                 config: config
             )
             aiCount += 1
@@ -243,6 +270,7 @@ public final class BoardGeneratorService: Sendable {
     private struct CuratedRoundOutcome {
         let categories: [TriviaCategory]
         let usedBankIds: Set<String>
+        let usedAnswerKeys: Set<String>
         let bankClueCount: Int
         let aiClueCount: Int
     }
@@ -257,6 +285,8 @@ public final class BoardGeneratorService: Sendable {
         lookup: [String: BankClue],
         avoidCategoryTitles: [String] = [],
         excludedBankIds: Set<String> = [],
+        excludedAnswers: Set<String> = [],
+        avoidAnswerLabels: [String] = [],
         config: LLMConfig
     ) async throws -> CuratedRoundOutcome {
         let values = round.baseValues
@@ -292,6 +322,7 @@ public final class BoardGeneratorService: Sendable {
         - Treat the user's theme/topics as a LOOSE CREATIVE INSPIRATION — NOT a rigid checklist or literal category list! Riff freely on unexpected sub-angles, adjacent subjects, pop-culture twists, wordplay categories, and a couple of fun wildcard categories so the board feels like an authentic, varied Jeopardy episode rather than literal copies of the prompt words.
         - EVERY clue prompt MUST be written as a declarative statement (the "answer" presented on screen so contestants respond in the form of a question like "What is...?" or "Who is...?"). NEVER phrase a clue as a question or end it with "?".
         \(uniquenessRule)
+        - ZERO DUPLICATE ANSWERS: Every single clue across the entire board MUST have a completely unique canonical answer—NEVER use the same person, place, title, or answer twice in this round or repeat any answer from Single Peril!
         - Never reuse the same bankId twice.
         - Order the 5 clues in each category from easiest (\(values[0])) to hardest (\(values[4])).
         - If a category is wordplay or letter-constrained (e.g. "\"PER\"-FECT WORDS", "BEFORE & AFTER", "4-LETTER WORDS"), include a crisp "subtitle" explaining the rule for the host to announce during category intros (e.g. "Each correct response contains the letters P, E, R."). Otherwise omit "subtitle" or set it to null.
@@ -313,10 +344,13 @@ public final class BoardGeneratorService: Sendable {
         let avoidNote = avoidCategoryTitles.isEmpty
             ? ""
             : "\nDO NOT REPEAT OR OVERLAP THESE SINGLE PERIL CATEGORIES: \(avoidCategoryTitles.joined(separator: " | "))"
+        let avoidAnsNote = avoidAnswerLabels.isEmpty
+            ? ""
+            : "\nDO NOT REUSE ANY OF THESE ALREADY-USED ANSWERS: \(avoidAnswerLabels.joined(separator: ", "))"
         let userPrompt = """
         Round: \(round.displayTitle)
         General Theme Inspiration (loose guide, not strict requirements): \(theme)
-        Difficulty: \(difficulty)\(notes)\(avoidNote)
+        Difficulty: \(difficulty)\(notes)\(avoidNote)\(avoidAnsNote)
         Pre-Validated Clue Catalog:
         \(catalogLines)
         """
@@ -336,6 +370,7 @@ public final class BoardGeneratorService: Sendable {
         }
 
         var usedIds = excludedBankIds
+        var usedAnswers = excludedAnswers
         var bankCount = 0
         var aiCount = 0
         var fallbackQueue = pool.shuffled()
@@ -343,8 +378,10 @@ public final class BoardGeneratorService: Sendable {
         func nextUnusedFallback() -> BankClue? {
             while !fallbackQueue.isEmpty {
                 let candidate = fallbackQueue.removeFirst()
-                if !usedIds.contains(candidate.id) {
+                let aKey = OpenTriviaService.normalizedAnswerKey(candidate.answer)
+                if !usedIds.contains(candidate.id) && !aKey.isEmpty && !usedAnswers.contains(aKey) {
                     usedIds.insert(candidate.id)
+                    usedAnswers.insert(aKey)
                     return candidate
                 }
             }
@@ -356,32 +393,40 @@ public final class BoardGeneratorService: Sendable {
                 if idx < cat.clues.count {
                     let g = cat.clues[idx]
                     if let bid = g.bankId, !bid.isEmpty, let verified = lookup[bid], !usedIds.contains(bid) {
-                        usedIds.insert(bid)
-                        bankCount += 1
-                        // Lock in verified answer from the bank; enforce declarative Jeopardy phrasing & lazy-cache AI rewrites!
-                        let rawPrompt = (g.prompt?.trimmingCharacters(in: .whitespacesAndNewlines).count ?? 0) >= 12
-                            ? g.prompt!.trimmingCharacters(in: .whitespacesAndNewlines)
-                            : verified.prompt
-                        let finalPrompt = OpenTriviaService.toJeopardyClue(rawPrompt)
-                        if finalPrompt != verified.prompt {
-                            GenerativeCache.shared.storePolishedClue(rawKey: verified.prompt, polishedPrompt: finalPrompt)
+                        let aKey = OpenTriviaService.normalizedAnswerKey(verified.answer)
+                        if !aKey.isEmpty && !usedAnswers.contains(aKey) {
+                            usedIds.insert(bid)
+                            usedAnswers.insert(aKey)
+                            bankCount += 1
+                            // Lock in verified answer from the bank; enforce declarative Jeopardy phrasing & lazy-cache AI rewrites!
+                            let rawPrompt = (g.prompt?.trimmingCharacters(in: .whitespacesAndNewlines).count ?? 0) >= 12
+                                ? g.prompt!.trimmingCharacters(in: .whitespacesAndNewlines)
+                                : verified.prompt
+                            let finalPrompt = OpenTriviaService.toJeopardyClue(rawPrompt)
+                            if finalPrompt != verified.prompt {
+                                GenerativeCache.shared.storePolishedClue(rawKey: verified.prompt, polishedPrompt: finalPrompt)
+                            }
+                            return Clue(
+                                value: expectedVal,
+                                prompt: finalPrompt,
+                                answer: verified.answer,
+                                acceptableAnswers: g.acceptableAnswers ?? []
+                            )
                         }
-                        return Clue(
-                            value: expectedVal,
-                            prompt: finalPrompt,
-                            answer: verified.answer,
-                            acceptableAnswers: g.acceptableAnswers ?? []
-                        )
                     } else if allowOriginalGapFill,
                               let p = g.prompt?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty,
                               let a = g.answer?.trimmingCharacters(in: .whitespacesAndNewlines), !a.isEmpty {
-                        aiCount += 1
-                        return Clue(
-                            value: expectedVal,
-                            prompt: OpenTriviaService.toJeopardyClue(p),
-                            answer: a,
-                            acceptableAnswers: g.acceptableAnswers ?? []
-                        )
+                        let aKey = OpenTriviaService.normalizedAnswerKey(a)
+                        if !aKey.isEmpty && !usedAnswers.contains(aKey) {
+                            usedAnswers.insert(aKey)
+                            aiCount += 1
+                            return Clue(
+                                value: expectedVal,
+                                prompt: OpenTriviaService.toJeopardyClue(p),
+                                answer: a,
+                                acceptableAnswers: g.acceptableAnswers ?? []
+                            )
+                        }
                     }
                 }
                 if let fb = nextUnusedFallback() {
@@ -389,7 +434,7 @@ public final class BoardGeneratorService: Sendable {
                     return Clue(value: expectedVal, prompt: OpenTriviaService.toJeopardyClue(fb.prompt), answer: fb.answer)
                 }
                 aiCount += 1
-                return Clue(value: expectedVal, prompt: "Bonus clue in \(cat.title).", answer: cat.title)
+                return Clue(value: expectedVal, prompt: "Bonus clue in \(cat.title).", answer: "\(cat.title) #\(idx + 1)")
             }
             return TriviaCategory(title: cat.title.uppercased(), subtitle: cat.subtitle, clues: builtClues)
         }
@@ -410,7 +455,7 @@ public final class BoardGeneratorService: Sendable {
             }
         }
 
-        return CuratedRoundOutcome(categories: categories, usedBankIds: usedIds, bankClueCount: bankCount, aiClueCount: aiCount)
+        return CuratedRoundOutcome(categories: categories, usedBankIds: usedIds, usedAnswerKeys: usedAnswers, bankClueCount: bankCount, aiClueCount: aiCount)
     }
 
     // MARK: - Local Zero-API-Key Curated Bank Board
@@ -459,28 +504,31 @@ public final class BoardGeneratorService: Sendable {
         )
 
         let singleTitles = singleCategories.map(\.title)
-        onProgress("Writing 6 fresh Double Peril categories & Final Peril...")
+        let singleAnswers = singleCategories.flatMap(\.clues).map(\.answer)
+        onProgress("Writing 6 fresh Double Peril categories...")
 
-        async let doubleTask = generateRound(
+        var doubleCategories = try await generateRound(
             round: .double,
             theme: theme,
             difficulty: difficulty,
             extraInstructions: extraInstructions,
             avoidCategoryTitles: singleTitles,
+            avoidAnswers: singleAnswers,
             config: config
         )
-        async let finalTask = generateFinal(
+
+        let allTitles = singleTitles + doubleCategories.map(\.title)
+        let allAnswers = singleAnswers + doubleCategories.flatMap(\.clues).map(\.answer)
+        onProgress("Writing Final Peril & placing Daily Doubles...")
+
+        let finalMeta = try await generateFinal(
             theme: theme,
             difficulty: difficulty,
             extraInstructions: extraInstructions,
-            avoidCategoryTitles: singleTitles,
+            avoidCategoryTitles: allTitles,
+            avoidAnswers: allAnswers,
             config: config
         )
-
-        var doubleCategories = try await doubleTask
-        let finalMeta = try await finalTask
-
-        onProgress("Placing Daily Doubles & finalizing board...")
 
         placeDailyDoubles(in: &singleCategories, count: 1)
         placeDailyDoubles(in: &doubleCategories, count: 2)
@@ -503,6 +551,7 @@ public final class BoardGeneratorService: Sendable {
         difficulty: String,
         extraInstructions: String,
         avoidCategoryTitles: [String] = [],
+        avoidAnswers: [String] = [],
         config: LLMConfig
     ) async throws -> [TriviaCategory] {
         let values = round.baseValues
@@ -520,6 +569,7 @@ public final class BoardGeneratorService: Sendable {
         - Every clue is written as a declarative statement (the "answer") that contestants respond to with a question ("What is ...?").
         - Every "answer" field must be the concise canonical answer (e.g. "Paris", "The Magna Carta", "Alan Turing")—do NOT include "What is".
         - Ensure 100% factual accuracy and unambiguous answers.
+        - ZERO DUPLICATE ANSWERS: Every single clue across all 6 categories MUST have a unique canonical answer—NEVER use the same person, place, title, or answer twice in this round or repeat any already-used answer!
         \(uniquenessRule)
         - Categories should have punchy ALL-CAPS titles (2-4 words).
         - Clues must escalate genuinely in difficulty from row 1 to row 5.
@@ -542,11 +592,14 @@ public final class BoardGeneratorService: Sendable {
         let avoidLine = avoidCategoryTitles.isEmpty
             ? ""
             : "\nDO NOT REPEAT OR OVERLAP THESE SINGLE PERIL CATEGORIES: \(avoidCategoryTitles.joined(separator: " | "))"
+        let avoidAnsLine = avoidAnswers.isEmpty
+            ? ""
+            : "\nDO NOT REUSE ANY OF THESE ALREADY-USED ANSWERS: \(avoidAnswers.joined(separator: ", "))"
         let userPrompt = """
         Round: \(round.displayTitle)
         General Theme Inspiration (loose guide, not strict requirements): \(theme)
-        Difficulty: \(difficulty)\(notes)\(avoidLine)
-        Generate exactly 6 fresh categories with 5 clues each (30 clues total).
+        Difficulty: \(difficulty)\(notes)\(avoidLine)\(avoidAnsLine)
+        Generate exactly 6 fresh categories with 5 clues each (30 clues total, 30 unique answers).
         """
 
         let jsonStr = try await llmClient.completeJSON(
@@ -590,11 +643,12 @@ public final class BoardGeneratorService: Sendable {
         difficulty: String,
         extraInstructions: String,
         avoidCategoryTitles: [String] = [],
+        avoidAnswers: [String] = [],
         config: LLMConfig
     ) async throws -> (title: String?, description: String?, finalClue: FinalClue) {
         let systemPrompt = """
         Write a memorable Final Peril clue plus a catchy show title and 1-sentence description for a Jeopardy-style game.
-        The Final Peril clue should be challenging, clever, and have an unmistakable, iconic single answer.
+        The Final Peril clue should be challenging, clever, and have an unmistakable, iconic single answer that was NOT already used earlier in the game.
         Return ONLY valid JSON:
         {
           "title": "Show Title",
@@ -609,7 +663,8 @@ public final class BoardGeneratorService: Sendable {
         """
 
         let avoidLine = avoidCategoryTitles.isEmpty ? "" : "\nUse a fresh Final Peril category distinct from: \(avoidCategoryTitles.joined(separator: ", "))"
-        let userPrompt = "Theme: \(theme)\nDifficulty: \(difficulty)\n\(extraInstructions)\(avoidLine)"
+        let avoidAnsLine = avoidAnswers.isEmpty ? "" : "\nDo NOT reuse any of these earlier answers: \(avoidAnswers.joined(separator: ", "))"
+        let userPrompt = "Theme: \(theme)\nDifficulty: \(difficulty)\n\(extraInstructions)\(avoidLine)\(avoidAnsLine)"
         let jsonStr = try await llmClient.completeJSON(
             systemPrompt: systemPrompt,
             userPrompt: userPrompt,
