@@ -466,9 +466,9 @@ public enum WebAssets {
                 g.gain.setValueAtTime(0.14, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.05);
                 osc.start(t); osc.stop(t + 0.06);
               } else if (kind === 'win_buzz') {
-                osc.type = 'sine'; osc.frequency.setValueAtTime(660, t); osc.frequency.setValueAtTime(990, t + 0.05);
-                g.gain.setValueAtTime(0.16, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
-                osc.start(t); osc.stop(t + 0.24);
+                osc.type = 'sine'; osc.frequency.setValueAtTime(660, t); osc.frequency.setValueAtTime(990, t + 0.045);
+                g.gain.setValueAtTime(0.14, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+                osc.start(t); osc.stop(t + 0.15);
               } else if (kind === 'lockout') {
                 osc.type = 'sawtooth'; osc.frequency.setValueAtTime(160, t);
                 g.gain.setValueAtTime(0.12, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
@@ -674,13 +674,19 @@ public enum WebAssets {
                 autoRecordedForClueKey = key;
                 draftAnswerText = '';
                 playPhoneBeep('win_buzz');
-                if (navigator.vibrate) navigator.vibrate(75);
+                if (navigator.vibrate) navigator.vibrate(55);
                 if (autoMicEnabled && micAvailable && !recordingMode) {
-                  const remMs = nextState.activeClue.answerDeadlineEpochMs
-                    ? Math.max(2000, nextState.activeClue.answerDeadlineEpochMs - (Date.now() + serverClockOffsetMs) - 150)
-                    : 8000;
-                  // Stays open across the full timeout while thinking, and auto-submits 1.15s after you finish speaking!
-                  startRecording('answer', 1150, remMs);
+                  // Let the 150ms phone/TV buzz-in chime finish before opening the mic so it never enters the WAV!
+                  autoMicTimer = setTimeout(() => {
+                    autoMicTimer = null;
+                    if (state && state.phase === 'playerAnswering' && state.activeClue && state.activeClue.activeBuzzerPlayerId === myPlayerId && !recordingMode && autoMicEnabled) {
+                      const remMs = state.activeClue.answerDeadlineEpochMs
+                        ? Math.max(2000, state.activeClue.answerDeadlineEpochMs - (Date.now() + serverClockOffsetMs) - 150)
+                        : 8000;
+                      // Stays open across the full timeout while thinking, and auto-submits 1.15s after you finish speaking!
+                      startRecording('answer', 1150, remMs);
+                    }
+                  }, 240);
                 }
               }
             } else if (recordingMode === 'answer' && nextState.phase !== 'playerAnswering') {
@@ -699,9 +705,15 @@ public enum WebAssets {
                   autoMicTimer = null;
                   if (state && state.phase === 'board' && state.selectingPlayerId === myPlayerId && !state.hostIsSpeaking && !recordingMode && autoMicEnabled) {
                     playPhoneBeep('click');
-                    if (navigator.vibrate) navigator.vibrate(35);
-                    // Generous 1.8s post-speech pause & 20s window so reading a category + amount never cuts off!
-                    startRecording('board_pick', 1800, 20000);
+                    if (navigator.vibrate) navigator.vibrate(30);
+                    // Wait 140ms so the phone click chime finishes before mic capture begins!
+                    autoMicTimer = setTimeout(() => {
+                      autoMicTimer = null;
+                      if (state && state.phase === 'board' && state.selectingPlayerId === myPlayerId && !state.hostIsSpeaking && !recordingMode && autoMicEnabled) {
+                        // Generous 1.8s post-speech pause & 20s window so reading a category + amount never cuts off!
+                        startRecording('board_pick', 1800, 20000);
+                      }
+                    }, 140);
                   }
                 }, 220);
               }
@@ -722,8 +734,13 @@ public enum WebAssets {
                   autoMicTimer = null;
                   if (state && state.phase === 'dailyDoubleWager' && state.activeClue && state.activeClue.dailyDoublePlayerId === myPlayerId && !state.hostIsSpeaking && !recordingMode && autoMicEnabled) {
                     playPhoneBeep('click');
-                    if (navigator.vibrate) navigator.vibrate(35);
-                    startRecording('wager', 1400, 18000);
+                    if (navigator.vibrate) navigator.vibrate(30);
+                    autoMicTimer = setTimeout(() => {
+                      autoMicTimer = null;
+                      if (state && state.phase === 'dailyDoubleWager' && state.activeClue && state.activeClue.dailyDoublePlayerId === myPlayerId && !state.hostIsSpeaking && !recordingMode && autoMicEnabled) {
+                        startRecording('wager', 1400, 18000);
+                      }
+                    }, 140);
                   }
                 }, 220);
               }
@@ -807,7 +824,13 @@ public enum WebAssets {
                 const now = Date.now();
                 const elapsed = now - recordingStartedAt;
 
-                // Calibrate ambient room noise floor over the first ~250ms (5 frames)
+                // Discard the first 150ms of audio so any residual speaker chime or haptic motor tick never enters the WAV or VAD!
+                if (elapsed < 150) {
+                  recordedChunks.pop();
+                  return;
+                }
+
+                // Calibrate ambient room noise floor over the next ~250ms (5 frames)
                 if (floorSamples < 5) {
                   floorAccum += rms;
                   floorSamples++;

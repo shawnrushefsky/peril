@@ -181,7 +181,7 @@ public final class JudgeService: Sendable {
         Clue: \(cluePrompt)
         Answer: \(expectedAnswer) | Alts: \(alts)
         Player: \(playerName)\(matchNote)
-        Listen to the attached audio, transcribe what \(playerName) said verbatim in "transcript", and judge it.
+        Listen to the attached audio. Ignore any chimes, beeps, buzzers, or studio sound effects—transcribe ONLY what the human player \(playerName) spoke verbatim in "transcript" (empty string if no speech), and judge it.
         """
 
         let jsonStr = try await llmClient.completeAudioJSON(

@@ -372,7 +372,7 @@ public final class LLMClient: Sendable {
         }
 
         let hints = hintPhrases.isEmpty ? "" : " Vocabulary context: \(hintPhrases.prefix(22).joined(separator: ", "))."
-        let prompt = "Transcribe the exact spoken words from this trivia contestant's mic. Output ONLY the verbatim text.\(hints)"
+        let prompt = "Transcribe the exact spoken words from this trivia contestant's mic. Ignore any chimes, buzzers, beeps, or background SFX—output ONLY the human speaker's verbatim words (or an empty string if there is no speech).\(hints)"
 
         let payload: [String: Any] = [
             "contents": [
