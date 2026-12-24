@@ -669,4 +669,51 @@ final class PerilEngineTests: XCTestCase {
         // Future smaller Qwen 4 release (e.g. qwen4:9b) automatically wins on 16 GB Macs!
         XCTAssertEqual(LocalModelRecommender.selectBestInstalled(from: installed + ["qwen4:9b"], memoryGB: 16), "qwen4:9b")
     }
+
+    @MainActor
+    func testLiveStreamingTranscriptAndMatchContextStreakGuard() throws {
+        // 1. ClientMessage decodes live_transcript payload cleanly
+        let json = #"{"type":"live_transcript","playerId":"p1","text":"What is Paris","mode":"answer"}"#.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(ClientMessage.self, from: json)
+        XCTAssertEqual(decoded.type, "live_transcript")
+        XCTAssertEqual(decoded.text, "What is Paris")
+        XCTAssertEqual(decoded.mode, "answer")
+
+        // 2. GameEngine streams live captions only for the active player in .board and .playerAnswering
+        let engine = GameEngine(settings: SettingsStore(), initialBoard: BundledBoards.openingNightBoard())
+        let p1 = try engine.registerOrReconnectPlayer(existingId: nil, name: "Alice", colorHex: nil, signatureDataURL: nil).get()
+        let p2 = try engine.registerOrReconnectPlayer(existingId: nil, name: "Bob", colorHex: nil, signatureDataURL: nil).get()
+        engine.startGame()
+        engine.skipRoundIntro()
+        engine.hostGiveBoardControl(toPlayerId: p1.id)
+
+        engine.handleLiveTranscript(playerId: p2.id, text: "Ignored non-selector", mode: "board_pick")
+        XCTAssertFalse(engine.hostBannerText?.contains("Ignored") == true)
+
+        engine.handleLiveTranscript(playerId: p1.id, text: "World Capitals for 200", mode: "board_pick")
+        XCTAssertTrue(engine.hostBannerText?.contains("World Capitals for 200") == true)
+
+        // Pick a non-DD clue, open buzzers, buzz in as p1, and stream answer live
+        engine.selectClue(categoryIndex: 0, clueIndex: 0, byPlayerId: p1.id)
+        if engine.phase == .dailyDoubleIntro || engine.phase == .dailyDoubleWager {
+            engine.submitDailyDoubleWager(playerId: p1.id, wager: 200)
+        }
+        engine.hostForceOpenBuzzers()
+        if engine.phase == .buzzersOpen {
+            engine.handleBuzz(playerId: p1.id)
+        }
+        XCTAssertEqual(engine.phase, .playerAnswering)
+
+        engine.handleLiveTranscript(playerId: p2.id, text: "Wrong speaker", mode: "answer")
+        XCTAssertNil(engine.activeClue?.liveTranscript)
+
+        engine.handleLiveTranscript(playerId: p1.id, text: "What is   Paris", mode: "answer")
+        XCTAssertEqual(engine.activeClue?.liveTranscript, "What is Paris")
+
+        // 3. JudgeMatchContext dynamic match flag only triggers on real 2+ prior streak (3+ in a row) or lead/category event
+        XCTAssertFalse(JudgeMatchContext(currentStreak: 0).hasDynamicMatchNote)
+        XCTAssertFalse(JudgeMatchContext(currentStreak: 1).hasDynamicMatchNote)
+        XCTAssertTrue(JudgeMatchContext(currentStreak: 2).hasDynamicMatchNote)
+        XCTAssertTrue(JudgeMatchContext(takesLeadIfCorrect: true).hasDynamicMatchNote)
+    }
 }

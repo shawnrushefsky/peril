@@ -363,6 +363,15 @@ public final class LocalGameServer: ObservableObject {
                     self.engine.selectClue(categoryIndex: cIdx, clueIndex: qIdx, byPlayerId: pid)
                 }
 
+            case "live_transcript":
+                if let pid = conn.boundPlayerId ?? msg.playerId {
+                    self.engine.handleLiveTranscript(
+                        playerId: pid,
+                        text: msg.text ?? msg.textAnswer ?? "",
+                        mode: msg.mode
+                    )
+                }
+
             case "select_clue_voice":
                 if let pid = conn.boundPlayerId ?? msg.playerId {
                     let audio = msg.audioBase64.flatMap { Data(base64Encoded: $0) }
@@ -370,7 +379,8 @@ public final class LocalGameServer: ObservableObject {
                         playerId: pid,
                         audioData: audio,
                         mimeType: msg.audioMimeType ?? "audio/wav",
-                        textFallback: msg.textAnswer
+                        textFallback: msg.textAnswer,
+                        liveTranscriptFallback: msg.text
                     )
                 }
 
@@ -386,7 +396,8 @@ public final class LocalGameServer: ObservableObject {
                         playerId: pid,
                         audioData: audio,
                         mimeType: msg.audioMimeType ?? "audio/wav",
-                        textFallback: msg.textAnswer
+                        textFallback: msg.textAnswer,
+                        liveTranscriptFallback: msg.text
                     )
                 }
 
@@ -397,7 +408,8 @@ public final class LocalGameServer: ObservableObject {
                         playerId: pid,
                         audioData: audio,
                         mimeType: msg.audioMimeType ?? "audio/wav",
-                        textAnswer: msg.textAnswer
+                        textAnswer: msg.textAnswer,
+                        liveTranscriptFallback: msg.text
                     )
                 }
 

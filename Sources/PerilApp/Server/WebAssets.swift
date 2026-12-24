@@ -356,6 +356,26 @@ public enum WebAssets {
           .mic-recording { background: linear-gradient(180deg, #FF5566 0%, #C81D2E 100%); color: white; animation: haloPulse 0.65s infinite alternate; }
           .meter-bar { width: 100%; height: 10px; border-radius: 999px; background: rgba(255,255,255,0.14); overflow: hidden; }
           .meter-fill { height: 100%; width: 4%; background: linear-gradient(90deg, #16D67D, #FFCC00, #FF4757); transition: width 0.06s linear; }
+          .live-caption {
+            width: 100%;
+            min-height: 44px;
+            display: flex; align-items: center; justify-content: center;
+            padding: 10px 14px;
+            border-radius: 12px;
+            background: rgba(2, 6, 48, 0.78);
+            border: 1.5px solid rgba(22, 214, 125, 0.65);
+            color: #FFFFFF;
+            font-size: 17px; font-weight: 800; line-height: 1.3;
+            text-align: center;
+            word-break: break-word;
+            box-shadow: inset 0 0 18px rgba(22, 214, 125, 0.16);
+          }
+          .live-caption.empty {
+            border-color: rgba(255, 255, 255, 0.16);
+            color: var(--muted);
+            font-size: 13px; font-weight: 600;
+            box-shadow: none;
+          }
 
           /* Board Selection Grid */
           .cat-block {
@@ -443,10 +463,88 @@ public enum WebAssets {
           let autoRecordedForBoardKey = null;
           let autoRecordedForWagerKey = null;
           let autoMicTimer = null;
+          let myAnswerTurnStartedAt = 0;
+          let buzzGuardTimer = null;
           let finalWagerDraft = null;
           let ddWagerDraft = null;
           let draftFinalText = '';
           let draftAnswerText = '';
+
+          // Live Streaming Browser Speech Captions (runs alongside 16kHz WAV capture for 0ms visual feedback!)
+          const SpeechRecCtor = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+          let liveSpeechRec = null;
+          let liveTranscriptText = '';
+          let lastLiveSentText = '';
+          let lastLiveSentAt = 0;
+
+          function updateLiveCaptionDOM() {
+            const box = document.getElementById('liveCaptionBox');
+            if (!box) return;
+            if (liveTranscriptText) {
+              box.className = 'live-caption';
+              box.textContent = `"${liveTranscriptText}"`;
+            } else {
+              box.className = 'live-caption empty';
+              box.textContent = box.dataset.placeholder || 'Live captions appear as you speak...';
+            }
+          }
+
+          function emitLiveTranscript(mode, force) {
+            if (!liveTranscriptText || liveTranscriptText === lastLiveSentText) return;
+            const now = Date.now();
+            if (!force && (now - lastLiveSentAt) < 130) return;
+            lastLiveSentText = liveTranscriptText;
+            lastLiveSentAt = now;
+            send({ type: 'live_transcript', playerId: myPlayerId, text: liveTranscriptText, mode: mode });
+          }
+
+          function startLiveSpeech(mode) {
+            stopLiveSpeech();
+            liveTranscriptText = '';
+            lastLiveSentText = '';
+            lastLiveSentAt = 0;
+            updateLiveCaptionDOM();
+            if (!SpeechRecCtor || mode === 'final_answer') return;
+            try {
+              const rec = new SpeechRecCtor();
+              rec.continuous = true;
+              rec.interimResults = true;
+              rec.maxAlternatives = 1;
+              rec.lang = 'en-US';
+              liveSpeechRec = rec;
+              rec.onresult = (ev) => {
+                if (liveSpeechRec !== rec || !recordingMode) return;
+                let combined = '';
+                let hasFinal = false;
+                for (let i = 0; i < ev.results.length; i++) {
+                  const res = ev.results[i];
+                  if (res && res[0] && res[0].transcript) {
+                    combined += res[0].transcript;
+                    if (res.isFinal) hasFinal = true;
+                  }
+                }
+                const cleaned = combined.replace(/\s+/g, ' ').trim();
+                if (cleaned && cleaned !== liveTranscriptText) {
+                  liveTranscriptText = cleaned;
+                  updateLiveCaptionDOM();
+                  emitLiveTranscript(mode, hasFinal);
+                }
+              };
+              rec.onerror = () => { if (liveSpeechRec === rec) liveSpeechRec = null; };
+              rec.onend = () => { if (liveSpeechRec === rec) liveSpeechRec = null; };
+              rec.start();
+            } catch (_) {
+              liveSpeechRec = null;
+            }
+          }
+
+          function stopLiveSpeech() {
+            if (liveSpeechRec) {
+              const r = liveSpeechRec;
+              liveSpeechRec = null;
+              try { r.onresult = null; r.onerror = null; r.onend = null; r.stop(); } catch (_) {}
+            }
+          }
 
           // Lightweight Local Phone SFX (subtle buzzer click / ding / lockout thud)
           let phoneAudioCtx = null;
@@ -672,6 +770,20 @@ public enum WebAssets {
               const key = `${nextState.activeClue.categoryTitle}-${nextState.activeClue.value}-${nextState.activeClue.answerDeadlineEpochMs}`;
               if (autoRecordedForClueKey !== key) {
                 autoRecordedForClueKey = key;
+                myAnswerTurnStartedAt = Date.now();
+                if (buzzGuardTimer) { clearTimeout(buzzGuardTimer); buzzGuardTimer = null; }
+                buzzGuardTimer = setTimeout(() => {
+                  buzzGuardTimer = null;
+                  const btn = document.getElementById('answerMicBtn');
+                  if (btn && state && state.phase === 'playerAnswering') {
+                    btn.disabled = false;
+                    btn.style.opacity = '';
+                    btn.style.cursor = '';
+                    btn.textContent = recordingMode === 'answer'
+                      ? '⏹️ Mic Live — Tap Done to Send Now'
+                      : '🎙️ Tap to Speak Answer';
+                  }
+                }, 950);
                 draftAnswerText = '';
                 playPhoneBeep('win_buzz');
                 if (navigator.vibrate) navigator.vibrate(55);
@@ -690,6 +802,8 @@ public enum WebAssets {
                 }
               }
             } else if (recordingMode === 'answer' && nextState.phase !== 'playerAnswering') {
+              myAnswerTurnStartedAt = 0;
+              if (buzzGuardTimer) { clearTimeout(buzzGuardTimer); buzzGuardTimer = null; }
               cancelRecording();
             }
 
@@ -870,7 +984,9 @@ public enum WebAssets {
               sourceNode.connect(scriptNode);
               scriptNode.connect(silentGain);
               silentGain.connect(audioCtx.destination);
+              startLiveSpeech(mode);
               render(true);
+              updateLiveCaptionDOM();
             } catch (err) {
               localStatusText = 'Mic blocked: ' + err.message + '. Use text/touch below.';
               recordingMode = null;
@@ -879,26 +995,42 @@ public enum WebAssets {
           }
 
           function cancelRecording() {
+            stopLiveSpeech();
             recordingMode = null; micVolume = 0;
+            liveTranscriptText = '';
+            lastLiveSentText = '';
             if (scriptNode) { try { scriptNode.disconnect(); } catch(_){} scriptNode = null; }
             if (sourceNode) { try { sourceNode.disconnect(); } catch(_){} sourceNode = null; }
             if (silentGain) { try { silentGain.disconnect(); } catch(_){} silentGain = null; }
           }
 
-          function stopAndSendRecording() {
+          function stopAndSendRecording(fromManualTap = false) {
             const mode = recordingMode;
             if (!mode) return;
+            const elapsed = Date.now() - recordingStartedAt;
+            const capturedLive = liveTranscriptText.trim();
+            // Buzz-mash & accidental empty-tap shield: never let rapid extra taps after buzzing in submit silence!
+            if (fromManualTap && mode === 'answer') {
+              if ((Date.now() - myAnswerTurnStartedAt) < 920 || (!heardSpeech && !capturedLive && elapsed < 2500)) {
+                localStatusText = 'Still listening — speak your answer!';
+                const statusEl = document.getElementById('answerStatusSub');
+                if (statusEl) statusEl.textContent = localStatusText;
+                return;
+              }
+            }
             const chunks = recordedChunks.slice();
             const sampleRate = audioCtx ? audioCtx.sampleRate : 44100;
+            if (capturedLive && mode !== 'final_answer') emitLiveTranscript(mode, true);
             cancelRecording();
-            if (!chunks.length) { render(true); return; }
-            const wavBase64 = encodeWAVBase64(chunks, sampleRate, 16000);
-            localStatusText = 'Sending voice...';
+            if (!chunks.length && !capturedLive) { render(true); return; }
+            const wavBase64 = chunks.length ? encodeWAVBase64(chunks, sampleRate, 16000) : undefined;
+            localStatusText = capturedLive ? `"${capturedLive}"` : 'Sending voice...';
             render(true);
-            if (mode === 'answer') send({ type: 'submit_answer', playerId: myPlayerId, audioBase64: wavBase64, audioMimeType: 'audio/wav' });
-            else if (mode === 'board_pick') send({ type: 'select_clue_voice', playerId: myPlayerId, audioBase64: wavBase64, audioMimeType: 'audio/wav' });
-            else if (mode === 'wager') send({ type: 'submit_wager_voice', playerId: myPlayerId, audioBase64: wavBase64, audioMimeType: 'audio/wav' });
-            else if (mode === 'final_answer') send({ type: 'submit_final_answer', playerId: myPlayerId, audioBase64: wavBase64, audioMimeType: 'audio/wav' });
+            const liveField = capturedLive || undefined;
+            if (mode === 'answer') send({ type: 'submit_answer', playerId: myPlayerId, audioBase64: wavBase64, audioMimeType: 'audio/wav', text: liveField });
+            else if (mode === 'board_pick') send({ type: 'select_clue_voice', playerId: myPlayerId, audioBase64: wavBase64, audioMimeType: 'audio/wav', text: liveField });
+            else if (mode === 'wager') send({ type: 'submit_wager_voice', playerId: myPlayerId, audioBase64: wavBase64, audioMimeType: 'audio/wav', text: liveField });
+            else if (mode === 'final_answer') send({ type: 'submit_final_answer', playerId: myPlayerId, audioBase64: wavBase64, audioMimeType: 'audio/wav', text: liveField });
           }
 
           function encodeWAVBase64(chunks, inputRate, targetRate) {
@@ -1020,11 +1152,36 @@ public enum WebAssets {
             const fs = state.finalState || {};
             return [
               state.phase, state.round, state.selectingPlayerId, state.hostIsSpeaking ? 'S' : 'Q',
-              ac.activeBuzzerPlayerId, ac.buzzedAtMs, ac.categoryTitle, ac.value, ac.effectiveWager, ac.verdict, ac.liveTranscript,
+              ac.activeBuzzerPlayerId, ac.buzzedAtMs, ac.categoryTitle, ac.value, ac.effectiveWager, ac.verdict,
+              (state.phase === 'playerAnswering' ? '' : ac.liveTranscript),
               (fs.wagerLockedPlayerIds || []).includes(player.id),
               (fs.answerLockedPlayerIds || []).includes(player.id),
               recordingMode, localStatusText, Date.now() < lockoutUntil ? 'L' : 'O'
             ].join('|');
+          }
+
+          function syncLiveElementsInPlace() {
+            if (recordingMode) updateLiveCaptionDOM();
+            const wt = document.getElementById('watchingTranscript');
+            if (wt && state && state.activeClue) {
+              const t = state.activeClue.liveTranscript || '';
+              if (t) {
+                wt.style.display = 'flex';
+                wt.className = 'live-caption';
+                wt.textContent = `"${t}"`;
+              } else {
+                wt.style.display = 'none';
+              }
+            }
+            const bb = document.getElementById('boardLiveBanner');
+            if (bb && state) {
+              if (state.hostBannerText) {
+                bb.style.display = 'block';
+                bb.textContent = state.hostBannerText;
+              } else {
+                bb.style.display = 'none';
+              }
+            }
           }
 
           function render(force) {
@@ -1045,8 +1202,14 @@ public enum WebAssets {
             if (activeId === 'textAnsInput') draftAnswerText = activeEl.value;
 
             const screenKey = computeScreenKey(player);
-            if (!force && screenKey === lastRenderedScreenKey && (activeId === 'finalTextInput' || activeId === 'textAnsInput' || isInteractingWithSlider)) return;
-            if (!force && (activeId === 'finalTextInput' || activeId === 'textAnsInput') && state && (state.phase === 'finalClueAnswering' || state.phase === 'playerAnswering') && lastRenderedScreenKey && lastRenderedScreenKey.startsWith(state.phase + '|')) return;
+            if (!force && screenKey === lastRenderedScreenKey && (activeId === 'finalTextInput' || activeId === 'textAnsInput' || isInteractingWithSlider || recordingMode || (state && (state.phase === 'playerAnswering' || state.phase === 'board')))) {
+              syncLiveElementsInPlace();
+              return;
+            }
+            if (!force && (activeId === 'finalTextInput' || activeId === 'textAnsInput') && state && (state.phase === 'finalClueAnswering' || state.phase === 'playerAnswering') && lastRenderedScreenKey && lastRenderedScreenKey.startsWith(state.phase + '|')) {
+              syncLiveElementsInPlace();
+              return;
+            }
             lastRenderedScreenKey = screenKey;
 
             if (!joined || !player) { renderJoinScreen(main); return; }
@@ -1165,7 +1328,7 @@ public enum WebAssets {
                   <div style="font-size:40px;margin-bottom:8px;">📺</div>
                   <h2 style="color:var(--gold);">${escapeHtml(selectorObj ? selectorObj.name : 'Another Player')} Controls the Board</h2>
                   <p class="subtle">Keep your thumb hovering — buzzers unlock the moment the host finishes reading!</p>
-                  ${state.hostBannerText ? `<div class="banner" style="margin-top:14px;">${escapeHtml(state.hostBannerText)}</div>` : ''}
+                  <div id="boardLiveBanner" class="banner" style="margin-top:14px;display:${state.hostBannerText ? 'block' : 'none'};">${escapeHtml(state.hostBannerText || '')}</div>
                 </div>
               `;
               return;
@@ -1177,9 +1340,9 @@ public enum WebAssets {
                 <button class="mic-btn ${isRec ? 'mic-recording' : 'mic-idle'}" id="voicePickBtn">
                   ${isRec ? '⏹️ Listening... Tap When Done' : '🎙️ Speak Category & Amount'}
                 </button>
-                ${isRec ? `<div class="meter-bar"><div class="meter-fill" id="meterFill"></div></div>` : ''}
+                ${isRec ? `<div class="meter-bar"><div class="meter-fill" id="meterFill"></div></div><div id="liveCaptionBox" class="live-caption ${liveTranscriptText ? '' : 'empty'}" data-placeholder="Speak category &amp; amount...">${liveTranscriptText ? '&quot;' + escapeHtml(liveTranscriptText) + '&quot;' : 'Speak category &amp; amount...'}</div>` : ''}
                 <div class="subtle">${escapeHtml(localStatusText || 'Say "World Capitals for 600" or "Same category for 1000"')}</div>
-                ${state.hostBannerText ? `<div class="banner" style="width:100%;">${escapeHtml(state.hostBannerText)}</div>` : ''}
+                ${!isRec && state.hostBannerText ? `<div class="banner" style="width:100%;">${escapeHtml(state.hostBannerText)}</div>` : ''}
               </div>
               <div class="subtle">— or tap any clue below —</div>
               <div>
@@ -1235,7 +1398,7 @@ public enum WebAssets {
                   <button class="mic-btn ${isRec ? 'mic-recording' : 'mic-idle'}" id="voiceWagerBtn">
                     ${isRec ? '⏹️ Listening... Tap to Lock' : '🎙️ Speak Your Wager'}
                   </button>
-                  ${isRec ? `<div class="meter-bar"><div class="meter-fill" id="meterFill"></div></div>` : ''}
+                  ${isRec ? `<div class="meter-bar"><div class="meter-fill" id="meterFill"></div></div><div id="liveCaptionBox" class="live-caption ${liveTranscriptText ? '' : 'empty'}" data-placeholder="Speak your wager...">${liveTranscriptText ? '&quot;' + escapeHtml(liveTranscriptText) + '&quot;' : 'Speak your wager...'}</div>` : ''}
                   <div class="subtle">${escapeHtml(localStatusText || 'Say "Make it a true Daily Double!" or "Eight hundred"')}</div>
                 </div>
                 <label>Or Dial Amount: <span id="ddValLabel" style="color:var(--gold);font-size:18px;">${formatMoney(ddWagerDraft)}</span></label>
@@ -1277,9 +1440,13 @@ public enum WebAssets {
 
             if (isMeAnswering) {
               const isRec = recordingMode === 'answer';
+              const buzzGuardActive = (Date.now() - myAnswerTurnStartedAt) < 920;
               const speedTag = (typeof ac.buzzedAtMs === 'number')
                 ? `<div class="speed-pill">⚡ ${ac.buzzedAtMs} ms — FASTEST ON THE COUCH!</div>`
                 : '';
+              const micBtnLabel = buzzGuardActive
+                ? (isRec ? '🎙️ Listening... Speak Now!' : '🎙️ Buzz Won — Opening Mic...')
+                : (isRec ? '⏹️ Mic Live — Tap Done to Send Now' : '🎙️ Tap to Speak Answer');
               container.innerHTML = `
                 <div class="buzzer-stage">
                   ${speedTag}
@@ -1289,11 +1456,12 @@ public enum WebAssets {
                   </div>
                   <div class="voice-hero" style="width:100%;">
                     <div style="color:var(--green);font-weight:900;font-size:17px;">YOU'RE LIVE — ANSWER IN THE FORM OF A QUESTION!</div>
-                    <button class="mic-btn ${isRec ? 'mic-recording' : 'mic-idle'}" id="answerMicBtn">
-                      ${isRec ? '⏹️ Mic Live — Tap Done to Send Now' : '🎙️ Tap to Speak Answer'}
+                    <button class="mic-btn ${isRec ? 'mic-recording' : 'mic-idle'}" id="answerMicBtn" ${buzzGuardActive ? 'disabled style="opacity:0.92;cursor:default;"' : ''}>
+                      ${micBtnLabel}
                     </button>
                     <div class="meter-bar"><div class="meter-fill" id="meterFill"></div></div>
-                    <div class="subtle">${escapeHtml(localStatusText || 'Say "What is..." — auto-submits when you finish speaking (or stays open for the full timer)')}</div>
+                    <div id="liveCaptionBox" class="live-caption ${liveTranscriptText ? '' : 'empty'}" data-placeholder="Live captions appear here as you speak...">${liveTranscriptText ? '&quot;' + escapeHtml(liveTranscriptText) + '&quot;' : 'Live captions appear here as you speak...'}</div>
+                    <div id="answerStatusSub" class="subtle">${escapeHtml(localStatusText || 'Say "What is..." — auto-submits when you finish speaking (or stays open for the full timer)')}</div>
                   </div>
                   <div class="card" style="width:100%;padding:12px;">
                     <div class="subtle" style="margin-bottom:6px;">Or type / use keyboard dictation:</div>
@@ -1305,7 +1473,8 @@ public enum WebAssets {
                 </div>
               `;
               document.getElementById('answerMicBtn').onclick = () => {
-                if (recordingMode === 'answer') stopAndSendRecording();
+                if ((Date.now() - myAnswerTurnStartedAt) < 920) return;
+                if (recordingMode === 'answer') stopAndSendRecording(true);
                 else {
                   const remMs = (state && state.activeClue && state.activeClue.answerDeadlineEpochMs)
                     ? Math.max(2000, state.activeClue.answerDeadlineEpochMs - (Date.now() + serverClockOffsetMs) - 150)
@@ -1316,6 +1485,7 @@ public enum WebAssets {
               const inp = document.getElementById('textAnsInput');
               inp.oninput = (e) => { draftAnswerText = e.target.value; };
               const sendTyped = () => {
+                if ((Date.now() - myAnswerTurnStartedAt) < 920) return;
                 const v = inp.value.trim();
                 if (!v) return;
                 cancelRecording(); draftAnswerText = '';
@@ -1382,6 +1552,7 @@ public enum WebAssets {
                     <span style="font-size:12px;font-weight:800;letter-spacing:0;text-transform:none;opacity:0.92;padding:0 18px;text-align:center;">${escapeHtml(btnSub)}</span>
                   </button>
                 </div>
+                ${state.phase === 'playerAnswering' ? `<div id="watchingTranscript" class="live-caption" style="display:${ac.liveTranscript ? 'flex' : 'none'};">${ac.liveTranscript ? '&quot;' + escapeHtml(ac.liveTranscript) + '&quot;' : ''}</div>` : ''}
                 ${state.hostBannerText ? `<div class="banner" style="width:100%;">${escapeHtml(state.hostBannerText)}</div>` : ''}
               </div>
             `;
@@ -1597,7 +1768,8 @@ public enum WebAssets {
           }
           .clue-meta { position: absolute; top: 24px; font-size: 24px; font-weight: 900; letter-spacing: 2px; color: var(--gold); text-transform: uppercase; text-shadow: 2px 2px 0 rgba(0,0,0,0.7); }
           .clue-prompt { font-family: Georgia, "Times New Roman", serif; font-size: clamp(28px, 3.9vw, 58px); line-height: 1.28; text-transform: uppercase; text-shadow: 3px 3px 0 rgba(0,0,0,0.85); max-width: 1180px; }
-          .transcript-pill { margin-top: 26px; background: rgba(0,0,0,0.48); border: 2.5px solid rgba(255,255,255,0.25); border-radius: 14px; padding: 14px 28px; font-size: 26px; font-weight: 700; }
+          .transcript-pill { margin-top: 22px; background: rgba(0,0,0,0.52); border: 2.5px solid rgba(255,255,255,0.25); border-radius: 14px; padding: 14px 28px; font-size: 28px; font-weight: 700; }
+          .verdict-live { border-color: var(--green); color: #FFFFFF; box-shadow: 0 0 24px rgba(22, 214, 125, 0.45); }
           .verdict-correct { border-color: var(--green); color: #8CFFC8; }
           .verdict-wrong { border-color: var(--red); color: #FFB3BA; }
           .answer-reveal { margin-top: 18px; color: var(--gold); font-size: 36px; font-weight: 900; text-shadow: 2px 2px 0 rgba(0,0,0,0.8); }
@@ -1897,11 +2069,18 @@ public enum WebAssets {
               `;
             } else {
               const ac = state.activeClue || {};
-              const verdictClass = ac.verdict === 'correct' || ac.verdict === 'phrasing_warning' ? 'verdict-correct' : ac.verdict === 'incorrect' ? 'verdict-wrong' : '';
+              const bp = (state.players || []).find(p => p.id === ac.activeBuzzerPlayerId);
+              const verdictClass = state.phase === 'playerAnswering'
+                ? 'verdict-live'
+                : (ac.verdict === 'correct' || ac.verdict === 'phrasing_warning' ? 'verdict-correct' : ac.verdict === 'incorrect' ? 'verdict-wrong' : '');
+              const answeringBadge = (state.phase === 'playerAnswering' && bp)
+                ? `<div style="margin-top:20px;background:rgba(0,0,0,0.5);border:2px solid var(--green);border-radius:999px;padding:8px 22px;font-size:22px;font-weight:800;">🎙️ ${esc(bp.name)} is answering...</div>`
+                : '';
               stage.innerHTML = `
                 <div class="clue-stage">
                   <div class="clue-meta">${esc(ac.categoryTitle)} — ${money(ac.effectiveWager || 0)}</div>
                   <div class="clue-prompt">${esc(ac.prompt)}</div>
+                  ${answeringBadge}
                   ${ac.liveTranscript ? `<div class="transcript-pill ${verdictClass}">"${esc(ac.liveTranscript)}"</div>` : ''}
                   ${ac.revealedAnswer ? `<div class="answer-reveal">What is ${esc(ac.revealedAnswer)}?</div>` : ''}
                 </div>

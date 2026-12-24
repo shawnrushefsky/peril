@@ -170,6 +170,8 @@ public struct ClientMessage: Codable, Sendable {
     public let clueIndex: Int?
     public let wager: Int?
     public let textAnswer: String?
+    public let text: String?
+    public let mode: String?
     public let audioBase64: String?
     public let audioMimeType: String?
 }

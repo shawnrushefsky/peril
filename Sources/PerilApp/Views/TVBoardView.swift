@@ -448,18 +448,39 @@ public struct TVBoardView: View {
                         .background(Color.black.opacity(0.5), in: Capsule())
                         .overlay(Capsule().stroke(gold, lineWidth: 2))
                     } else if engine.phase == .playerAnswering, let bp = buzzedPlayer {
-                        HStack(spacing: 12 * scale) {
-                            Image(systemName: "mic.fill")
-                                .font(.system(size: 26 * scale))
-                                .foregroundStyle(emerald)
-                            Text("\(bp.name) is answering...")
-                                .font(.system(size: 28 * scale, weight: .bold))
-                                .foregroundStyle(.white)
+                        VStack(spacing: 10 * scale) {
+                            HStack(spacing: 12 * scale) {
+                                Image(systemName: "mic.fill")
+                                    .font(.system(size: 24 * scale))
+                                    .foregroundStyle(emerald)
+                                Text("\(bp.name) is answering...")
+                                    .font(.system(size: 25 * scale, weight: .bold))
+                                    .foregroundStyle(.white)
+                            }
+                            .padding(.horizontal, 26 * scale)
+                            .padding(.vertical, 10 * scale)
+                            .background(Color.black.opacity(0.48), in: Capsule())
+                            .overlay(Capsule().stroke(emerald, lineWidth: 2.5))
+
+                            if let transcript = ctx?.liveTranscript, !transcript.isEmpty {
+                                HStack(spacing: 10 * scale) {
+                                    Image(systemName: "waveform")
+                                        .font(.system(size: 22 * scale, weight: .bold))
+                                        .foregroundStyle(emerald)
+                                    Text("\"\(transcript)\"")
+                                        .font(.system(size: 30 * scale, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .multilineTextAlignment(.center)
+                                        .lineLimit(2)
+                                        .minimumScaleFactor(0.7)
+                                }
+                                .padding(.horizontal, 30 * scale)
+                                .padding(.vertical, 12 * scale)
+                                .background(Color.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 16 * scale))
+                                .overlay(RoundedRectangle(cornerRadius: 16 * scale).stroke(emerald.opacity(0.9), lineWidth: 2.5))
+                                .shadow(color: emerald.opacity(0.35), radius: 14 * scale)
+                            }
                         }
-                        .padding(.horizontal, 28 * scale)
-                        .padding(.vertical, 12 * scale)
-                        .background(Color.black.opacity(0.48), in: Capsule())
-                        .overlay(Capsule().stroke(emerald, lineWidth: 2.5))
                     } else if let transcript = ctx?.liveTranscript, !transcript.isEmpty {
                         let accent: Color = (verdict == .correct || verdict == .phrasingWarning) ? emerald : (verdict == .incorrect ? crimson : gold)
                         Text("\"\(transcript)\"")

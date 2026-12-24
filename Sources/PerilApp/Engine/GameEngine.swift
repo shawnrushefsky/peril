@@ -453,13 +453,51 @@ public final class GameEngine: ObservableObject {
         }
     }
 
+    // MARK: - Live Streaming Transcription
+
+    public func handleLiveTranscript(playerId: String, text: String, mode: String?) {
+        let collapsed = text
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !collapsed.isEmpty else { return }
+        let clean = collapsed.count > 160 ? String(collapsed.prefix(160)) + "…" : collapsed
+        let pName = player(id: playerId)?.name ?? "Contestant"
+
+        switch phase {
+        case .playerAnswering:
+            guard var ctx = activeClue, ctx.activeBuzzerPlayerId == playerId else { return }
+            guard ctx.liveTranscript != clean else { return }
+            ctx.liveTranscript = clean
+            activeClue = ctx
+            broadcast()
+
+        case .board:
+            guard selectingPlayerId == playerId else { return }
+            let banner = "🎙️ \(pName): \"\(clean)\""
+            guard hostBannerText != banner else { return }
+            hostBannerText = banner
+            broadcast()
+
+        case .dailyDoubleIntro, .dailyDoubleWager:
+            guard activeClue?.dailyDoublePlayerId == playerId else { return }
+            let banner = "🎙️ \(pName): \"\(clean)\""
+            guard hostBannerText != banner else { return }
+            hostBannerText = banner
+            broadcast()
+
+        default:
+            break
+        }
+    }
+
     // MARK: - Board Clue Selection (Tap OR Voice!)
 
     public func handleVoiceClueSelection(
         playerId: String,
         audioData: Data?,
         mimeType: String?,
-        textFallback: String?
+        textFallback: String?,
+        liveTranscriptFallback: String? = nil
     ) {
         guard phase == .board else { return }
         // Only the controlling player (or anyone if host hasn't assigned) can pick
@@ -469,8 +507,11 @@ public final class GameEngine: ObservableObject {
         guard !isProcessingVoiceCommand else { return }
 
         let playerName = player(id: playerId)?.name ?? "Player"
+        let liveFallback = liveTranscriptFallback?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         isProcessingVoiceCommand = true
-        hostBannerText = "Listening to \(playerName)'s board selection..."
+        hostBannerText = liveFallback.isEmpty
+            ? "Listening to \(playerName)'s board selection..."
+            : "🎙️ \(playerName): \"\(liveFallback)\""
         broadcast()
 
         let categoriesSnapshot = currentCategories
@@ -496,10 +537,17 @@ public final class GameEngine: ObservableObject {
                 } catch {
                     guard !Task.isCancelled, self.phase == .board else { return }
                     self.log("Voice pick STT error: \(error.localizedDescription)")
-                    self.hostBannerText = "Didn't catch that, \(playerName). Try speaking again or tap a clue."
-                    self.broadcast()
-                    return
+                    if !liveFallback.isEmpty {
+                        transcript = liveFallback
+                    } else {
+                        self.hostBannerText = "Didn't catch that, \(playerName). Try speaking again or tap a clue."
+                        self.broadcast()
+                        return
+                    }
                 }
+            }
+            if transcript.isEmpty && !liveFallback.isEmpty {
+                transcript = liveFallback
             }
 
             guard !Task.isCancelled, self.phase == .board else { return }
@@ -620,7 +668,8 @@ public final class GameEngine: ObservableObject {
         playerId: String,
         audioData: Data?,
         mimeType: String?,
-        textFallback: String?
+        textFallback: String?,
+        liveTranscriptFallback: String? = nil
     ) {
         if phase == .dailyDoubleIntro || phase == .dailyDoubleWager {
             guard activeClue?.dailyDoublePlayerId == playerId else { return }
@@ -631,7 +680,8 @@ public final class GameEngine: ObservableObject {
                 maxWager: maxWager,
                 audioData: audioData,
                 mimeType: mimeType,
-                textFallback: textFallback
+                textFallback: textFallback,
+                liveTranscriptFallback: liveTranscriptFallback
             ) { [weak self] wager, transcript in
                 guard let self else { return }
                 let pName = self.player(id: playerId)?.name ?? "Player"
@@ -647,7 +697,8 @@ public final class GameEngine: ObservableObject {
                 maxWager: maxWager,
                 audioData: audioData,
                 mimeType: mimeType,
-                textFallback: textFallback
+                textFallback: textFallback,
+                liveTranscriptFallback: liveTranscriptFallback
             ) { [weak self] wager, transcript in
                 guard let self else { return }
                 let pName = self.player(id: playerId)?.name ?? "Player"
@@ -665,15 +716,19 @@ public final class GameEngine: ObservableObject {
         audioData: Data?,
         mimeType: String?,
         textFallback: String?,
+        liveTranscriptFallback: String? = nil,
         onParsed: @escaping @MainActor (Int, String) -> Void
     ) {
         let playerName = player(id: playerId)?.name ?? "Player"
+        let liveFallback = liveTranscriptFallback?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let sttCfg = currentSTTConfig()
         let llmCfg = currentLLMConfig()
         let isFinal = (phase == .finalCategoryWager)
         if !isFinal {
             isProcessingVoiceCommand = true
-            hostBannerText = "Listening to \(playerName)'s wager..."
+            hostBannerText = liveFallback.isEmpty
+                ? "Listening to \(playerName)'s wager..."
+                : "🎙️ \(playerName): \"\(liveFallback)\""
             broadcast()
         }
 
@@ -693,10 +748,17 @@ public final class GameEngine: ObservableObject {
                         config: sttCfg
                     )
                 } catch {
-                    self.hostBannerText = "Didn't catch that wager, \(playerName). Please speak again or use the slider."
-                    self.broadcast()
-                    return
+                    if !liveFallback.isEmpty {
+                        transcript = liveFallback
+                    } else {
+                        self.hostBannerText = "Didn't catch that wager, \(playerName). Please speak again or use the slider."
+                        self.broadcast()
+                        return
+                    }
                 }
+            }
+            if transcript.isEmpty && !liveFallback.isEmpty {
+                transcript = liveFallback
             }
 
             if let parsed = await self.voiceCommandParser.parseWager(
@@ -883,7 +945,8 @@ public final class GameEngine: ObservableObject {
         playerId: String,
         audioData: Data?,
         mimeType: String?,
-        textAnswer: String?
+        textAnswer: String?,
+        liveTranscriptFallback: String? = nil
     ) {
         guard phase == .playerAnswering,
               let ctx = activeClue,
@@ -894,6 +957,11 @@ public final class GameEngine: ObservableObject {
         let playerObj = player(id: playerId)
         let playerName = playerObj?.name ?? "Contestant"
         let alreadyWarned = playerObj?.usedSingleRoundPhrasingWarning ?? false
+        let liveFallback = (liveTranscriptFallback ?? ctx.liveTranscript ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !liveFallback.isEmpty, var updated = activeClue, (updated.liveTranscript ?? "").isEmpty {
+            updated.liveTranscript = liveFallback
+            activeClue = updated
+        }
         hostBannerText = "Judging \(playerName)'s response..."
         broadcast()
 
@@ -960,6 +1028,9 @@ public final class GameEngine: ObservableObject {
                     self.log("STT error: \(error.localizedDescription)")
                     transcript = ""
                 }
+            }
+            if transcript.isEmpty && !liveFallback.isEmpty {
+                transcript = liveFallback
             }
 
             if var updated = self.activeClue {
@@ -1034,7 +1105,9 @@ public final class GameEngine: ObservableObject {
             players[idx].score += delta
             if isCorrect {
                 players[idx].stats.correctCount += 1
-                streakByPlayerId[playerId, default: 0] += 1
+                // Answering right continues ONLY this player's consecutive run; all other players' streaks reset!
+                let nextStreak = streakByPlayerId[playerId, default: 0] + 1
+                streakByPlayerId = [playerId: nextStreak]
                 if result.verdict == .phrasingWarning {
                     players[idx].usedSingleRoundPhrasingWarning = true
                 }
@@ -1121,6 +1194,7 @@ public final class GameEngine: ObservableObject {
     private func finishClueNoWinner() {
         guard let ctx = activeClue else { return }
         cancelTimersAndSpeech()
+        streakByPlayerId = [:]
         phase = .clueResult
         let immediateBanner = "Time's up — \(ctx.clue.answer)"
         hostBannerText = immediateBanner

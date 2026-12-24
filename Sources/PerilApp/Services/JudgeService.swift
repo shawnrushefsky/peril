@@ -7,6 +7,10 @@ public struct JudgeMatchContext: Sendable, Equatable {
     public let currentStreak: Int
     public let completesCategory: Bool
 
+    public var hasDynamicMatchNote: Bool {
+        takesLeadIfCorrect || currentStreak >= 2 || completesCategory
+    }
+
     public init(
         canRebound: Bool = true,
         allowBeMoreSpecific: Bool = true,
@@ -207,7 +211,7 @@ public final class JudgeService: Sendable {
             hostProfile: hostProfile,
             allowBeMoreSpecific: matchContext.allowBeMoreSpecific
         )
-        if !transcript.isEmpty && result.verdict != .needsMoreSpecific {
+        if !transcript.isEmpty && result.verdict != .needsMoreSpecific && !matchContext.hasDynamicMatchNote {
             let cacheKey = cache.judgeKey(
                 provider: config.provider,
                 model: config.model,
@@ -218,7 +222,7 @@ public final class JudgeService: Sendable {
                 round: round,
                 strictness: strictness,
                 playerAlreadyUsedWarning: playerAlreadyUsedWarning,
-                hostSignature: "\(hostProfile.cacheSignature)|reb:\(matchContext.canRebound)"
+                hostSignature: "v2|\(hostProfile.cacheSignature)|reb:\(matchContext.canRebound)"
             )
             cache.storeJudge(key: cacheKey, result: result, playerName: playerName)
         }
@@ -356,7 +360,8 @@ public final class JudgeService: Sendable {
         matchContext: JudgeMatchContext,
         config: LLMConfig
     ) async throws -> JudgeResult {
-        // Check persistent lazy cache first!
+        // Check persistent lazy cache first (skip when dynamic match context like streaks/lead changes is active
+        // so streak commentary is always live and never replayed out of context!)
         let cacheKey = cache.judgeKey(
             provider: config.provider,
             model: config.model,
@@ -367,9 +372,10 @@ public final class JudgeService: Sendable {
             round: round,
             strictness: strictness,
             playerAlreadyUsedWarning: playerAlreadyUsedWarning,
-            hostSignature: "\(hostProfile.cacheSignature)|reb:\(matchContext.canRebound)"
+            hostSignature: "v2|\(hostProfile.cacheSignature)|reb:\(matchContext.canRebound)"
         )
-        if let cached = cache.lookupJudge(key: cacheKey, playerName: playerName, transcript: playerTranscript) {
+        if !matchContext.hasDynamicMatchNote,
+           let cached = cache.lookupJudge(key: cacheKey, playerName: playerName, transcript: playerTranscript) {
             return cached
         }
 
@@ -414,7 +420,7 @@ public final class JudgeService: Sendable {
             hostProfile: hostProfile,
             allowBeMoreSpecific: matchContext.allowBeMoreSpecific
         )
-        if result.verdict != .needsMoreSpecific {
+        if result.verdict != .needsMoreSpecific && !matchContext.hasDynamicMatchNote {
             cache.storeJudge(key: cacheKey, result: result, playerName: playerName)
         }
         return result
@@ -466,6 +472,13 @@ public final class JudgeService: Sendable {
             ? "- Stay in character as \(hostProfile.name) AND ALWAYS reply as a crisp rhyming couplet (10-22 words total) while delivering the verdict + quick trivia tidbit."
             : "- Stay in character as \(hostProfile.name) with classic Jeopardy broadcast poise (like Alex Trebek or Ken Jennings). Keep every line brisk and spoken-word natural: 8-22 words max, 1-2 tight clauses."
 
+        let correctMatchGuidance: String
+        if matchContext.hasDynamicMatchNote {
+            correctMatchGuidance = "OR briefly acknowledge the exact Match Context note provided below (never exaggerate or invent numbers)."
+        } else {
+            correctMatchGuidance = "Do NOT mention or invent any streak count, 'in a row', or score/lead change."
+        }
+
         return """
         You are \(hostProfile.name), host & judge of "Peril!" (a classic Jeopardy-style quiz show).
         Host background: \(hostProfile.background)
@@ -478,7 +491,7 @@ public final class JudgeService: Sendable {
 
         Authentic Jeopardy host_response craft:
         \(styleRule)
-        - When "correct": confirm cleanly AND weave in ONE punchy, real factual micro-tidbit about the answer (a year, origin, quirk, or quick context — e.g. "Yes—opened in 1889 for the World's Fair. Your board." or "Right, the only planet that rotates backward.") OR acknowledge a lead change/streak from Match Context. Never lecture or add fluff.
+        - When "correct": confirm cleanly AND weave in ONE punchy, real factual micro-tidbit about the answer (a year, origin, quirk, or quick context — e.g. "Yes—opened in 1889 for the World's Fair. Your board." or "Right, the only planet that rotates backward.") \(correctMatchGuidance) Never lecture or add fluff.
         \(incorrectEtiquette)
         - Avoid AI clichés ("delve", "tapestry", "stellar", "brilliant", "fantastic", "impressive", "absolutely", "nailed it", "spot on", "kudos", "indeed", "marvelous", "splendid", "journey", "buckle up", "chef's kiss", "fascinating").
 
