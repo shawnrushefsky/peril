@@ -15,6 +15,8 @@ public struct SettingsView: View {
     @State private var isTestingVoice = false
     @State private var isTestingLLM = false
     @State private var isFetchingModels = false
+    @State private var isSigningInChatGPT = false
+    @State private var chatGPTSignInTask: Task<Void, Never>?
     @State private var localServerReachable: Bool? = nil
     @State private var isGeneratingAudioPack = false
     @State private var audioPackStatus: String?
@@ -25,6 +27,7 @@ public struct SettingsView: View {
     private let elevenLabs = ElevenLabsService()
     private let studioAudioGen = StudioAudioGenerator()
     private let llmClient = LLMClient()
+    private let chatGPTOAuth = ChatGPTOAuthService()
     private let judgeService = JudgeService()
 
     private let elevenLabsKeysURL = URL(string: "https://elevenlabs.io/app/developers/api-keys")!
@@ -342,12 +345,88 @@ public struct SettingsView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                 } else if settings.llmProvider == .openai {
-                    HStack {
-                        SecureField("OpenAI API Key", text: $settings.openAIAPIKey)
-                        Link(LLMProviderKind.openai.apiKeyLinkLabel, destination: LLMProviderKind.openai.apiKeyURL)
-                            .font(.callout.bold())
+                    Picker("OpenAI Authentication", selection: $settings.openAIAuthMode) {
+                        ForEach(OpenAIAuthMode.allCases) { mode in
+                            Text(mode.displayName).tag(mode)
+                        }
                     }
-                    modelFieldRow(binding: $settings.openAIModel, label: "OpenAI Model")
+                    .pickerStyle(.segmented)
+                    .onChange(of: settings.openAIAuthMode) { _, _ in
+                        fetchedModels = []
+                        llmStatus = nil
+                    }
+
+                    if settings.openAIAuthMode == .chatGPTOAuth {
+                        if let session = settings.chatGPTOAuthSession, session.isSignedIn {
+                            HStack(spacing: 10) {
+                                Circle()
+                                    .fill(Color.green)
+                                    .frame(width: 9, height: 9)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Signed in as \(session.displayIdentity)")
+                                        .font(.callout.bold())
+                                    Text("Uses your ChatGPT plan allowance via OAuth — no API key needed.")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer()
+                                Button("Reconnect") { startChatGPTSignIn() }
+                                    .disabled(isSigningInChatGPT)
+                                    .controlSize(.small)
+                                Button("Sign Out", role: .destructive) {
+                                    settings.signOutChatGPT()
+                                    fetchedModels = []
+                                    llmStatus = "Signed out of ChatGPT."
+                                }
+                                .disabled(isSigningInChatGPT)
+                                .controlSize(.small)
+                            }
+                        } else {
+                            HStack(spacing: 10) {
+                                Button {
+                                    startChatGPTSignIn()
+                                } label: {
+                                    Label(
+                                        isSigningInChatGPT ? "Waiting for Browser Sign-In..." : "Sign in with ChatGPT",
+                                        systemImage: "person.badge.key.fill"
+                                    )
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(isSigningInChatGPT)
+
+                                if isSigningInChatGPT {
+                                    Button("Cancel") {
+                                        chatGPTSignInTask?.cancel()
+                                        chatGPTSignInTask = nil
+                                        isSigningInChatGPT = false
+                                        llmStatus = "ChatGPT sign-in cancelled."
+                                    }
+                                    .controlSize(.small)
+                                }
+                            }
+                            Text("Opens your browser to connect your ChatGPT Plus, Pro, Go, or Business plan directly — zero API key setup. You can set a weekly app usage cap in ChatGPT Settings. (Powers LLM judging & board generation; use Apple Speech for STT and Kokoro, macOS, or ElevenLabs for host voice.)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    } else {
+                        HStack {
+                            SecureField("OpenAI API Key", text: $settings.openAIAPIKey)
+                            Link(LLMProviderKind.openai.apiKeyLinkLabel, destination: LLMProviderKind.openai.apiKeyURL)
+                                .font(.callout.bold())
+                        }
+                    }
+
+                    modelFieldRow(binding: $settings.openAIModel, label: "OpenAI / ChatGPT Model")
+                    HStack(spacing: 6) {
+                        Text("Presets:").font(.caption).foregroundStyle(.secondary)
+                        Button("GPT-6 Luna (Fast)") { settings.openAIModel = "gpt-6-luna" }
+                        Button("GPT-6 Sol") { settings.openAIModel = "gpt-6-sol" }
+                        Button("GPT-6.3 Astra") { settings.openAIModel = "gpt-6.3-astra" }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 } else if settings.llmProvider == .anthropic {
                     HStack {
                         SecureField("Anthropic API Key", text: $settings.anthropicAPIKey)
@@ -823,9 +902,52 @@ public struct SettingsView: View {
         }
     }
 
+    private func startChatGPTSignIn() {
+        chatGPTSignInTask?.cancel()
+        isSigningInChatGPT = true
+        llmStatus = "Opening browser for Sign in with ChatGPT..."
+        let existingClientId = settings.chatGPTOAuthSession?.clientId
+        let hostId = settings.chatGPTHostId
+
+        chatGPTSignInTask = Task {
+            do {
+                let session = try await chatGPTOAuth.signIn(existingClientId: existingClientId, hostId: hostId)
+                await MainActor.run {
+                    settings.applyChatGPTOAuthSession(session)
+                    isSigningInChatGPT = false
+                    chatGPTSignInTask = nil
+                    llmStatus = "Connected to ChatGPT as \(session.displayIdentity). Fetching your plan models..."
+                }
+                // Automatically fetch the user's live ChatGPT plan models!
+                let cfg = await MainActor.run { settings.makeActiveLLMConfig() }
+                if let models = try? await llmClient.fetchAvailableModels(config: cfg), !models.isEmpty {
+                    await MainActor.run {
+                        fetchedModels = models
+                        if !models.contains(settings.openAIModel) {
+                            let preferred = models.first(where: { $0.contains("gpt-6") && $0.contains("luna") })
+                                ?? models.first(where: { $0.contains("gpt-6") && $0.contains("sol") })
+                                ?? models.first(where: { $0.contains("gpt-6") })
+                                ?? models.first
+                            if let preferred {
+                                settings.openAIModel = preferred
+                            }
+                        }
+                        llmStatus = "Connected to ChatGPT as \(session.displayIdentity) (\(models.count) live models loaded)."
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    isSigningInChatGPT = false
+                    chatGPTSignInTask = nil
+                    llmStatus = error.localizedDescription
+                }
+            }
+        }
+    }
+
     private func fetchProviderModels() {
         isFetchingModels = true
-        llmStatus = "Fetching models from \(settings.llmProvider.displayName)..."
+        llmStatus = "Fetching models from \(settings.activeLLMDisplayLabel)..."
         let cfg = settings.makeActiveLLMConfig()
         Task {
             do {
@@ -968,7 +1090,7 @@ public struct SettingsView: View {
 
     private func testLLM() {
         isTestingLLM = true
-        llmStatus = "Testing \(settings.llmProvider.displayName)..."
+        llmStatus = "Testing \(settings.activeLLMDisplayLabel)..."
         let cfg = settings.makeActiveLLMConfig()
         Task {
             do {

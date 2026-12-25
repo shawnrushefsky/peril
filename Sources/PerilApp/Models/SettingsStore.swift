@@ -5,8 +5,11 @@ private struct PersistedSettings: Codable {
     var llmProvider: String?
     var geminiAPIKey: String?
     var geminiModel: String?
+    var openAIAuthMode: String?
     var openAIAPIKey: String?
     var openAIModel: String?
+    var chatGPTHostId: String?
+    var chatGPTOAuthSession: ChatGPTOAuthSession?
     var anthropicAPIKey: String?
     var anthropicModel: String?
     var ollamaBaseURL: String?
@@ -71,8 +74,11 @@ public final class SettingsStore: ObservableObject {
     @Published public var llmProvider: LLMProviderKind { didSet { save() } }
     @Published public var geminiAPIKey: String { didSet { save() } }
     @Published public var geminiModel: String { didSet { save() } }
+    @Published public var openAIAuthMode: OpenAIAuthMode { didSet { save() } }
     @Published public var openAIAPIKey: String { didSet { save() } }
     @Published public var openAIModel: String { didSet { save() } }
+    @Published public var chatGPTHostId: String { didSet { save() } }
+    @Published public var chatGPTOAuthSession: ChatGPTOAuthSession? { didSet { syncChatGPTTokenManager(); save() } }
     @Published public var anthropicAPIKey: String { didSet { save() } }
     @Published public var anthropicModel: String { didSet { save() } }
     @Published public var ollamaBaseURL: String { didSet { save() } }
@@ -170,9 +176,25 @@ public final class SettingsStore: ObservableObject {
         let loadedGeminiModel = str(disk?.geminiModel, "peril.geminiModel", LLMProviderKind.gemini.defaultModel)
         self.geminiModel = (loadedGeminiModel == "gemini-2.5-flash") ? LLMProviderKind.gemini.defaultModel : loadedGeminiModel
 
-        self.openAIAPIKey = str(disk?.openAIAPIKey, "peril.openAIAPIKey", env["OPENAI_API_KEY"] ?? "")
+        let loadedOpenAIKey = str(disk?.openAIAPIKey, "peril.openAIAPIKey", env["OPENAI_API_KEY"] ?? "")
+        self.openAIAPIKey = loadedOpenAIKey
+        let loadedOAuthSession = disk?.chatGPTOAuthSession
+        self.chatGPTOAuthSession = loadedOAuthSession
+        if let rawAuthMode = disk?.openAIAuthMode, let parsedMode = OpenAIAuthMode(rawValue: rawAuthMode) {
+            self.openAIAuthMode = parsedMode
+        } else if loadedOAuthSession?.isSignedIn == true {
+            self.openAIAuthMode = .chatGPTOAuth
+        } else if !loadedOpenAIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            self.openAIAuthMode = .apiKey
+        } else {
+            self.openAIAuthMode = .chatGPTOAuth
+        }
+        let persistedHostId = disk?.chatGPTHostId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.chatGPTHostId = persistedHostId.isEmpty ? "urn:uuid:\(UUID().uuidString.lowercased())" : persistedHostId
         let loadedOpenAIModel = str(disk?.openAIModel, "peril.openAIModel", LLMProviderKind.openai.defaultModel)
-        self.openAIModel = (loadedOpenAIModel == "gpt-4o-mini") ? LLMProviderKind.openai.defaultModel : loadedOpenAIModel
+        self.openAIModel = (loadedOpenAIModel == "gpt-4o-mini" || loadedOpenAIModel == "gpt-6.1-terra")
+            ? LLMProviderKind.openai.defaultModel
+            : loadedOpenAIModel
 
         self.anthropicAPIKey = str(disk?.anthropicAPIKey, "peril.anthropicAPIKey", env["ANTHROPIC_API_KEY"] ?? "")
         let loadedAnthropicModel = str(disk?.anthropicModel, "peril.anthropicModel", LLMProviderKind.anthropic.defaultModel)
@@ -233,10 +255,41 @@ public final class SettingsStore: ObservableObject {
         self.customPublicURL = str(disk?.customPublicURL, "peril.customPublicURL", "")
 
         self.isBootstrapping = false
+        syncChatGPTTokenManager()
         // Persist migrated UserDefaults immediately into settings.json (0600 permissions)
         if disk == nil {
             save()
         }
+    }
+
+    private func syncChatGPTTokenManager() {
+        guard persistToDisk else { return }
+        let current = chatGPTOAuthSession
+        let updater: @Sendable (ChatGPTOAuthSession?) -> Void = { [weak self] updated in
+            Task { @MainActor in
+                guard let self else { return }
+                if self.chatGPTOAuthSession != updated {
+                    self.chatGPTOAuthSession = updated
+                }
+            }
+        }
+        Task {
+            await ChatGPTOAuthTokenManager.shared.configure(session: current, onSessionUpdated: updater)
+        }
+    }
+
+    public func applyChatGPTOAuthSession(_ session: ChatGPTOAuthSession) {
+        self.chatGPTOAuthSession = session
+        self.openAIAuthMode = .chatGPTOAuth
+        self.llmProvider = .openai
+    }
+
+    public func signOutChatGPT() {
+        self.chatGPTOAuthSession = nil
+    }
+
+    public var isSignedInWithChatGPT: Bool {
+        chatGPTOAuthSession?.isSignedIn == true
     }
 
     private func save() {
@@ -245,8 +298,11 @@ public final class SettingsStore: ObservableObject {
             llmProvider: llmProvider.rawValue,
             geminiAPIKey: geminiAPIKey,
             geminiModel: geminiModel,
+            openAIAuthMode: openAIAuthMode.rawValue,
             openAIAPIKey: openAIAPIKey,
             openAIModel: openAIModel,
+            chatGPTHostId: chatGPTHostId,
+            chatGPTOAuthSession: chatGPTOAuthSession,
             anthropicAPIKey: anthropicAPIKey,
             anthropicModel: anthropicModel,
             ollamaBaseURL: ollamaBaseURL,
@@ -309,11 +365,22 @@ public final class SettingsStore: ObservableObject {
     public var activeLLMAPIKey: String {
         switch llmProvider {
         case .gemini: return geminiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        case .openai: return openAIAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        case .openai:
+            if openAIAuthMode == .chatGPTOAuth {
+                return chatGPTOAuthSession?.accessToken.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            }
+            return openAIAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
         case .anthropic: return anthropicAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
         case .ollama, .lmStudio: return ""
         case .custom: return customLLMAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
         }
+    }
+
+    public var activeLLMDisplayLabel: String {
+        if llmProvider == .openai && openAIAuthMode == .chatGPTOAuth {
+            return isSignedInWithChatGPT ? "ChatGPT Plan" : "ChatGPT (Sign In)"
+        }
+        return llmProvider.displayName
     }
 
     public var activeLLMModel: String {
@@ -339,7 +406,12 @@ public final class SettingsStore: ObservableObject {
                 return !url.isEmpty
             }
             return !url.isEmpty && !activeLLMAPIKey.isEmpty
-        case .gemini, .openai, .anthropic:
+        case .openai:
+            if openAIAuthMode == .chatGPTOAuth {
+                return isSignedInWithChatGPT
+            }
+            return !openAIAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .gemini, .anthropic:
             return !activeLLMAPIKey.isEmpty
         }
     }
@@ -357,7 +429,9 @@ public final class SettingsStore: ObservableObject {
             apiKey: activeLLMAPIKey,
             model: activeLLMModel,
             customBaseURL: baseURL,
-            customAuthStyle: llmProvider.isLocal ? .bearer : customLLMAuthStyle
+            customAuthStyle: llmProvider.isLocal ? .bearer : customLLMAuthStyle,
+            openAIAuthMode: openAIAuthMode,
+            hasRefreshToken: llmProvider == .openai && openAIAuthMode == .chatGPTOAuth && !(chatGPTOAuthSession?.refreshToken.isEmpty ?? true)
         )
     }
 

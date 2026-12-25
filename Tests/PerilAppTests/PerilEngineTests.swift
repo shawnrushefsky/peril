@@ -1523,4 +1523,136 @@ final class PerilEngineTests: XCTestCase {
             to: "board-generator.png"
         )
     }
+
+    func testSignInWithChatGPTOAuthHelpersAndResponsesSSEParsing() throws {
+        // 1. RFC 7636 S256 PKCE test vector
+        let rfcVerifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+        XCTAssertEqual(
+            ChatGPTOAuthService.codeChallenge(for: rfcVerifier),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        )
+
+        // 2. First-time dynamic client registration URL vs saved oaiapp_ re-auth URL
+        let firstURL = ChatGPTOAuthService.buildAuthorizeURL(
+            existingClientId: nil,
+            hostId: "urn:uuid:11111111-2222-3333-4444-555555555555",
+            redirectURI: "http://127.0.0.1:49152/callback",
+            codeChallenge: "test_challenge",
+            state: "st123",
+            nonce: "nn456"
+        )
+        let firstItems = Dictionary(
+            uniqueKeysWithValues: (URLComponents(url: firstURL, resolvingAgainstBaseURL: false)?.queryItems ?? [])
+                .map { ($0.name, $0.value ?? "") }
+        )
+        XCTAssertEqual(firstURL.host, "auth.openai.com")
+        XCTAssertEqual(firstURL.path, "/api/accounts/authorize")
+        XCTAssertEqual(firstItems["client_id"], "dynamic_agent_client")
+        XCTAssertEqual(firstItems["agent_name_hint"], "Peril")
+        XCTAssertEqual(firstItems["ext_agent_host_id"], "urn:uuid:11111111-2222-3333-4444-555555555555")
+        XCTAssertEqual(firstItems["resource"], "https://api.openai.com/v1")
+        XCTAssertTrue(firstItems["scope"]?.contains("chatgpt.tokens.use.direct") == true)
+        XCTAssertTrue(firstItems["scope"]?.contains("offline_access") == true)
+
+        let reauthURL = ChatGPTOAuthService.buildAuthorizeURL(
+            existingClientId: "oaiapp_abc123",
+            hostId: "urn:uuid:11111111-2222-3333-4444-555555555555",
+            redirectURI: "http://127.0.0.1:49152/callback",
+            codeChallenge: "test_challenge",
+            state: "st123",
+            nonce: "nn456"
+        )
+        let reauthItems = Dictionary(
+            uniqueKeysWithValues: (URLComponents(url: reauthURL, resolvingAgainstBaseURL: false)?.queryItems ?? [])
+                .map { ($0.name, $0.value ?? "") }
+        )
+        XCTAssertEqual(reauthItems["client_id"], "oaiapp_abc123")
+        XCTAssertNil(reauthItems["agent_name_hint"])
+
+        // 3. Loopback HTTP callback parsing (including issued client_id)
+        let rawHTTP = "GET /callback?code=auth_999&state=st123&client_id=oaiapp_new777 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        let parsedCallback = ChatGPTOAuthService.parseCallbackHTTPRequest(rawHTTP)
+        XCTAssertEqual(parsedCallback?.path, "/callback")
+        XCTAssertEqual(parsedCallback?.params["code"], "auth_999")
+        XCTAssertEqual(parsedCallback?.params["state"], "st123")
+        XCTAssertEqual(parsedCallback?.params["client_id"], "oaiapp_new777")
+
+        // 4. OIDC id_token JWT claim parsing & display identity
+        let headerB64 = ChatGPTOAuthService.base64URLEncode(Data(#"{"alg":"RS256"}"#.utf8))
+        let payloadB64 = ChatGPTOAuthService.base64URLEncode(Data(#"{"email":"alex@peril.tv","name":"Alex","https://api.openai.com/auth":{"chatgpt_plan_type":"plus"}}"#.utf8))
+        let mockJWT = "\(headerB64).\(payloadB64).sig"
+        let claims = ChatGPTOAuthService.parseIDTokenClaims(mockJWT)
+        XCTAssertEqual(claims.email, "alex@peril.tv")
+        XCTAssertEqual(claims.name, "Alex")
+        XCTAssertEqual(claims.planType, "plus")
+
+        let session = ChatGPTOAuthSession(
+            clientId: "oaiapp_new777",
+            hostId: "urn:uuid:11111111-2222-3333-4444-555555555555",
+            accessToken: "tok_access",
+            refreshToken: "tok_refresh",
+            expiresAtEpoch: Date().timeIntervalSince1970 + 3600,
+            accountEmail: claims.email,
+            accountName: claims.name,
+            planType: claims.planType
+        )
+        XCTAssertEqual(session.displayIdentity, "Alex (alex@peril.tv) · Plus")
+        XCTAssertFalse(session.isAccessTokenExpired())
+
+        // 5. Responses API SSE parsing (deltas + done + usage-cap error)
+        let sseStream = """
+        event: response.output_text.delta
+        data: {"type":"response.output_text.delta","delta":"{\\"verdict\\":\\"cor"}
+
+        event: response.output_text.delta
+        data: {"type":"response.output_text.delta","delta":"rect\\"}"}
+
+        event: response.completed
+        data: {"type":"response.completed","response":{"output":[{"content":[{"type":"output_text","text":"{\\"verdict\\":\\"correct\\"}"}]}]}}
+
+        data: [DONE]
+        """
+        XCTAssertEqual(try LLMClient.parseResponsesSSE(from: sseStream), #"{"verdict":"correct"}"#)
+
+        let capErrorSSE = """
+        event: response.failed
+        data: {"type":"response.failed","response":{"error":{"code":"subscription_sharing_usage_limit_exceeded","message":"Usage limit reached"}}}
+        """
+        XCTAssertThrowsError(try LLMClient.parseResponsesSSE(from: capErrorSSE)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("usage limit"))
+        }
+
+        // 6. OpenAI /v1/models parsing for both ChatGPT plan catalog (`models[].slug`) and API (`data[].id`)
+        let planCatalogJSON = Data(#"{"models":[{"slug":"gpt-6-luna","visibility":"list"},{"slug":"gpt-6.3-astra","visibility":"list"},{"slug":"internal-hidden","visibility":"hide"}]}"#.utf8)
+        XCTAssertEqual(LLMClient.parseOpenAIModelsPayload(data: planCatalogJSON), ["gpt-6-luna", "gpt-6.3-astra"])
+
+        let apiCatalogJSON = Data(#"{"data":[{"id":"gpt-6-sol"},{"id":"gpt-6-luna"}]}"#.utf8)
+        XCTAssertEqual(LLMClient.parseOpenAIModelsPayload(data: apiCatalogJSON), ["gpt-6-luna", "gpt-6-sol"])
+
+        // 7. LLMConfig isConfigured with ChatGPT OAuth refresh token even when accessToken is blank
+        let oauthCfg = LLMConfig(
+            provider: .openai,
+            apiKey: "",
+            model: "gpt-6-luna",
+            openAIAuthMode: .chatGPTOAuth,
+            hasRefreshToken: true
+        )
+        XCTAssertTrue(oauthCfg.isConfigured)
+    }
+
+    func testMobilePodiumAndHostRemoteIncludeResponsiveIPadLayouts() {
+        let podiumHTML = WebAssets.phoneControllerHTML()
+        XCTAssertTrue(podiumHTML.contains("apple-mobile-web-app-status-bar-style"))
+        XCTAssertTrue(podiumHTML.contains("@media (min-width: 700px)"))
+        XCTAssertTrue(podiumHTML.contains("@media (min-width: 960px)"))
+        XCTAssertTrue(podiumHTML.contains("class=\"board-grid\""))
+        XCTAssertTrue(podiumHTML.contains("class=\"stage-clue-col\""))
+        XCTAssertTrue(podiumHTML.contains("class=\"stage-action-col\""))
+        XCTAssertTrue(podiumHTML.contains("e.code !== 'Space'"))
+
+        let hostHTML = WebAssets.hostRemoteHTML()
+        XCTAssertTrue(hostHTML.contains("@media (min-width: 760px)"))
+        XCTAssertTrue(hostHTML.contains("class=\"host-desk-grid\""))
+        XCTAssertTrue(hostHTML.contains("class=\"mini-board-grid\""))
+    }
 }

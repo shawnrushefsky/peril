@@ -11,6 +11,7 @@ public enum WebAssets {
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
         <meta name="apple-mobile-web-app-capable" content="yes">
+        <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
         <meta name="theme-color" content="#04072E">
         <title>PERIL! Podium</title>
         <style>
@@ -43,11 +44,44 @@ public enum WebAssets {
             max-width: 520px;
             margin: 0 auto;
             min-height: 100dvh;
-            padding: max(12px, env(safe-area-inset-top)) 14px max(20px, env(safe-area-inset-bottom));
+            padding: max(12px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
             display: flex;
             flex-direction: column;
             gap: 12px;
             position: relative;
+          }
+          #main {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+          }
+          .tablet-centered {
+            width: 100%;
+          }
+          .stage-clue-col, .stage-action-col {
+            width: 100%;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 14px;
+          }
+          .clue-photo {
+            width: 100%;
+            max-height: 200px;
+            border-radius: 12px;
+            border: 2px solid rgba(255,204,0,0.85);
+            margin: 8px auto;
+            display: block;
+            object-fit: contain;
+            background: rgba(0,0,0,0.35);
+          }
+          .plunger-title { font-size: 29px; }
+          .plunger-sub { font-size: 12px; font-weight: 800; letter-spacing: 0; text-transform: none; opacity: 0.92; padding: 0 18px; text-align: center; }
+          .board-grid {
+            display: grid;
+            grid-template-columns: 1fr;
+            gap: 10px;
           }
 
           /* Personal Contestant Lectern Header */
@@ -458,7 +492,8 @@ public enum WebAssets {
           .cat-block {
             background: rgba(6, 12, 110, 0.88);
             border: 1px solid rgba(255,255,255,0.16);
-            border-radius: 14px; padding: 11px; margin-bottom: 10px;
+            border-radius: 14px; padding: 11px; margin-bottom: 0;
+            display: flex; flex-direction: column; justify-content: space-between;
           }
           .cat-title { font-size: 12px; font-weight: 900; letter-spacing: 0.8px; color: white; text-transform: uppercase; margin-bottom: 8px; }
           .val-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
@@ -478,6 +513,88 @@ public enum WebAssets {
           }
           .subtle { font-size: 13px; color: var(--muted); text-align: center; }
           .row-inline { display: flex; gap: 8px; margin-top: 8px; }
+
+          /* iPad Portrait & Tablet Studio Lectern Layout (700px+) */
+          @media (min-width: 700px) {
+            .app {
+              max-width: 860px;
+              padding: max(18px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) max(26px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
+              gap: 16px;
+            }
+            #main { gap: 16px; }
+            .tablet-centered {
+              max-width: 680px;
+              margin: auto;
+            }
+            .lectern-header {
+              padding: 14px 20px;
+              border-radius: 20px;
+              border-top-width: 8px;
+            }
+            .logo-sm { font-size: 20px; letter-spacing: 2.5px; }
+            .rank-pill { font-size: 14px; padding: 5px 14px; }
+            .sfx-toggle { font-size: 15px; padding: 5px 12px; }
+            .led-screen { padding: 10px 18px; border-radius: 12px; }
+            .led-score { font-size: 36px; }
+            .lectern-sig { height: 38px; max-width: 170px; }
+            .lectern-name { font-size: 18px; }
+            .card, .dd-card, .lightpen-card { padding: 24px; border-radius: 22px; }
+            .banner { font-size: 15px; padding: 12px 18px; }
+            .clue-preview { padding: 22px 26px; border-radius: 20px; }
+            .clue-cat { font-size: 14px; letter-spacing: 1.8px; }
+            .clue-text { font-size: 22px; line-height: 1.38; margin-top: 10px; }
+            .clue-photo { max-height: 290px; margin: 12px auto; }
+            .plunger-housing { width: 320px; height: 320px; padding: 20px; }
+            .plunger-title { font-size: 36px; }
+            .plunger-sub { font-size: 14px; }
+            .speed-pill { font-size: 16px; padding: 7px 18px; }
+            .voice-hero { padding: 20px; gap: 12px; border-radius: 20px; }
+            .mic-btn { padding: 20px; font-size: 20px; }
+            .live-caption { font-size: 20px; min-height: 52px; padding: 12px 18px; }
+            .board-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+            .cat-block { padding: 14px; border-radius: 16px; }
+            .cat-title { font-size: 13px; margin-bottom: 10px; }
+            .val-btn { padding: 14px 6px; font-size: 16px; border-radius: 11px; }
+            .quick-chips.dd-chips { grid-template-columns: repeat(4, 1fr); }
+            #sigCanvas { height: 136px; }
+            .swatch { width: 44px; height: 44px; }
+          }
+
+          /* iPad Landscape Panoramic Two-Column Studio Lectern (960px+ wide) */
+          @media (min-width: 960px) and (min-height: 540px) {
+            .app {
+              max-width: 1140px;
+              padding: max(18px, env(safe-area-inset-top)) max(28px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(28px, env(safe-area-inset-left));
+            }
+            .board-grid {
+              grid-template-columns: repeat(3, minmax(0, 1fr));
+              gap: 14px;
+            }
+            .buzzer-stage {
+              display: grid;
+              grid-template-columns: minmax(0, 1.15fr) minmax(350px, 0.85fr);
+              gap: 26px;
+              align-items: center;
+              padding: 8px 0;
+            }
+            .stage-clue-col {
+              justify-content: center;
+            }
+            .stage-action-col {
+              justify-content: center;
+            }
+            .clue-preview {
+              padding: 26px 28px;
+              min-height: 220px;
+              display: flex;
+              flex-direction: column;
+              justify-content: center;
+            }
+            .clue-text { font-size: 24px; }
+            .clue-photo { max-height: 330px; }
+            .plunger-housing { width: 344px; height: 344px; padding: 22px; }
+            .plunger-title { font-size: 38px; }
+          }
         </style>
         </head>
         <body>
@@ -1554,17 +1671,17 @@ public enum WebAssets {
               return;
             }
             container.innerHTML = `
-              <div class="card" id="joinForm" style="border-top:6px solid ${escapeHtml(myColor)};box-shadow:0 12px 30px rgba(0,0,0,0.45), 0 0 22px ${escapeHtml(myColor)}38;">
+              <div class="card tablet-centered" id="joinForm" style="border-top:6px solid ${escapeHtml(myColor)};box-shadow:0 12px 30px rgba(0,0,0,0.45), 0 0 22px ${escapeHtml(myColor)}38;">
                 <h2 style="color:var(--gold);text-align:center;">Step Up to Your Podium</h2>
-                <p class="subtle">Your phone is your handheld studio buzzer, mic & voice board picker.</p>
+                <p class="subtle">Your phone or iPad is your studio buzzer, mic &amp; voice board picker.</p>
                 <div id="joinErr" style="color:#FF7B89;font-size:13px;font-weight:700;text-align:center;margin-top:6px;">${lastError || ''}</div>
                 <label>Contestant Name</label>
                 <input id="nameInput" type="text" maxlength="20" value="${escapeHtml(myName)}" placeholder="Enter your name">
                 <label>Podium Highlight Color</label>
                 ${renderColorPickerHTML(myColor, 'joinColorPicker')}
-                <label>Sign Your Podium (Light-Pen)</label>
+                <label>Sign Your Podium (Light-Pen / Apple Pencil)</label>
                 <div class="sig-wrap">
-                  <canvas id="sigCanvas" width="380" height="110"></canvas>
+                  <canvas id="sigCanvas" width="560" height="150"></canvas>
                   <button type="button" class="sig-clear" id="sigClear">Clear</button>
                 </div>
                 <div style="height:14px;"></div>
@@ -1614,7 +1731,7 @@ public enum WebAssets {
             }
             const activeColor = player.colorHex || myColor;
             container.innerHTML = `
-              <div class="card" style="text-align:center;">
+              <div class="card tablet-centered" style="text-align:center;">
                 <div style="font-size:44px;margin-bottom:6px;">🎙️</div>
                 <h2 style="color:var(--gold);">At the Podium, ${escapeHtml(player.name)}!</h2>
                 <p class="subtle">Look up at the TV! Waiting for the host to start <b>${escapeHtml(state.boardTitle)}</b>.</p>
@@ -1640,7 +1757,7 @@ public enum WebAssets {
             const remainingClues = (state.categories || []).reduce((acc, c) => acc + (c.clues || []).filter(q => !q.isUsed).length, 0);
             if (remainingClues === 1) {
               container.innerHTML = `
-                <div class="card" style="text-align:center;padding:28px 18px;">
+                <div class="card tablet-centered" style="text-align:center;padding:28px 18px;">
                   <div style="font-size:40px;margin-bottom:8px;">🎬</div>
                   <h2 style="color:var(--gold);">FINAL CLUE OF THE ROUND</h2>
                   <p class="subtle">The host is introducing the last clue on the board — get ready to buzz in!</p>
@@ -1653,10 +1770,10 @@ public enum WebAssets {
             const selectorObj = state.players.find(p => p.id === state.selectingPlayerId);
             if (!isSelector) {
               container.innerHTML = `
-                <div class="card" style="text-align:center;padding:28px 18px;">
+                <div class="card tablet-centered" style="text-align:center;padding:28px 18px;">
                   <div style="font-size:40px;margin-bottom:8px;">📺</div>
                   <h2 style="color:var(--gold);">${escapeHtml(selectorObj ? selectorObj.name : 'Another Player')} Controls the Board</h2>
-                  <p class="subtle">Keep your thumb hovering — buzzers unlock the moment the host finishes reading!</p>
+                  <p class="subtle">Keep your hand ready — buzzers unlock the moment the host finishes reading!</p>
                   <div id="boardLiveBanner" class="banner" style="margin-top:14px;display:${state.hostBannerText ? 'block' : 'none'};">${escapeHtml(state.hostBannerText || '')}</div>
                 </div>
               `;
@@ -1679,7 +1796,7 @@ public enum WebAssets {
                 ${!isRec && state.hostBannerText ? `<div class="banner" style="width:100%;">${escapeHtml(state.hostBannerText)}</div>` : ''}
               </div>
               <div class="subtle">— or tap any clue below —</div>
-              <div>
+              <div class="board-grid">
                 ${state.categories.map(cat => `
                   <div class="cat-block">
                     <div class="cat-title">${escapeHtml(cat.title)}</div>
@@ -1711,7 +1828,7 @@ public enum WebAssets {
             const ddPlayer = state.players.find(p => p.id === (ac && ac.dailyDoublePlayerId));
             if (!isMine) {
               container.innerHTML = `
-                <div class="dd-card" style="text-align:center;padding:30px 18px;">
+                <div class="dd-card tablet-centered" style="text-align:center;padding:30px 18px;">
                   <div class="dd-title">✨ DAILY DOUBLE! ✨</div>
                   <p class="subtle" style="margin-top:10px;">${escapeHtml(ddPlayer ? ddPlayer.name : 'Contestant')} is placing their wager in <b>${escapeHtml(ac ? ac.categoryTitle : '')}</b>.</p>
                 </div>
@@ -1722,7 +1839,7 @@ public enum WebAssets {
             if (ddWagerDraft === null || ddWagerDraft > maxW) ddWagerDraft = Math.min(1000, maxW);
             const isRec = recordingMode === 'wager';
             container.innerHTML = `
-              <div class="dd-card">
+              <div class="dd-card tablet-centered">
                 <div style="text-align:center;margin-bottom:12px;">
                   <div class="dd-title">✨ DAILY DOUBLE! ✨</div>
                   <div style="font-size:16px;font-weight:800;margin-top:4px;">${escapeHtml(ac.categoryTitle)}</div>
@@ -1738,7 +1855,7 @@ public enum WebAssets {
                 </div>
                 <label>Or Dial Amount: <span id="ddValLabel" style="color:var(--gold);font-size:18px;">${formatMoney(ddWagerDraft)}</span></label>
                 <input type="range" id="ddSlider" min="5" max="${maxW}" step="5" value="${ddWagerDraft}" style="width:100%;">
-                <div class="quick-chips">
+                <div class="quick-chips dd-chips">
                   <button class="chip" data-w="${Math.min(500, maxW)}">$${Math.min(500, maxW)}</button>
                   <button class="chip" data-w="${Math.min(1000, maxW)}">$${Math.min(1000, maxW)}</button>
                   <button class="chip" data-w="${Math.max(5, Math.floor(maxW / 2))}">Half (${formatMoney(Math.max(5, Math.floor(maxW / 2)))})</button>
@@ -1791,28 +1908,32 @@ public enum WebAssets {
               const liveShown = currentDisplayCaption();
               container.innerHTML = `
                 <div class="buzzer-stage">
-                  ${speedTag}
-                  <div class="clue-preview">
-                    <div class="clue-cat">${escapeHtml(ac.categoryTitle || '')} • ${formatMoney(ac.effectiveWager || 0)}</div>
-                    ${ac.mediaKind === 'photo' && ac.mediaURL ? `<img src="${escapeHtml(ac.mediaURL)}" alt="Clue photo" onerror="if(!this.dataset.r){this.dataset.r='1';setTimeout(()=>{this.src=this.src.split('?')[0]+'?r='+Date.now();},350);}" style="width:100%;max-height:200px;border-radius:12px;border:2px solid rgba(255,204,0,0.85);margin:8px auto;display:block;object-fit:contain;background:rgba(0,0,0,0.35);">` : ''}
-                    ${ac.mediaKind === 'audio' ? `<div style="margin:6px 0;font-size:12px;font-weight:900;color:${ac.isPlayingClueAudio ? '#78F7BA' : '#FFCC00'};">🎵 ${ac.isPlayingClueAudio ? 'PLAYING MUSICAL CLUE...' : 'MUSICAL CLUE'}</div>` : ''}
-                    <div class="clue-text">${escapeHtml(ac.prompt || '')}</div>
+                  <div class="stage-clue-col">
+                    ${speedTag}
+                    <div class="clue-preview">
+                      <div class="clue-cat">${escapeHtml(ac.categoryTitle || '')} • ${formatMoney(ac.effectiveWager || 0)}</div>
+                      ${ac.mediaKind === 'photo' && ac.mediaURL ? `<img class="clue-photo" src="${escapeHtml(ac.mediaURL)}" alt="Clue photo" onerror="if(!this.dataset.r){this.dataset.r='1';setTimeout(()=>{this.src=this.src.split('?')[0]+'?r='+Date.now();},350);}">` : ''}
+                      ${ac.mediaKind === 'audio' ? `<div style="margin:6px 0;font-size:12px;font-weight:900;color:${ac.isPlayingClueAudio ? '#78F7BA' : '#FFCC00'};">🎵 ${ac.isPlayingClueAudio ? 'PLAYING MUSICAL CLUE...' : 'MUSICAL CLUE'}</div>` : ''}
+                      <div class="clue-text">${escapeHtml(ac.prompt || '')}</div>
+                    </div>
                   </div>
-                  <div class="voice-hero ${isRec ? 'is-live' : ''}" style="width:100%;">
-                    <div class="live-onair-pill" style="${!micReady ? 'border-color:rgba(255,204,0,0.75);color:#FFE066;background:rgba(255,204,0,0.14);' : ''}"><span class="live-dot" style="${!micReady ? 'background:#FFCC00;box-shadow:0 0 10px #FFCC00;' : ''}"></span>${pillLabel}</div>
-                    <div class="eq-bars" id="eqBars">${'<div class="eq-bar"></div>'.repeat(7)}</div>
-                    <div class="meter-bar"><div class="meter-fill" id="meterFill"></div></div>
-                    <div id="liveCaptionBox" class="live-caption ${liveShown ? '' : 'empty'}" data-placeholder="Listening — live transcription appears here as you speak...">${liveShown ? '&quot;' + escapeHtml(liveShown) + '&quot;' : 'Listening — live transcription appears here as you speak...'}</div>
-                    <button class="mic-btn ${isRec ? 'mic-recording' : 'mic-idle'}" id="answerMicBtn" ${buzzGuardActive ? 'disabled style="opacity:0.92;cursor:default;"' : ''}>
-                      ${micBtnLabel}
-                    </button>
-                    <div id="answerStatusSub" class="subtle">${escapeHtml(localStatusText || 'Say "What is..." — auto-submits when you finish speaking')}</div>
-                  </div>
-                  <div class="card" style="width:100%;padding:12px;">
-                    <div class="subtle" style="margin-bottom:6px;">Or type / use keyboard dictation:</div>
-                    <div class="row-inline">
-                      <input type="text" id="textAnsInput" value="${escapeHtml(draftAnswerText)}" placeholder="What is..." autocomplete="off">
-                      <button class="btn btn-gold" id="sendTextAns" style="width:auto;padding:0 18px;">Send</button>
+                  <div class="stage-action-col">
+                    <div class="voice-hero ${isRec ? 'is-live' : ''}" style="width:100%;">
+                      <div class="live-onair-pill" style="${!micReady ? 'border-color:rgba(255,204,0,0.75);color:#FFE066;background:rgba(255,204,0,0.14);' : ''}"><span class="live-dot" style="${!micReady ? 'background:#FFCC00;box-shadow:0 0 10px #FFCC00;' : ''}"></span>${pillLabel}</div>
+                      <div class="eq-bars" id="eqBars">${'<div class="eq-bar"></div>'.repeat(7)}</div>
+                      <div class="meter-bar"><div class="meter-fill" id="meterFill"></div></div>
+                      <div id="liveCaptionBox" class="live-caption ${liveShown ? '' : 'empty'}" data-placeholder="Listening — live transcription appears here as you speak...">${liveShown ? '&quot;' + escapeHtml(liveShown) + '&quot;' : 'Listening — live transcription appears here as you speak...'}</div>
+                      <button class="mic-btn ${isRec ? 'mic-recording' : 'mic-idle'}" id="answerMicBtn" ${buzzGuardActive ? 'disabled style="opacity:0.92;cursor:default;"' : ''}>
+                        ${micBtnLabel}
+                      </button>
+                      <div id="answerStatusSub" class="subtle">${escapeHtml(localStatusText || 'Say "What is..." — auto-submits when you finish speaking')}</div>
+                    </div>
+                    <div class="card" style="width:100%;padding:12px;">
+                      <div class="subtle" style="margin-bottom:6px;">Or type / use keyboard dictation:</div>
+                      <div class="row-inline">
+                        <input type="text" id="textAnsInput" value="${escapeHtml(draftAnswerText)}" placeholder="What is..." autocomplete="off">
+                        <button class="btn btn-gold" id="sendTextAns" style="width:auto;padding:0 18px;">Send</button>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -1844,15 +1965,19 @@ public enum WebAssets {
             if (state.phase === 'judging') {
               container.innerHTML = `
                 <div class="buzzer-stage">
-                  <div class="clue-preview">
-                    <div class="clue-cat">${escapeHtml(ac.categoryTitle || '')} • ${formatMoney(ac.effectiveWager || 0)}</div>
-                    ${ac.mediaKind === 'photo' && ac.mediaURL ? `<img src="${escapeHtml(ac.mediaURL)}" alt="Clue photo" onerror="if(!this.dataset.r){this.dataset.r='1';setTimeout(()=>{this.src=this.src.split('?')[0]+'?r='+Date.now();},350);}" style="width:100%;max-height:200px;border-radius:12px;border:2px solid rgba(255,204,0,0.85);margin:8px auto;display:block;object-fit:contain;background:rgba(0,0,0,0.35);">` : ''}
-                    <div class="clue-text">${escapeHtml(ac.prompt || '')}</div>
+                  <div class="stage-clue-col">
+                    <div class="clue-preview">
+                      <div class="clue-cat">${escapeHtml(ac.categoryTitle || '')} • ${formatMoney(ac.effectiveWager || 0)}</div>
+                      ${ac.mediaKind === 'photo' && ac.mediaURL ? `<img class="clue-photo" src="${escapeHtml(ac.mediaURL)}" alt="Clue photo" onerror="if(!this.dataset.r){this.dataset.r='1';setTimeout(()=>{this.src=this.src.split('?')[0]+'?r='+Date.now();},350);}">` : ''}
+                      <div class="clue-text">${escapeHtml(ac.prompt || '')}</div>
+                    </div>
                   </div>
-                  <div class="thinking-card">
-                    <div class="spin-ring"></div>
-                    <div style="color:var(--gold);font-weight:900;font-size:18px;letter-spacing:1.2px;">✨ JUDGING ${escapeHtml((buzzedPlayer ? buzzedPlayer.name : 'RESPONSE').toUpperCase())}...</div>
-                    ${ac.liveTranscript ? `<div class="live-caption">"${escapeHtml(ac.liveTranscript)}"</div>` : '<div class="subtle">Transcribing &amp; checking response...</div>'}
+                  <div class="stage-action-col">
+                    <div class="thinking-card">
+                      <div class="spin-ring"></div>
+                      <div style="color:var(--gold);font-weight:900;font-size:18px;letter-spacing:1.2px;">✨ JUDGING ${escapeHtml((buzzedPlayer ? buzzedPlayer.name : 'RESPONSE').toUpperCase())}...</div>
+                      ${ac.liveTranscript ? `<div class="live-caption">"${escapeHtml(ac.liveTranscript)}"</div>` : '<div class="subtle">Transcribing &amp; checking response...</div>'}
+                    </div>
                   </div>
                 </div>
               `;
@@ -1905,20 +2030,24 @@ public enum WebAssets {
 
             container.innerHTML = `
               <div class="buzzer-stage">
-                <div class="clue-preview">
-                  <div class="clue-cat">${escapeHtml(ac.categoryTitle || '')} • ${formatMoney(ac.effectiveWager || 0)}</div>
-                  ${ac.mediaKind === 'photo' && ac.mediaURL ? `<img src="${escapeHtml(ac.mediaURL)}" alt="Clue photo" onerror="if(!this.dataset.r){this.dataset.r='1';setTimeout(()=>{this.src=this.src.split('?')[0]+'?r='+Date.now();},350);}" style="width:100%;max-height:200px;border-radius:12px;border:2px solid rgba(255,204,0,0.85);margin:8px auto;display:block;object-fit:contain;background:rgba(0,0,0,0.35);">` : ''}
-                  ${ac.mediaKind === 'audio' ? `<div style="margin:6px 0;font-size:12px;font-weight:900;color:${ac.isPlayingClueAudio ? '#78F7BA' : '#FFCC00'};">🎵 ${ac.isPlayingClueAudio ? 'PLAYING MUSICAL CLUE...' : 'MUSICAL CLUE'}</div>` : ''}
-                  <div class="clue-text">${escapeHtml(ac.prompt || '')}</div>
+                <div class="stage-clue-col">
+                  <div class="clue-preview">
+                    <div class="clue-cat">${escapeHtml(ac.categoryTitle || '')} • ${formatMoney(ac.effectiveWager || 0)}</div>
+                    ${ac.mediaKind === 'photo' && ac.mediaURL ? `<img class="clue-photo" src="${escapeHtml(ac.mediaURL)}" alt="Clue photo" onerror="if(!this.dataset.r){this.dataset.r='1';setTimeout(()=>{this.src=this.src.split('?')[0]+'?r='+Date.now();},350);}">` : ''}
+                    ${ac.mediaKind === 'audio' ? `<div style="margin:6px 0;font-size:12px;font-weight:900;color:${ac.isPlayingClueAudio ? '#78F7BA' : '#FFCC00'};">🎵 ${ac.isPlayingClueAudio ? 'PLAYING MUSICAL CLUE...' : 'MUSICAL CLUE'}</div>` : ''}
+                    <div class="clue-text">${escapeHtml(ac.prompt || '')}</div>
+                  </div>
+                  ${state.phase === 'playerAnswering' ? `<div id="watchingTranscript" class="live-caption" style="display:${ac.liveTranscript ? 'flex' : 'none'};">${ac.liveTranscript ? '&quot;' + escapeHtml(ac.liveTranscript) + '&quot;' : ''}</div>` : ''}
+                  ${state.hostBannerText ? `<div class="banner" style="width:100%;">${escapeHtml(state.hostBannerText)}</div>` : ''}
                 </div>
-                <div class="plunger-housing ${haloClass}">
-                  <button class="plunger-cap ${capClass}" id="bigBuzzer" ${disabled ? 'disabled' : ''}>
-                    <span style="font-size:29px;">${escapeHtml(btnTitle)}</span>
-                    <span style="font-size:12px;font-weight:800;letter-spacing:0;text-transform:none;opacity:0.92;padding:0 18px;text-align:center;">${escapeHtml(btnSub)}</span>
-                  </button>
+                <div class="stage-action-col">
+                  <div class="plunger-housing ${haloClass}">
+                    <button class="plunger-cap ${capClass}" id="bigBuzzer" ${disabled ? 'disabled' : ''}>
+                      <span class="plunger-title">${escapeHtml(btnTitle)}</span>
+                      <span class="plunger-sub">${escapeHtml(btnSub)}</span>
+                    </button>
+                  </div>
                 </div>
-                ${state.phase === 'playerAnswering' ? `<div id="watchingTranscript" class="live-caption" style="display:${ac.liveTranscript ? 'flex' : 'none'};">${ac.liveTranscript ? '&quot;' + escapeHtml(ac.liveTranscript) + '&quot;' : ''}</div>` : ''}
-                ${state.hostBannerText ? `<div class="banner" style="width:100%;">${escapeHtml(state.hostBannerText)}</div>` : ''}
               </div>
             `;
             const buzzEl = document.getElementById('bigBuzzer');
@@ -1950,7 +2079,7 @@ public enum WebAssets {
             if (finalWagerDraft === null || finalWagerDraft > maxW) finalWagerDraft = Math.floor(maxW / 2);
             const isRec = recordingMode === 'wager';
             container.innerHTML = `
-              <div class="lightpen-card">
+              <div class="lightpen-card tablet-centered">
                 <div style="text-align:center;margin-bottom:12px;">
                   <div style="color:var(--gold);font-weight:900;font-size:22px;letter-spacing:1.5px;">FINAL PERIL WAGER</div>
                   <div style="font-size:19px;font-weight:800;margin-top:6px;">${escapeHtml(fs.category)}</div>
@@ -1994,7 +2123,7 @@ public enum WebAssets {
             }
             const isRec = recordingMode === 'final_answer';
             container.innerHTML = `
-              <div class="lightpen-card">
+              <div class="lightpen-card tablet-centered">
                 <div class="clue-preview" style="margin-bottom:14px;">
                   <div class="clue-cat">${escapeHtml(fs.category)}</div>
                   <div class="clue-text">${escapeHtml(fs.prompt || '')}</div>
@@ -2023,7 +2152,7 @@ public enum WebAssets {
 
           function renderWaitingCard(container, title, subtitle) {
             container.innerHTML = `
-              <div class="card" style="text-align:center;padding:34px 18px;">
+              <div class="card tablet-centered" style="text-align:center;padding:34px 18px;">
                 <h2 style="color:var(--gold);">${escapeHtml(title)}</h2>
                 <p class="subtle">${escapeHtml(subtitle)}</p>
               </div>
@@ -2049,7 +2178,7 @@ public enum WebAssets {
                 + (!t.isComplete ? `<p class="subtle">Currently #${rank} overall — waiting for host to start Game ${t.currentGameNumber + 1}!</p>` : '');
             }
             container.innerHTML = `
-              <div class="dd-card" style="text-align:center;">
+              <div class="dd-card tablet-centered" style="text-align:center;">
                 <div style="font-size:52px;">${rank === 1 ? '🏆' : '🎉'}</div>
                 <div class="dd-title" style="margin-top:6px;">${escapeHtml(titleText)}</div>
                 <p style="font-size:34px;font-weight:900;margin:10px 0;color:white;">${formatMoney(myDisplayScore)}</p>
@@ -2062,6 +2191,20 @@ public enum WebAssets {
           function escapeHtml(s) {
             return String(s || '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
           }
+
+          // Support Spacebar buzz-in on iPad Magic Keyboard / external keyboards!
+          window.addEventListener('keydown', (e) => {
+            if (e.code !== 'Space' || e.repeat) return;
+            const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
+            if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+            const buzzEl = document.getElementById('bigBuzzer');
+            if (buzzEl && !buzzEl.disabled) {
+              e.preventDefault();
+              playPhoneBeep('click');
+              if (autoMicEnabled && micAvailable) { ensureMic().catch(() => {}); }
+              send({ type: 'buzz', playerId: myPlayerId });
+            }
+          });
 
           connectWS();
           render(true);
@@ -2576,6 +2719,7 @@ public enum WebAssets {
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
         <meta name="apple-mobile-web-app-capable" content="yes">
+        <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
         <title>PERIL! — Host Remote</title>
         <style>
           :root {
@@ -2599,8 +2743,20 @@ public enum WebAssets {
           }
           .app {
             max-width: 520px; margin: 0 auto; min-height: 100dvh;
-            padding: max(12px, env(safe-area-inset-top)) 14px max(24px, env(safe-area-inset-bottom));
+            padding: max(12px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
             display: flex; flex-direction: column; gap: 12px;
+          }
+          #content {
+            display: flex; flex-direction: column; gap: 12px;
+          }
+          .host-desk-grid {
+            display: flex; flex-direction: column; gap: 12px;
+          }
+          .host-col {
+            display: flex; flex-direction: column; gap: 12px;
+          }
+          .mini-board-grid {
+            display: grid; grid-template-columns: 1fr; gap: 8px;
           }
           .hdr {
             background: linear-gradient(180deg, #132294 0%, #070E4F 100%);
@@ -2690,6 +2846,34 @@ public enum WebAssets {
             text-transform: uppercase; text-align: center; outline: none;
           }
           .subtle { color: var(--muted); font-size: 12px; line-height: 1.35; }
+
+          /* iPad Producer Desk Layout (760px+) */
+          @media (min-width: 760px) {
+            .app {
+              max-width: 1020px;
+              padding: max(18px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) max(28px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
+              gap: 14px;
+            }
+            .hdr { padding: 14px 20px; border-radius: 18px; }
+            .brand { font-size: 20px; }
+            .card { padding: 18px; border-radius: 18px; }
+            .host-desk-grid {
+              display: grid;
+              grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+              gap: 14px;
+              align-items: start;
+            }
+            .mini-board-grid {
+              grid-template-columns: repeat(2, minmax(0, 1fr));
+              gap: 12px;
+            }
+            .val-btn { padding: 12px 4px; font-size: 14px; }
+          }
+          @media (min-width: 1000px) {
+            .mini-board-grid {
+              grid-template-columns: repeat(3, minmax(0, 1fr));
+            }
+          }
         </style>
         </head>
         <body>
@@ -2895,14 +3079,14 @@ public enum WebAssets {
 
             // Mini-board HTML (when toggled on board phase)
             const miniBoardHTML = (phase === 'board' && showMiniBoard)
-              ? `<div class="card"><div class="sec-title">Tap Any Open Clue</div>${(state.categories || []).map(cat => `
+              ? `<div class="card"><div class="sec-title">Tap Any Open Clue</div><div class="mini-board-grid">${(state.categories || []).map(cat => `
                   <div class="cat-block">
                     <div class="cat-name">${esc(cat.title)}</div>
                     <div class="val-row">
                       ${cat.clues.map(q => `<button class="val-btn" ${q.isUsed ? 'disabled' : ''} data-c="${cat.index}" data-q="${q.index}">${q.isUsed ? '—' : '$' + q.value}</button>`).join('')}
                     </div>
                   </div>
-                `).join('')}</div>`
+                `).join('')}</div></div>`
               : '';
 
             // Delivery speed pills
@@ -2931,21 +3115,27 @@ public enum WebAssets {
 
             root.innerHTML = `
               ${state.hostBannerText ? `<div class="banner">${esc(state.hostBannerText)}</div>` : ''}
-              <div class="card">
-                <div class="sec-title">Live Director Controls</div>
-                ${heroHTML}
-                ${peekHTML}
-              </div>
               ${miniBoardHTML}
-              <div class="card">
-                <div class="sec-title">Host Delivery Speed (${curSpeed.toFixed(2)}×)</div>
-                <div class="speed-row">
-                  ${speeds.map(sp => `<button class="speed-btn ${Math.abs(curSpeed - sp) < 0.03 ? 'active' : ''}" data-spd="${sp}">${sp.toFixed(1)}×</button>`).join('')}
+              <div class="host-desk-grid">
+                <div class="host-col">
+                  <div class="card">
+                    <div class="sec-title">Live Director Controls</div>
+                    ${heroHTML}
+                    ${peekHTML}
+                  </div>
+                  <div class="card">
+                    <div class="sec-title">Host Delivery Speed (${curSpeed.toFixed(2)}×)</div>
+                    <div class="speed-row">
+                      ${speeds.map(sp => `<button class="speed-btn ${Math.abs(curSpeed - sp) < 0.03 ? 'active' : ''}" data-spd="${sp}">${sp.toFixed(1)}×</button>`).join('')}
+                    </div>
+                  </div>
                 </div>
-              </div>
-              <div class="card">
-                <div class="sec-title">Contestant Podiums</div>
-                ${playersHTML}
+                <div class="host-col">
+                  <div class="card">
+                    <div class="sec-title">Contestant Podiums</div>
+                    ${playersHTML}
+                  </div>
+                </div>
               </div>
             `;
 

@@ -384,6 +384,20 @@ public struct FinalSubmission: Codable, Sendable, Equatable {
 
 // MARK: - Provider & Rule Configuration Enums
 
+public enum OpenAIAuthMode: String, Codable, CaseIterable, Sendable, Identifiable {
+    case chatGPTOAuth = "chatgpt_oauth"
+    case apiKey = "api_key"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .chatGPTOAuth: return "Sign in with ChatGPT"
+        case .apiKey: return "OpenAI API Key"
+        }
+    }
+}
+
 public enum LLMProviderKind: String, Codable, CaseIterable, Sendable, Identifiable {
     case gemini = "gemini"
     case openai = "openai"
@@ -397,7 +411,7 @@ public enum LLMProviderKind: String, Codable, CaseIterable, Sendable, Identifiab
     public var displayName: String {
         switch self {
         case .gemini: return "Google Gemini"
-        case .openai: return "OpenAI"
+        case .openai: return "ChatGPT / OpenAI"
         case .anthropic: return "Anthropic Claude"
         case .ollama: return "Ollama (Local)"
         case .lmStudio: return "LM Studio (Local)"
@@ -408,7 +422,7 @@ public enum LLMProviderKind: String, Codable, CaseIterable, Sendable, Identifiab
     public var shortLabel: String {
         switch self {
         case .gemini: return "Gemini"
-        case .openai: return "OpenAI"
+        case .openai: return "ChatGPT"
         case .anthropic: return "Claude"
         case .ollama: return "Ollama"
         case .lmStudio: return "LM Studio"
@@ -423,7 +437,7 @@ public enum LLMProviderKind: String, Codable, CaseIterable, Sendable, Identifiab
     public var defaultModel: String {
         switch self {
         case .gemini: return "gemini-helium"
-        case .openai: return "gpt-6.1-terra"
+        case .openai: return "gpt-6-luna"
         case .anthropic: return "claude-sonnet-5-6"
         case .ollama: return LocalModelRecommender.recommendedDefault(for: .ollama).modelId
         case .lmStudio: return LocalModelRecommender.recommendedDefault(for: .lmStudio).modelId

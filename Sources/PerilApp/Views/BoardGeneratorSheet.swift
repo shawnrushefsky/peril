@@ -103,7 +103,7 @@ public struct BoardGeneratorSheet: View {
                 HStack(spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(.yellow)
-                    Text("No \(settings.llmProvider.displayName) API key configured — switch to \"Verified Bank Only\" to curate offline, or add a key in Settings.")
+                    Text("No \(settings.activeLLMDisplayLabel) credentials configured — switch to \"Verified Bank Only\" to curate offline, or configure an LLM (or Sign in with ChatGPT) in Settings.")
                         .font(.caption)
                 }
                 .padding(10)

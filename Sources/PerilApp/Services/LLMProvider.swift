@@ -6,19 +6,25 @@ public struct LLMConfig: Sendable {
     public let model: String
     public let customBaseURL: String?
     public let customAuthStyle: CustomAuthHeaderStyle
+    public let openAIAuthMode: OpenAIAuthMode
+    public let hasRefreshToken: Bool
 
     public init(
         provider: LLMProviderKind,
         apiKey: String,
         model: String,
         customBaseURL: String? = nil,
-        customAuthStyle: CustomAuthHeaderStyle = .bearer
+        customAuthStyle: CustomAuthHeaderStyle = .bearer,
+        openAIAuthMode: OpenAIAuthMode = .apiKey,
+        hasRefreshToken: Bool = false
     ) {
         self.provider = provider
         self.apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         self.model = model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? provider.defaultModel : model
         self.customBaseURL = customBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.customAuthStyle = customAuthStyle
+        self.openAIAuthMode = openAIAuthMode
+        self.hasRefreshToken = hasRefreshToken
     }
 
     public var isConfigured: Bool {
@@ -30,6 +36,9 @@ public struct LLMConfig: Sendable {
             guard let url = customBaseURL, !url.isEmpty else { return false }
             if url.hasPrefix("http://localhost") || url.hasPrefix("http://127.0.0.1") { return true }
             return !apiKey.isEmpty
+        }
+        if provider == .openai && openAIAuthMode == .chatGPTOAuth {
+            return !apiKey.isEmpty || hasRefreshToken
         }
         return !apiKey.isEmpty
     }
@@ -88,16 +97,26 @@ public final class LLMClient: Sendable {
                 expectJSON: true
             )
         case .openai:
-            raw = try await callOpenAICompatible(
-                endpointURL: URL(string: "https://api.openai.com/v1/chat/completions")!,
-                authStyle: .bearer,
-                systemPrompt: systemPrompt,
-                userPrompt: userPrompt,
-                config: config,
-                temperature: temperature,
-                maxTokens: maxTokens,
-                expectJSON: true
-            )
+            if config.openAIAuthMode == .chatGPTOAuth {
+                raw = try await callOpenAIResponsesWithChatGPTOAuth(
+                    systemPrompt: systemPrompt,
+                    userPrompt: userPrompt,
+                    config: config,
+                    expectJSON: true,
+                    maxTokens: maxTokens
+                )
+            } else {
+                raw = try await callOpenAICompatible(
+                    endpointURL: URL(string: "https://api.openai.com/v1/chat/completions")!,
+                    authStyle: .bearer,
+                    systemPrompt: systemPrompt,
+                    userPrompt: userPrompt,
+                    config: config,
+                    temperature: temperature,
+                    maxTokens: maxTokens,
+                    expectJSON: true
+                )
+            }
         case .ollama:
             let base = (config.customBaseURL?.isEmpty == false) ? config.customBaseURL! : (LLMProviderKind.ollama.defaultBaseURL ?? "http://127.0.0.1:11434")
             let endpoint = try Self.resolveChatCompletionsURL(from: base)
@@ -212,6 +231,9 @@ public final class LLMClient: Sendable {
             request = URLRequest(url: url)
             request.setValue(config.apiKey, forHTTPHeaderField: "x-goog-api-key")
         case .openai:
+            if config.openAIAuthMode == .chatGPTOAuth {
+                return try await fetchChatGPTPlanModels(config: config)
+            }
             request = URLRequest(url: URL(string: "https://api.openai.com/v1/models")!)
             request.setValue("Bearer \(config.apiKey)", forHTTPHeaderField: "Authorization")
         case .anthropic:
@@ -279,6 +301,12 @@ public final class LLMClient: Sendable {
         }
         if let modelsArr = root["models"] as? [[String: Any]] {
             return modelsArr.compactMap { m -> String? in
+                if let slug = m["slug"] as? String {
+                    if let vis = m["visibility"] as? String, vis != "list" {
+                        return nil
+                    }
+                    return slug
+                }
                 if let methods = m["supportedGenerationMethods"] as? [String],
                    !methods.contains("generateContent") {
                     return nil
@@ -663,6 +691,237 @@ public final class LLMClient: Sendable {
         if let text = root["text"] as? String { return text }
 
         throw LLMError.invalidResponse("Missing choices/content in response")
+    }
+
+    // MARK: - Sign in with ChatGPT (OpenAI Responses API + Auto-Refreshing OAuth)
+
+    private func resolveChatGPTOAuthToken(config: LLMConfig, forceRefresh: Bool = false) async throws -> String {
+        if await ChatGPTOAuthTokenManager.shared.currentSession()?.isSignedIn == true {
+            return try await ChatGPTOAuthTokenManager.shared.validAccessToken(forceRefresh: forceRefresh)
+        }
+        if !forceRefresh && !config.apiKey.isEmpty {
+            return config.apiKey
+        }
+        throw ChatGPTOAuthError.notSignedIn
+    }
+
+    private func fetchChatGPTPlanModels(config: LLMConfig) async throws -> [String] {
+        func execute(token: String) async throws -> (Data, HTTPURLResponse) {
+            var req = URLRequest(url: URL(string: "https://api.openai.com/v1/models")!)
+            req.httpMethod = "GET"
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            req.timeoutInterval = 15
+            let (data, resp) = try await session.data(for: req)
+            guard let http = resp as? HTTPURLResponse else {
+                throw LLMError.invalidResponse("No HTTP response")
+            }
+            return (data, http)
+        }
+
+        let token = try await resolveChatGPTOAuthToken(config: config, forceRefresh: false)
+        var (data, http) = try await execute(token: token)
+        if http.statusCode == 401 {
+            let refreshed = try await resolveChatGPTOAuthToken(config: config, forceRefresh: true)
+            (data, http) = try await execute(token: refreshed)
+        }
+
+        guard (200..<300).contains(http.statusCode) else {
+            throw LLMError.httpError(http.statusCode, String(data: data, encoding: .utf8) ?? "")
+        }
+
+        return Self.parseOpenAIModelsPayload(data: data)
+    }
+
+    public static func parseOpenAIModelsPayload(data: Data) -> [String] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return []
+        }
+        // Sign in with ChatGPT plan catalog schema: { "models": [{ "slug": "...", "visibility": "list" }] }
+        if let modelsArr = root["models"] as? [[String: Any]] {
+            let listed = modelsArr.compactMap { m -> String? in
+                guard let slug = (m["slug"] as? String) ?? (m["id"] as? String) else { return nil }
+                if let visibility = m["visibility"] as? String, visibility != "list" {
+                    return nil
+                }
+                return slug
+            }
+            if !listed.isEmpty {
+                return listed
+            }
+            let fallback = modelsArr.compactMap { ($0["slug"] as? String) ?? ($0["id"] as? String) }
+            if !fallback.isEmpty {
+                return fallback
+            }
+        }
+        // Standard OpenAI API schema: { "data": [{ "id": "..." }] }
+        if let dataArr = root["data"] as? [[String: Any]] {
+            return dataArr.compactMap { $0["id"] as? String }.sorted()
+        }
+        return []
+    }
+
+    private func callOpenAIResponsesWithChatGPTOAuth(
+        systemPrompt: String,
+        userPrompt: String,
+        config: LLMConfig,
+        expectJSON: Bool,
+        maxTokens: Int
+    ) async throws -> String {
+        let url = URL(string: "https://api.openai.com/v1/responses")!
+
+        func execute(token: String, includeJSONFormat: Bool) async throws -> (Data, HTTPURLResponse) {
+            var payload: [String: Any] = [
+                "model": config.model,
+                "instructions": systemPrompt,
+                "input": [
+                    [
+                        "role": "user",
+                        "content": [
+                            ["type": "input_text", "text": userPrompt]
+                        ]
+                    ]
+                ],
+                "store": false,
+                "stream": true
+            ]
+            if includeJSONFormat {
+                payload["text"] = ["format": ["type": "json_object"]]
+            }
+
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+            request.timeoutInterval = maxTokens > 1000 ? 95 : 45
+
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                throw LLMError.invalidResponse("No HTTP response")
+            }
+            return (data, http)
+        }
+
+        var token = try await resolveChatGPTOAuthToken(config: config, forceRefresh: false)
+        var (data, http) = try await execute(token: token, includeJSONFormat: expectJSON)
+
+        // Auto-refresh expired OAuth token on 401 and retry once seamlessly!
+        if http.statusCode == 401 {
+            token = try await resolveChatGPTOAuthToken(config: config, forceRefresh: true)
+            (data, http) = try await execute(token: token, includeJSONFormat: expectJSON)
+        }
+
+        // If a specific ChatGPT plan model rejects `text.format = json_object`, retry with prompt-enforced JSON.
+        if expectJSON && (http.statusCode == 400 || http.statusCode == 422) {
+            (data, http) = try await execute(token: token, includeJSONFormat: false)
+        }
+
+        guard (200..<300).contains(http.statusCode) else {
+            let body = String(data: data, encoding: .utf8) ?? ""
+            if body.contains("subscription_sharing_usage_limit_exceeded") {
+                throw LLMError.invalidResponse("ChatGPT plan third-party app usage limit reached. Adjust your weekly app cap in ChatGPT Settings or switch to an API key.")
+            }
+            throw LLMError.httpError(http.statusCode, body)
+        }
+
+        // Responses API returns SSE (`text/event-stream`) when `stream: true`, or plain JSON if non-streaming.
+        let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+        let rawText = String(data: data, encoding: .utf8) ?? ""
+        if contentType.contains("event-stream") || rawText.contains("\ndata:") || rawText.hasPrefix("data:") || rawText.hasPrefix("event:") {
+            return try Self.parseResponsesSSE(from: rawText)
+        }
+        return try Self.parseResponsesJSON(data: data)
+    }
+
+    /// Parses OpenAI Responses API Server-Sent Events (`stream: true`) into the complete assistant output text.
+    public static func parseResponsesSSE(from rawSSE: String) throws -> String {
+        var accumulatedDelta = ""
+        var doneText: String?
+        var completedFallbackText: String?
+
+        let normalized = rawSSE.replacingOccurrences(of: "\r\n", with: "\n")
+        for line in normalized.components(separatedBy: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix("data:") else { continue }
+            let payloadStr = trimmed.dropFirst("data:".count).trimmingCharacters(in: .whitespaces)
+            if payloadStr.isEmpty || payloadStr == "[DONE]" { continue }
+
+            guard let data = payloadStr.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                continue
+            }
+
+            let eventType = obj["type"] as? String ?? ""
+
+            if eventType == "response.failed" || eventType == "error" {
+                let errObj = (obj["error"] as? [String: Any])
+                    ?? ((obj["response"] as? [String: Any])?["error"] as? [String: Any])
+                let code = errObj?["code"] as? String ?? ""
+                let msg = errObj?["message"] as? String ?? "Responses stream failed"
+                if code == "subscription_sharing_usage_limit_exceeded" || msg.contains("subscription_sharing_usage_limit_exceeded") {
+                    throw LLMError.invalidResponse("ChatGPT plan third-party app usage limit reached. Adjust your weekly app cap in ChatGPT Settings or switch to an API key.")
+                }
+                throw LLMError.invalidResponse(msg)
+            }
+
+            if eventType == "response.output_text.delta", let delta = obj["delta"] as? String {
+                accumulatedDelta += delta
+            } else if eventType == "response.output_text.done", let text = obj["text"] as? String, !text.isEmpty {
+                doneText = text
+            } else if eventType == "response.completed", let respObj = obj["response"] as? [String: Any] {
+                if let extracted = extractTextFromResponseObject(respObj), !extracted.isEmpty {
+                    completedFallbackText = extracted
+                }
+            } else if eventType.isEmpty, let delta = obj["delta"] as? String {
+                accumulatedDelta += delta
+            }
+        }
+
+        if let done = doneText, !done.isEmpty {
+            return done
+        }
+        if !accumulatedDelta.isEmpty {
+            return accumulatedDelta
+        }
+        if let completed = completedFallbackText, !completed.isEmpty {
+            return completed
+        }
+        throw LLMError.invalidResponse("Empty Responses API SSE stream")
+    }
+
+    public static func parseResponsesJSON(data: Data) throws -> String {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw LLMError.invalidResponse("Non-JSON response from OpenAI Responses API")
+        }
+        if let err = root["error"] as? [String: Any], let msg = err["message"] as? String {
+            throw LLMError.invalidResponse(msg)
+        }
+        if let text = extractTextFromResponseObject(root), !text.isEmpty {
+            return text
+        }
+        throw LLMError.invalidResponse("Missing output text in OpenAI Responses API payload")
+    }
+
+    private static func extractTextFromResponseObject(_ root: [String: Any]) -> String? {
+        if let outputText = root["output_text"] as? String, !outputText.isEmpty {
+            return outputText
+        }
+        if let output = root["output"] as? [[String: Any]] {
+            var chunks: [String] = []
+            for item in output {
+                if let content = item["content"] as? [[String: Any]] {
+                    for part in content {
+                        if let text = part["text"] as? String {
+                            chunks.append(text)
+                        }
+                    }
+                }
+            }
+            let joined = chunks.joined()
+            if !joined.isEmpty { return joined }
+        }
+        return nil
     }
 
     private func callAnthropic(

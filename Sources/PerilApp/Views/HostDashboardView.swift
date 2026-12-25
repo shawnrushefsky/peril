@@ -444,7 +444,7 @@ public struct HostDashboardView: View {
                         )
                         statusRow(
                             title: "AI Judge",
-                            value: settings.hasConfiguredLLM ? settings.llmProvider.displayName : "Local Fallback",
+                            value: settings.hasConfiguredLLM ? settings.activeLLMDisplayLabel : "Local Fallback",
                             ok: settings.hasConfiguredLLM
                         )
                         statusRow(
