@@ -2934,6 +2934,7 @@ public enum WebAssets {
           let lastClueKey = '';
           let showMiniBoard = false;
           let showBoardStudioInGame = false;
+          let confirmEndGame = false;
           let boardsList = [];
           let selectedBoardId = null;
           let hasConfiguredLLM = true;
@@ -3370,6 +3371,21 @@ public enum WebAssets {
               `
               : `<button class="btn btn-glass btn-sm" id="toggleStudioBtn">🎙️ Voice Board Studio &amp; Switcher</button>`;
 
+            const endGameHTML = (phase !== 'lobby' && phase !== 'gameOver')
+              ? (confirmEndGame
+                ? `
+                  <div style="margin-top:10px;padding:10px;border-radius:12px;background:rgba(255,69,88,0.12);border:1px solid rgba(255,69,88,0.45);">
+                    <div class="subtle" style="color:#FFB4BC;font-weight:800;margin-bottom:8px;">End the current game?</div>
+                    <div class="grid2" style="margin-bottom:6px;">
+                      <button class="btn btn-gold btn-sm" id="endGameScoresBtn">🏆 Final Scores</button>
+                      <button class="btn btn-red btn-sm" id="endGameLobbyBtn">↩ Lobby</button>
+                    </div>
+                    <button class="btn btn-glass btn-sm" id="cancelEndGameBtn">Cancel</button>
+                  </div>
+                `
+                : `<button class="btn btn-glass btn-sm" id="showEndGameBtn" style="margin-top:10px;border-color:rgba(255,95,112,0.45);color:#FFB4BC;">⏹ End Game…</button>`)
+              : '';
+
             root.innerHTML = `
               ${state.hostBannerText ? `<div class="banner">${esc(state.hostBannerText)}</div>` : ''}
               ${miniBoardHTML}
@@ -3379,6 +3395,7 @@ public enum WebAssets {
                     <div class="sec-title">Live Director Controls</div>
                     ${heroHTML}
                     ${peekHTML}
+                    ${endGameHTML}
                   </div>
                   ${voiceStudioCardHTML}
                   <div class="card">
@@ -3400,6 +3417,22 @@ public enum WebAssets {
             root.querySelectorAll('[data-act]').forEach(el => {
               el.onclick = () => act(el.dataset.act);
             });
+            const showEndGameBtn = document.getElementById('showEndGameBtn');
+            if (showEndGameBtn) {
+              showEndGameBtn.onclick = () => { confirmEndGame = true; render(); };
+            }
+            const cancelEndGameBtn = document.getElementById('cancelEndGameBtn');
+            if (cancelEndGameBtn) {
+              cancelEndGameBtn.onclick = () => { confirmEndGame = false; render(); };
+            }
+            const endGameScoresBtn = document.getElementById('endGameScoresBtn');
+            if (endGameScoresBtn) {
+              endGameScoresBtn.onclick = () => { confirmEndGame = false; act('end_game_results'); };
+            }
+            const endGameLobbyBtn = document.getElementById('endGameLobbyBtn');
+            if (endGameLobbyBtn) {
+              endGameLobbyBtn.onclick = () => { confirmEndGame = false; act('return_to_lobby'); };
+            }
             const toggleStudioBtn = document.getElementById('toggleStudioBtn');
             if (toggleStudioBtn) {
               toggleStudioBtn.onclick = () => { showBoardStudioInGame = !showBoardStudioInGame; render(); };

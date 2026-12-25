@@ -83,10 +83,10 @@ struct PerilApp: App {
                 }
                 .keyboardShortcut("t", modifiers: [.command, .shift])
 
-                Button("Reset Game to Lobby") {
+                Button("End Game & Return to Lobby") {
                     coordinator.engine.resetToLobby(keepPlayers: true)
                 }
-                .keyboardShortcut("r", modifiers: [.command, .shift])
+                .keyboardShortcut("e", modifiers: [.command, .shift])
             }
         }
     }

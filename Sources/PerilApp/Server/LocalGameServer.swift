@@ -409,6 +409,8 @@ public final class LocalGameServer: ObservableObject {
                     }
                 case "start_next_tournament_game":
                     self.engine.startNextTournamentGame()
+                case "end_game_results":
+                    self.engine.finishGame()
                 case "return_to_lobby":
                     self.engine.resetToLobby(keepPlayers: true)
                 case "list_boards":

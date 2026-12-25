@@ -29,6 +29,7 @@ public struct HostDashboardView: View {
     @State private var showSettings = false
     @State private var showHostStudio = false
     @State private var showHostRemotePopover = false
+    @State private var showEndGameConfirm = false
     @State private var showGenerator = false
     @State private var generatorAutoStartVoice = false
     @State private var showOpenTrivia = false
@@ -1007,10 +1008,43 @@ public struct HostDashboardView: View {
                     Divider()
                     Button("Jump to Double Peril") { engine.beginRoundIntro(for: .double) }
                     Button("Jump to Final Peril") { engine.beginFinalPeril() }
-                    Divider()
-                    Button("Reset to Lobby", role: .destructive) { engine.resetToLobby(keepPlayers: true) }
                 }
                 .menuStyle(.borderedButton)
+
+                if engine.phase == .gameOver {
+                    Button {
+                        engine.resetToLobby(keepPlayers: true)
+                    } label: {
+                        Label("Back to Lobby", systemImage: "arrow.uturn.backward.circle.fill")
+                    }
+                    .buttonStyle(StudioGlassButtonStyle(accent: gold))
+                } else {
+                    Button {
+                        showEndGameConfirm = true
+                    } label: {
+                        Label("End Game", systemImage: "stop.circle.fill")
+                    }
+                    .buttonStyle(StudioGlassButtonStyle(accent: crimson))
+                    .help("End the current game and show final scores or return to the lobby")
+                    .confirmationDialog(
+                        "End Current Game?",
+                        isPresented: $showEndGameConfirm,
+                        titleVisibility: .visible
+                    ) {
+                        Button("End Game & Show Final Scores") {
+                            engine.finishGame()
+                        }
+                        Button("Return to Lobby (Keep Players)") {
+                            engine.resetToLobby(keepPlayers: true)
+                        }
+                        Button("End Game & Clear All Players", role: .destructive) {
+                            engine.resetToLobby(keepPlayers: false)
+                        }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("You can declare a winner now, return to the lobby with everyone still connected, or clear all players for a new group.")
+                    }
+                }
             }
 
             if engine.isWarmingUpShow {
