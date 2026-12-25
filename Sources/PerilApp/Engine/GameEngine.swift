@@ -204,6 +204,7 @@ public final class GameEngine: ObservableObject {
         // Also allow reconnect by exact name match (case-insensitive)
         if let idx = players.firstIndex(where: { $0.name.caseInsensitiveCompare(cleanName) == .orderedSame }) {
             players[idx].isConnected = true
+            if let c = colorHex, !c.isEmpty { players[idx].colorHex = c }
             if let sig = signatureDataURL, !sig.isEmpty { players[idx].signatureDataURL = sig }
             log("\(cleanName) rejoined.")
             broadcast()

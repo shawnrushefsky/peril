@@ -52,12 +52,12 @@ public enum WebAssets {
 
           /* Personal Contestant Lectern Header */
           .lectern-header {
-            background: linear-gradient(180deg, #132294 0%, #070E4F 100%);
-            border: 2px solid rgba(255, 255, 255, 0.22);
-            border-top: 5px solid var(--accent);
+            background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 32%, #132294) 0%, #070E4F 100%);
+            border: 2.5px solid color-mix(in srgb, var(--accent) 72%, rgba(255,255,255,0.35));
+            border-top: 7px solid var(--accent);
             border-radius: 16px;
             padding: 10px 14px;
-            box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255,255,255,0.22);
+            box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55), 0 0 22px color-mix(in srgb, var(--accent) 38%, transparent), inset 0 1px 0 rgba(255,255,255,0.28);
             position: relative;
             overflow: hidden;
           }
@@ -189,9 +189,36 @@ public enum WebAssets {
             background: linear-gradient(180deg, #25E58C 0%, #0EAE62 100%);
             color: #032615;
           }
-          .swatches { display: flex; gap: 10px; margin-top: 6px; }
-          .swatch { width: 36px; height: 36px; border-radius: 50%; border: 3px solid transparent; cursor: pointer; }
-          .swatch.selected { border-color: white; transform: scale(1.12); box-shadow: 0 0 12px rgba(255,255,255,0.5); }
+          .swatches { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 6px; }
+          .swatch { width: 38px; height: 38px; border-radius: 50%; border: 3px solid rgba(255,255,255,0.22); cursor: pointer; transition: transform 0.12s ease, box-shadow 0.12s ease, border-color 0.12s ease; }
+          .swatch.selected { border-color: white; transform: scale(1.14); box-shadow: 0 0 16px rgba(255,255,255,0.7); }
+          .swatch-picker-wrap {
+            position: relative;
+            display: inline-flex; align-items: center; gap: 8px;
+            padding: 4px 11px 4px 5px;
+            border-radius: 999px;
+            background: rgba(255,255,255,0.10);
+            border: 2px solid rgba(255,255,255,0.28);
+            cursor: pointer;
+            margin: 0;
+            text-transform: none; letter-spacing: 0;
+            color: #FFFFFF; font-size: 12px; font-weight: 800;
+          }
+          .swatch-picker-wrap.selected { border-color: white; box-shadow: 0 0 16px rgba(255,255,255,0.6); }
+          .swatch-rainbow {
+            width: 30px; height: 30px; border-radius: 50%;
+            background: conic-gradient(#FF3B5C, #FF944D, #FFE047, #25E58C, #00D2FF, #9B6BFF, #FF3B5C);
+            display: flex; align-items: center; justify-content: center;
+            border: 2px solid rgba(255,255,255,0.7);
+          }
+          .swatch-rainbow-dot {
+            width: 14px; height: 14px; border-radius: 50%;
+            border: 2px solid #FFFFFF;
+            box-shadow: 0 0 6px rgba(0,0,0,0.6);
+          }
+          .swatch-picker-wrap input[type="color"] {
+            position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; border: none; padding: 0;
+          }
           .sig-wrap {
             background: #040840; border: 1.5px dashed rgba(130, 175, 255, 0.45);
             border-radius: 12px; overflow: hidden; position: relative;
@@ -1433,7 +1460,7 @@ public enum WebAssets {
             if (activeId === 'textAnsInput') draftAnswerText = activeEl.value;
 
             const screenKey = computeScreenKey(player);
-            if (!force && screenKey === lastRenderedScreenKey && (activeId === 'finalTextInput' || activeId === 'textAnsInput' || isInteractingWithSlider || recordingMode || (state && (state.phase === 'playerAnswering' || state.phase === 'board')))) {
+            if (!force && screenKey === lastRenderedScreenKey && (activeId === 'finalTextInput' || activeId === 'textAnsInput' || activeId === 'lobbyColorPicker' || activeId === 'joinColorPicker' || isInteractingWithSlider || recordingMode || (state && (state.phase === 'playerAnswering' || state.phase === 'board')))) {
               syncLiveElementsInPlace();
               return;
             }
@@ -1466,6 +1493,47 @@ public enum WebAssets {
             }
           }
 
+          function renderColorPickerHTML(activeHex, inputId) {
+            const isCustom = !colors.some(c => c.toLowerCase() === String(activeHex || '').toLowerCase());
+            return `
+              <div class="swatches">
+                ${colors.map(c => `<div class="swatch ${c.toLowerCase() === String(activeHex || '').toLowerCase() ? 'selected' : ''}" data-c="${c}" style="background:${c};box-shadow:0 0 10px ${c}66;"></div>`).join('')}
+                <label class="swatch-picker-wrap ${isCustom ? 'selected' : ''}" title="Pick any custom color">
+                  <span class="swatch-rainbow"><span class="swatch-rainbow-dot" id="${inputId}Dot" style="background:${escapeHtml(activeHex)};"></span></span>
+                  <span>Custom</span>
+                  <input type="color" id="${inputId}" value="${escapeHtml(activeHex)}">
+                </label>
+              </div>
+            `;
+          }
+
+          function bindColorPicker(container, inputId, onPicked) {
+            const apply = (hex) => {
+              myColor = hex;
+              localStorage.setItem('peril_player_color', myColor);
+              document.documentElement.style.setProperty('--accent', myColor);
+              const isPreset = colors.some(c => c.toLowerCase() === hex.toLowerCase());
+              container.querySelectorAll('.swatch').forEach(s => {
+                s.classList.toggle('selected', s.dataset.c.toLowerCase() === hex.toLowerCase());
+              });
+              const wrap = container.querySelector('.swatch-picker-wrap');
+              if (wrap) wrap.classList.toggle('selected', !isPreset);
+              const dot = document.getElementById(inputId + 'Dot');
+              if (dot) dot.style.background = hex;
+              const inp = document.getElementById(inputId);
+              if (inp && inp.value.toLowerCase() !== hex.toLowerCase()) inp.value = hex;
+              if (onPicked) onPicked(hex);
+            };
+            container.querySelectorAll('.swatch').forEach(el => {
+              el.onclick = () => { playPhoneBeep('click'); apply(el.dataset.c); };
+            });
+            const colorInp = document.getElementById(inputId);
+            if (colorInp) {
+              colorInp.oninput = (e) => apply(e.target.value);
+              colorInp.onchange = (e) => apply(e.target.value);
+            }
+          }
+
           function renderJoinScreen(container) {
             if (document.getElementById('joinForm')) {
               const errEl = document.getElementById('joinErr');
@@ -1474,7 +1542,7 @@ public enum WebAssets {
             }
             const codeVal = prefillCode || (state ? state.roomCode : '');
             container.innerHTML = `
-              <div class="card" id="joinForm">
+              <div class="card" id="joinForm" style="border-top:6px solid ${escapeHtml(myColor)};box-shadow:0 12px 30px rgba(0,0,0,0.45), 0 0 22px ${escapeHtml(myColor)}38;">
                 <h2 style="color:var(--gold);text-align:center;">Step Up to Your Podium</h2>
                 <p class="subtle">Your phone is your handheld studio buzzer, mic & voice board picker.</p>
                 <div id="joinErr" style="color:#FF7B89;font-size:13px;font-weight:700;text-align:center;margin-top:6px;">${lastError || ''}</div>
@@ -1482,10 +1550,8 @@ public enum WebAssets {
                 <input id="codeInput" type="text" maxlength="6" value="${escapeHtml(codeVal)}" placeholder="ABCD" style="text-transform:uppercase;letter-spacing:4px;text-align:center;">
                 <label>Contestant Name</label>
                 <input id="nameInput" type="text" maxlength="20" value="${escapeHtml(myName)}" placeholder="Enter your name">
-                <label>Podium Accent Color</label>
-                <div class="swatches">
-                  ${colors.map(c => `<div class="swatch ${c === myColor ? 'selected' : ''}" data-c="${c}" style="background:${c}"></div>`).join('')}
-                </div>
+                <label>Podium Highlight Color</label>
+                ${renderColorPickerHTML(myColor, 'joinColorPicker')}
                 <label>Sign Your Podium (Light-Pen)</label>
                 <div class="sig-wrap">
                   <canvas id="sigCanvas" width="380" height="110"></canvas>
@@ -1495,12 +1561,12 @@ public enum WebAssets {
                 <button class="btn btn-gold" id="joinBtn">Join the Game!</button>
               </div>
             `;
-            document.querySelectorAll('.swatch').forEach(el => {
-              el.onclick = () => {
-                myColor = el.dataset.c;
-                document.querySelectorAll('.swatch').forEach(s => s.classList.remove('selected'));
-                el.classList.add('selected');
-              };
+            bindColorPicker(container, 'joinColorPicker', (hex) => {
+              const form = document.getElementById('joinForm');
+              if (form) {
+                form.style.borderTopColor = hex;
+                form.style.boxShadow = `0 12px 30px rgba(0,0,0,0.45), 0 0 22px ${hex}38`;
+              }
             });
             initSignaturePad();
             document.getElementById('joinBtn').onclick = async () => {
@@ -1534,6 +1600,10 @@ public enum WebAssets {
           }
 
           function renderLobby(container, player) {
+            if (document.getElementById('lobbyColorPicker') && document.activeElement && document.activeElement.id === 'lobbyColorPicker') {
+              return;
+            }
+            const activeColor = player.colorHex || myColor;
             container.innerHTML = `
               <div class="card" style="text-align:center;">
                 <div style="font-size:44px;margin-bottom:6px;">🎙️</div>
@@ -1542,12 +1612,19 @@ public enum WebAssets {
                 <div style="margin-top:14px;">
                   <button class="btn btn-blue" id="testMicBtn">${micStream ? '✓ Studio Mic Ready' : 'Enable Microphone Now'}</button>
                 </div>
-                <p class="subtle" style="margin-top:12px;">${state.players.length} contestant${state.players.length === 1 ? '' : 's'} on stage</p>
+                <div style="margin-top:16px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.12);text-align:left;">
+                  <label style="margin-top:0;">Podium Highlight Color (Live on TV)</label>
+                  ${renderColorPickerHTML(activeColor, 'lobbyColorPicker')}
+                </div>
+                <p class="subtle" style="margin-top:14px;">${state.players.length} contestant${state.players.length === 1 ? '' : 's'} on stage</p>
               </div>
             `;
             document.getElementById('testMicBtn').onclick = async () => {
               try { await ensureMic(); playPhoneBeep('click'); render(true); } catch (e) { alert('Mic permission error: ' + e.message); }
             };
+            bindColorPicker(container, 'lobbyColorPicker', (hex) => {
+              send({ type: 'join', playerId: myPlayerId, roomCode: joinedRoomCode || state.roomCode, name: player.name, colorHex: hex, signatureDataURL: mySigDataURL });
+            });
           }
 
           function renderBoardPicker(container, player) {
@@ -2422,12 +2499,18 @@ public enum WebAssets {
               const deltaHTML = (showDelta && ac.lastAnsweredPlayerId === p.id)
                 ? `<div class="delta-badge ${ac.lastAwardedDelta >= 0 ? 'delta-pos' : 'delta-neg'}">${ac.lastAwardedDelta >= 0 ? '+' : ''}${money(ac.lastAwardedDelta)}</div>`
                 : '';
+              const pColor = esc(p.colorHex || '#F5B700');
+              const podStyle = isBuzz
+                ? `border-top:8px solid ${pColor};border-color:var(--green);background:linear-gradient(180deg, ${pColor}66 0%, #0D1992 42%, #060B4E 100%);`
+                : (isSel
+                    ? `border-top:8px solid ${pColor};border-color:var(--gold);background:linear-gradient(180deg, ${pColor}52 0%, #0D1992 42%, #060B4E 100%);box-shadow:0 0 22px ${pColor}77;`
+                    : `border-top:8px solid ${pColor};border-color:${pColor};background:linear-gradient(180deg, ${pColor}44 0%, #0D1992 42%, #060B4E 100%);box-shadow:0 0 18px ${pColor}66;`);
               return `
-                <div class="podium ${isSel ? 'selector' : ''} ${isBuzz ? 'buzzed' : ''}" style="border-top:5px solid ${esc(p.colorHex)};">
+                <div class="podium ${isSel ? 'selector' : ''} ${isBuzz ? 'buzzed' : ''}" style="${podStyle}">
                   ${deltaHTML}
-                  <div class="podium-score ${p.score < 0 ? 'neg' : ''}">${money(p.score)}</div>
+                  <div class="podium-score ${p.score < 0 ? 'neg' : ''}" style="border:1.5px solid ${pColor}88;">${money(p.score)}</div>
                   ${p.signatureDataURL ? `<img class="podium-sig" src="${p.signatureDataURL}" alt="">` : ''}
-                  <div class="podium-name">${esc(p.name)}${isSel ? ' 🎙️' : ''}</div>
+                  <div class="podium-name"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${pColor};box-shadow:0 0 8px ${pColor};margin-right:7px;vertical-align:middle;"></span>${esc(p.name)}${isSel ? ' 🎙️' : ''}</div>
                 </div>
               `;
             }).join('');

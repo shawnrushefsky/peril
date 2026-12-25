@@ -792,6 +792,7 @@ public struct TVBoardView: View {
 
                 HStack(spacing: 20 * scale) {
                     ForEach(Array(ranked.enumerated()), id: \.element.id) { idx, p in
+                        let pAccent = Color(hex: p.colorHex) ?? gold
                         VStack(spacing: 6 * scale) {
                             Text("#\(idx + 1) \(p.name)")
                                 .font(.system(size: 22 * scale, weight: .bold))
@@ -803,7 +804,19 @@ public struct TVBoardView: View {
                                 .foregroundStyle(.white.opacity(0.75))
                         }
                         .padding(16 * scale)
-                        .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 14 * scale))
+                        .background(
+                            LinearGradient(
+                                colors: [pAccent.opacity(0.32), Color.black.opacity(0.45)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            in: RoundedRectangle(cornerRadius: 14 * scale)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14 * scale)
+                                .stroke(pAccent, lineWidth: 2.5)
+                        )
+                        .shadow(color: pAccent.opacity(0.38), radius: 12 * scale)
                     }
                 }
             }
@@ -829,50 +842,68 @@ public struct TVBoardView: View {
                         && engine.activeClue?.lastAwardedDelta != nil
                     let deltaVal = engine.activeClue?.lastAwardedDelta ?? 0
 
-                    VStack(spacing: 5 * scale) {
-                        Text(formatMoney(player.score))
-                            .font(.system(size: 28 * scale, weight: .black, design: .monospaced))
-                            .foregroundStyle(player.score < 0 ? crimson : .white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 4 * scale)
-                            .background(Color(red: 0.01, green: 0.02, blue: 0.16), in: RoundedRectangle(cornerRadius: 8 * scale))
+                    VStack(spacing: 0) {
+                        // Prominent glowing podium highlight bar in player's chosen color
+                        Rectangle()
+                            .fill(accent)
+                            .frame(height: 7 * scale)
+                            .shadow(color: accent.opacity(0.95), radius: 8 * scale)
 
-                        if let sigImage = decodeSignatureImage(player.signatureDataURL) {
-                            Image(nsImage: sigImage)
-                                .resizable()
-                                .scaledToFit()
-                                .frame(height: 24 * scale)
-                        }
+                        VStack(spacing: 5 * scale) {
+                            Text(formatMoney(player.score))
+                                .font(.system(size: 28 * scale, weight: .black, design: .monospaced))
+                                .foregroundStyle(player.score < 0 ? crimson : .white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4 * scale)
+                                .background(Color(red: 0.01, green: 0.02, blue: 0.16), in: RoundedRectangle(cornerRadius: 8 * scale))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8 * scale)
+                                        .stroke(accent.opacity(0.6), lineWidth: 1.5)
+                                )
 
-                        HStack(spacing: 6 * scale) {
-                            Circle()
-                                .fill(player.isConnected ? emerald : Color.gray)
-                                .frame(width: 9 * scale, height: 9 * scale)
-                            Text(player.name)
-                                .font(.system(size: 18 * scale, weight: .black))
-                                .foregroundStyle(.white)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.72)
-                            if isSelector {
-                                Image(systemName: "mic.fill")
-                                    .font(.system(size: 14 * scale))
-                                    .foregroundStyle(gold)
+                            if let sigImage = decodeSignatureImage(player.signatureDataURL) {
+                                Image(nsImage: sigImage)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(height: 24 * scale)
+                            }
+
+                            HStack(spacing: 6 * scale) {
+                                Circle()
+                                    .fill(player.isConnected ? accent : Color.gray)
+                                    .frame(width: 10 * scale, height: 10 * scale)
+                                    .shadow(color: player.isConnected ? accent.opacity(0.9) : .clear, radius: 4 * scale)
+                                Text(player.name)
+                                    .font(.system(size: 18 * scale, weight: .black))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.72)
+                                if isSelector {
+                                    Image(systemName: "mic.fill")
+                                        .font(.system(size: 14 * scale))
+                                        .foregroundStyle(gold)
+                                }
                             }
                         }
+                        .padding(.horizontal, 10 * scale)
+                        .padding(.vertical, 8 * scale)
                     }
-                    .padding(10 * scale)
                     .frame(maxWidth: 280 * scale, maxHeight: height)
                     .background(
                         LinearGradient(
-                            colors: [Color(red: 0.05, green: 0.09, blue: 0.56), Color(red: 0.02, green: 0.04, blue: 0.30)],
+                            colors: [
+                                accent.opacity(isBuzzed ? 0.56 : (isSelector ? 0.42 : 0.30)),
+                                Color(red: 0.04, green: 0.08, blue: 0.48),
+                                Color(red: 0.02, green: 0.04, blue: 0.28)
+                            ],
                             startPoint: .top,
                             endPoint: .bottom
-                        ),
-                        in: RoundedRectangle(cornerRadius: 12 * scale)
+                        )
                     )
+                    .clipShape(RoundedRectangle(cornerRadius: 12 * scale))
                     .overlay(
                         RoundedRectangle(cornerRadius: 12 * scale)
-                            .stroke(isBuzzed ? emerald : (isSelector ? gold : accent.opacity(0.65)), lineWidth: isBuzzed ? 4 : (isSelector ? 3 : 2))
+                            .stroke(isBuzzed ? emerald : (isSelector ? gold : accent), lineWidth: isBuzzed ? 4.5 : (isSelector ? 3.5 : 2.8))
                     )
                     .overlay(alignment: .topTrailing) {
                         if showDelta {
@@ -887,7 +918,7 @@ public struct TVBoardView: View {
                                 .transition(.scale.combined(with: .opacity))
                         }
                     }
-                    .shadow(color: isBuzzed ? emerald.opacity(0.85) : (isSelector ? gold.opacity(0.45) : .clear), radius: 14)
+                    .shadow(color: isBuzzed ? emerald.opacity(0.88) : (isSelector ? gold.opacity(0.55) : accent.opacity(0.55)), radius: isBuzzed ? 18 : 13)
                     .offset(y: isBuzzed ? -6 : 0)
                 }
             }

@@ -408,10 +408,10 @@ public struct HostDashboardView: View {
         let isAnswering = engine.activeClue?.activeBuzzerPlayerId == p.id && engine.phase == .playerAnswering
 
         return HStack(spacing: 10) {
-            RoundedRectangle(cornerRadius: 3)
+            RoundedRectangle(cornerRadius: 4)
                 .fill(accent)
-                .frame(width: 4, height: 36)
-                .shadow(color: accent.opacity(0.8), radius: 4)
+                .frame(width: 6, height: 38)
+                .shadow(color: accent.opacity(0.95), radius: 6)
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
@@ -467,12 +467,22 @@ public struct HostDashboardView: View {
         .padding(.vertical, 7)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(isAnswering ? emerald.opacity(0.14) : Color.black.opacity(0.28))
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            accent.opacity(isAnswering ? 0.30 : 0.16),
+                            Color.black.opacity(0.32)
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
         )
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(isAnswering ? emerald : (hasControl ? gold.opacity(0.55) : Color.white.opacity(0.08)), lineWidth: isAnswering ? 1.5 : 1)
+                .stroke(isAnswering ? emerald : (hasControl ? gold : accent.opacity(0.75)), lineWidth: isAnswering ? 2 : 1.5)
         )
+        .shadow(color: accent.opacity(0.25), radius: 6, y: 2)
     }
 
     // MARK: - Right Main Console (Lobby Picker OR Live Director Desk)
