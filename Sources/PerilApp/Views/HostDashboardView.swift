@@ -11,6 +11,7 @@ public struct HostDashboardView: View {
 
     @State private var showSettings = false
     @State private var showHostStudio = false
+    @State private var showHostRemotePopover = false
     @State private var showGenerator = false
     @State private var showOpenTrivia = false
     @State private var copiedToast: String?
@@ -289,6 +290,50 @@ public struct HostDashboardView: View {
             .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.16), lineWidth: 1))
             .help("Route host voice & sound effects via AirPlay to Apple TV / HomePod")
+
+            Button {
+                showHostRemotePopover.toggle()
+            } label: {
+                Label("Remote", systemImage: "iphone.gen3.radiowaves.left.and.right")
+            }
+            .buttonStyle(StudioGlassButtonStyle(accent: StudioPalette.cyanGlow))
+            .help("Scan QR code to open the Phone Host Remote (/host) on the couch")
+            .popover(isPresented: $showHostRemotePopover, arrowEdge: .bottom) {
+                VStack(spacing: 12) {
+                    Text("COUCH HOST REMOTE")
+                        .font(.system(size: 14, weight: .black, design: .rounded))
+                        .tracking(1.4)
+                        .foregroundStyle(gold)
+                    Text("Scan on your phone to control Try Again, Overrides, Open Buzzers, Speed & Spoiler-Safe Answer Peek from the couch.")
+                        .font(.caption)
+                        .foregroundStyle(softText.opacity(0.9))
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                    QRCodeView(urlString: engine.hostRemoteURL, size: 170)
+                    Text(engine.hostRemoteURL)
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(gold)
+                        .textSelection(.enabled)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        Button("Copy /host URL") {
+                            copyToPasteboard(engine.hostRemoteURL, label: "Copied Host Remote URL!")
+                        }
+                        .buttonStyle(StudioGlassButtonStyle(accent: gold))
+                        Button("Open") {
+                            if let url = URL(string: engine.hostRemoteURL) {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                        .buttonStyle(StudioGlassButtonStyle())
+                    }
+                }
+                .padding(16)
+                .frame(width: 280)
+                .background(StudioPalette.panelBgElevated)
+                .preferredColorScheme(.dark)
+            }
 
             Button {
                 showHostStudio = true

@@ -1361,6 +1361,35 @@ final class PerilEngineTests: XCTestCase {
     }
 
     @MainActor
+    func testHostRemoteHTMLAndSpoilerSafeSecretAnswer() throws {
+        let html = WebAssets.hostRemoteHTML()
+        XCTAssertTrue(html.contains("PERIL! HOST REMOTE"))
+        XCTAssertTrue(html.contains("host_subscribe"))
+        XCTAssertTrue(html.contains("retry_last_answer"))
+        XCTAssertTrue(html.contains("peek_answer"))
+
+        let settings = SettingsStore(persistToDisk: false)
+        settings.hostVoiceEnabled = false
+        settings.soundEffectsEnabled = false
+        let board = BundledBoards.openingNightBoard()
+        let engine = GameEngine(
+            settings: settings,
+            initialBoard: board,
+            sfx: SoundEffectsEngine(customSoundsDirectory: nil)
+        )
+        let p1 = try engine.registerOrReconnectPlayer(existingId: nil, name: "Host", colorHex: nil, signatureDataURL: nil).get()
+        engine.startGame()
+        engine.skipRoundIntro()
+        engine.selectClue(categoryIndex: 0, clueIndex: 0, byPlayerId: p1.id)
+
+        let expectedAns = board.singleRound[0].clues[0].answer
+        // Public snapshot must NOT leak the unrevealed answer during clueReading!
+        XCTAssertNil(engine.makePublicSnapshot().activeClue?.revealedAnswer)
+        // Authenticated host remote peek helper returns the canonical answer on demand
+        XCTAssertEqual(engine.hostSecretAnswerText(), "What is \(expectedAns)?")
+    }
+
+    @MainActor
     func testCaptureReadmeScreenshotsIfRequested() async throws {
         guard ProcessInfo.processInfo.environment["PERIL_CAPTURE_SCREENSHOTS"] == "1" else { return }
 

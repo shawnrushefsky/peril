@@ -31,6 +31,7 @@ public final class GameEngine: ObservableObject {
     @Published public var joinURL: String = "http://localhost:8080"
     @Published public var httpsJoinURL: String?
     @Published public var tvWebURL: String = "http://localhost:8080/tv"
+    @Published public var hostRemoteURL: String = "http://localhost:8080/host"
 
     // MARK: - Dependencies
 
@@ -1843,6 +1844,20 @@ public final class GameEngine: ObservableObject {
         enterBoardPhase(announceSelector: false)
     }
 
+    /// Returns the canonical answer for the active clue or Final Peril — ONLY for authenticated Host Remote peek requests.
+    public func hostSecretAnswerText() -> String? {
+        if let ctx = activeClue {
+            return "What is \(ctx.clue.answer)?"
+        }
+        if let prev = lastCompletedClue {
+            return "What is \(prev.clue.answer)?"
+        }
+        if let fc = finalContext {
+            return "What is \(fc.answer)?"
+        }
+        return nil
+    }
+
     public func hostAdjustScore(playerId: String, delta: Int) {
         guard let idx = players.firstIndex(where: { $0.id == playerId }) else { return }
         players[idx].score += delta
@@ -2319,7 +2334,9 @@ public final class GameEngine: ObservableObject {
             hostSpeechSpeed: settings.voiceSpeed,
             isProcessingVoice: isProcessingVoiceCommand,
             voiceRetryNonce: voiceRetryNonce,
-            tournament: tournament
+            tournament: tournament,
+            canRetryLastClue: (activeClue?.activeBuzzerPlayerId != nil || activeClue?.lastAnsweredPlayerId != nil || lastCompletedClue?.lastAnsweredPlayerId != nil),
+            lastCompletedPlayerName: player(id: activeClue?.lastAnsweredPlayerId ?? activeClue?.activeBuzzerPlayerId ?? lastCompletedClue?.lastAnsweredPlayerId)?.name
         )
     }
 

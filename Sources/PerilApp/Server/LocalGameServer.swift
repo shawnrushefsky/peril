@@ -119,13 +119,16 @@ public final class LocalGameServer: ObservableObject {
         if !custom.isEmpty {
             engine.joinURL = "\(custom)/?code=\(code)"
             engine.httpsJoinURL = custom.hasPrefix("https://") ? "\(custom)/?code=\(code)" : nil
+            engine.hostRemoteURL = "\(custom)/host?code=\(code)"
         } else if let httpsPort = activeHTTPSPort, tlsEnabled {
             let httpsBase = "https://\(lanIP):\(httpsPort)"
             engine.httpsJoinURL = "\(httpsBase)/?code=\(code)"
             engine.joinURL = "\(httpsBase)/?code=\(code)"
+            engine.hostRemoteURL = "\(httpsBase)/host?code=\(code)"
         } else {
             engine.httpsJoinURL = nil
             engine.joinURL = "http://\(lanIP):\(activeHTTPPort)/?code=\(code)"
+            engine.hostRemoteURL = "http://\(lanIP):\(activeHTTPPort)/host?code=\(code)"
         }
         engine.tvWebURL = "http://\(lanIP):\(activeHTTPPort)/tv"
     }
@@ -249,6 +252,11 @@ public final class LocalGameServer: ObservableObject {
             conn.sendHTTPResponse(contentType: "text/html; charset=utf-8", body: Data(html.utf8))
             return
         }
+        if path == "/host" || path == "/host.html" {
+            let html = WebAssets.hostRemoteHTML()
+            conn.sendHTTPResponse(contentType: "text/html; charset=utf-8", body: Data(html.utf8))
+            return
+        }
         if path == "/health" {
             conn.sendHTTPResponse(contentType: "application/json", body: Data("{\"ok\":true,\"app\":\"Peril\"}".utf8))
             return
@@ -340,8 +348,76 @@ public final class LocalGameServer: ObservableObject {
             switch msg.type {
             case "tv_subscribe":
                 conn.isTVClient = true
-                let env = ServerEnvelope(type: "state", snapshot: self.engine.makePublicSnapshot(), playerId: nil, error: nil, lockoutMs: nil, sfx: nil, audioURL: nil)
+                let env = ServerEnvelope(type: "state", snapshot: self.engine.makePublicSnapshot())
                 if let json = Self.encodeJSON(env) { conn.sendWebSocketText(json) }
+
+            case "host_subscribe":
+                let code = msg.roomCode?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() ?? ""
+                guard code == self.engine.roomCode else {
+                    let errEnv = ServerEnvelope(type: "error", error: "Enter the active 4-letter Room Code (\(self.engine.roomCode)) to unlock Host Remote.")
+                    if let json = Self.encodeJSON(errEnv) { conn.sendWebSocketText(json) }
+                    return
+                }
+                conn.isHostClient = true
+                let env = ServerEnvelope(type: "host_authed", snapshot: self.engine.makePublicSnapshot())
+                if let json = Self.encodeJSON(env) { conn.sendWebSocketText(json) }
+
+            case "host_action":
+                guard conn.isHostClient else {
+                    let errEnv = ServerEnvelope(type: "error", error: "Host Remote session not authenticated.")
+                    if let json = Self.encodeJSON(errEnv) { conn.sendWebSocketText(json) }
+                    return
+                }
+                switch msg.action ?? "" {
+                case "start_game":
+                    self.engine.startGame()
+                case "start_next_tournament_game":
+                    self.engine.startNextTournamentGame()
+                case "skip_intro":
+                    self.engine.skipRoundIntro()
+                case "open_buzzers":
+                    self.engine.hostForceOpenBuzzers()
+                case "retry_last_answer":
+                    self.engine.hostRetryLastAnswer(playerId: msg.playerId)
+                case "override_accept":
+                    self.engine.hostOverrideLastVerdict(accept: true)
+                case "override_reject":
+                    self.engine.hostOverrideLastVerdict(accept: false)
+                case "reread_clue":
+                    self.engine.hostRereadClue()
+                case "replay_clue_audio":
+                    self.engine.hostReplayClueAudio()
+                case "return_to_board":
+                    self.engine.hostReturnToBoard()
+                case "start_final_clue":
+                    self.engine.startFinalPerilClue()
+                case "reveal_next_final":
+                    self.engine.revealNextFinalPlayer()
+                case "select_clue":
+                    if let c = msg.categoryIndex, let q = msg.clueIndex {
+                        self.engine.selectClue(categoryIndex: c, clueIndex: q)
+                    }
+                case "give_control":
+                    if let pid = msg.playerId {
+                        self.engine.hostGiveBoardControl(toPlayerId: pid)
+                    }
+                case "adjust_score":
+                    if let pid = msg.playerId, let d = msg.delta {
+                        self.engine.hostAdjustScore(playerId: pid, delta: d)
+                    }
+                case "set_speed":
+                    if let s = msg.speed {
+                        self.engine.updateHostSpeechSpeed(s)
+                    }
+                case "toggle_lobby_music":
+                    self.engine.toggleLobbyMusic()
+                case "peek_answer":
+                    let ans = self.engine.hostSecretAnswerText() ?? "No active clue."
+                    let env = ServerEnvelope(type: "host_answer", secretAnswer: ans)
+                    if let json = Self.encodeJSON(env) { conn.sendWebSocketText(json) }
+                default:
+                    break
+                }
 
             case "join":
                 if let code = msg.roomCode?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),

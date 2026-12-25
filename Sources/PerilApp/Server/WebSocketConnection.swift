@@ -12,6 +12,7 @@ public final class ClientConnection: @unchecked Sendable {
     private let metaLock = NSLock()
     private var _boundPlayerId: String?
     private var _isTVClient: Bool = false
+    private var _isHostClient: Bool = false
 
     public var boundPlayerId: String? {
         get { metaLock.lock(); defer { metaLock.unlock() }; return _boundPlayerId }
@@ -21,6 +22,11 @@ public final class ClientConnection: @unchecked Sendable {
     public var isTVClient: Bool {
         get { metaLock.lock(); defer { metaLock.unlock() }; return _isTVClient }
         set { metaLock.lock(); _isTVClient = newValue; metaLock.unlock() }
+    }
+
+    public var isHostClient: Bool {
+        get { metaLock.lock(); defer { metaLock.unlock() }; return _isHostClient }
+        set { metaLock.lock(); _isHostClient = newValue; metaLock.unlock() }
     }
 
     private let queue: DispatchQueue

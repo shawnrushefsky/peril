@@ -2573,4 +2573,427 @@ public enum WebAssets {
         </html>
         """#
     }
+
+    // MARK: - Couch Phone Host Remote (/host)
+
+    public static func hostRemoteHTML() -> String {
+        #"""
+        <!DOCTYPE html>
+        <html lang="en">
+        <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+        <meta name="apple-mobile-web-app-capable" content="yes">
+        <title>PERIL! — Host Remote</title>
+        <style>
+          :root {
+            --bg-top: #040836;
+            --bg-bot: #091378;
+            --card: rgba(8, 16, 84, 0.90);
+            --gold: #FFCC00;
+            --gold-bright: #FFE76B;
+            --green: #16D67D;
+            --red: #FF4757;
+            --cyan: #00D2FF;
+            --text: #FFFFFF;
+            --muted: #B6C5F8;
+          }
+          * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+          html, body {
+            margin: 0; padding: 0; min-height: 100%;
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+            background: radial-gradient(circle at top center, #1322A6 0%, var(--bg-top) 75%);
+            color: var(--text);
+          }
+          .app {
+            max-width: 520px; margin: 0 auto; min-height: 100dvh;
+            padding: max(12px, env(safe-area-inset-top)) 14px max(24px, env(safe-area-inset-bottom));
+            display: flex; flex-direction: column; gap: 12px;
+          }
+          .hdr {
+            background: linear-gradient(180deg, #132294 0%, #070E4F 100%);
+            border: 2px solid rgba(255, 204, 0, 0.55);
+            border-radius: 16px; padding: 12px 14px;
+            display: flex; align-items: center; justify-content: space-between; gap: 10px;
+            box-shadow: 0 10px 26px rgba(0,0,0,0.5);
+          }
+          .brand { font-weight: 900; letter-spacing: 2px; font-size: 16px; color: var(--gold); }
+          .pill {
+            font-size: 11px; font-weight: 900; letter-spacing: 0.8px; text-transform: uppercase;
+            padding: 4px 10px; border-radius: 999px;
+            background: rgba(255,255,255,0.12); color: #FFE885;
+            border: 1px solid rgba(255,204,0,0.4);
+          }
+          .card {
+            background: var(--card); border: 1.5px solid rgba(255,255,255,0.16);
+            border-radius: 16px; padding: 14px;
+            box-shadow: 0 10px 24px rgba(0,0,0,0.42);
+          }
+          .sec-title {
+            font-size: 11px; font-weight: 900; letter-spacing: 1.3px;
+            text-transform: uppercase; color: var(--gold); margin-bottom: 10px;
+          }
+          .btn {
+            width: 100%; border: none; border-radius: 13px; padding: 14px 14px;
+            font-size: 15px; font-weight: 900; cursor: pointer;
+            display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+            transition: transform 0.08s ease, opacity 0.15s ease;
+          }
+          .btn:active { transform: scale(0.97); }
+          .btn:disabled { opacity: 0.42; cursor: default; }
+          .btn-gold { background: linear-gradient(180deg, #FFE055 0%, #E6A400 100%); color: #06093A; box-shadow: 0 6px 18px rgba(255,204,0,0.32); }
+          .btn-green { background: linear-gradient(180deg, #25E58C 0%, #0EAE62 100%); color: #032615; }
+          .btn-red { background: linear-gradient(180deg, #FF6673 0%, #C72336 100%); color: #FFFFFF; }
+          .btn-glass { background: rgba(255,255,255,0.10); color: #FFFFFF; border: 1.5px solid rgba(255,255,255,0.22); }
+          .btn-sm { padding: 10px 10px; font-size: 13px; border-radius: 10px; }
+          .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+          .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+          .speed-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+          .speed-btn {
+            background: rgba(255,255,255,0.09); border: 1.5px solid rgba(255,255,255,0.18);
+            color: #DCE6FF; font-weight: 900; font-size: 13px; padding: 9px 4px;
+            border-radius: 10px; cursor: pointer;
+          }
+          .speed-btn.active { background: var(--gold); color: #06093A; border-color: #FFF; }
+          .banner {
+            background: rgba(0,0,0,0.34); border: 1px solid rgba(255,204,0,0.32);
+            border-radius: 12px; padding: 10px 12px; font-size: 13px; font-weight: 700;
+            color: #FFF2B2; text-align: center; line-height: 1.35;
+          }
+          .secret-box {
+            margin-top: 10px; background: rgba(22, 214, 125, 0.14);
+            border: 1.5px solid rgba(22, 214, 125, 0.7);
+            border-radius: 12px; padding: 11px 12px;
+            font-size: 15px; font-weight: 900; color: #8CFFC8; text-align: center;
+          }
+          .p-row {
+            display: flex; align-items: center; gap: 8px; padding: 9px 10px;
+            border-radius: 12px; background: rgba(0,0,0,0.28);
+            border: 1.5px solid rgba(255,255,255,0.14); margin-bottom: 8px;
+          }
+          .p-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+          .p-info { flex: 1; min-width: 0; }
+          .p-name { font-size: 14px; font-weight: 900; }
+          .p-score { font-size: 13px; font-weight: 800; color: var(--gold); font-variant-numeric: tabular-nums; }
+          .p-btns { display: flex; gap: 5px; }
+          .mini-btn {
+            border: 1px solid rgba(255,255,255,0.22); background: rgba(255,255,255,0.10);
+            color: #FFF; font-weight: 800; font-size: 12px; padding: 6px 8px;
+            border-radius: 8px; cursor: pointer;
+          }
+          .mini-btn.active { background: rgba(255,204,0,0.26); border-color: var(--gold); color: var(--gold); }
+          .cat-block { margin-bottom: 8px; }
+          .cat-name { font-size: 11px; font-weight: 900; color: var(--gold); margin-bottom: 4px; text-transform: uppercase; }
+          .val-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; }
+          .val-btn {
+            background: linear-gradient(180deg, #1020D4 0%, #070E8C 100%);
+            border: 1.5px solid rgba(255,204,0,0.45); color: var(--gold);
+            font-weight: 900; font-size: 12px; padding: 9px 2px; border-radius: 8px; cursor: pointer;
+          }
+          .val-btn:disabled { opacity: 0.22; border-color: transparent; }
+          input[type="text"] {
+            width: 100%; padding: 14px; border-radius: 12px;
+            border: 1.5px solid rgba(255,255,255,0.25); background: rgba(4,7,46,0.9);
+            color: #FFF; font-size: 20px; font-weight: 900; letter-spacing: 5px;
+            text-transform: uppercase; text-align: center; outline: none;
+          }
+          .subtle { color: var(--muted); font-size: 12px; line-height: 1.35; }
+        </style>
+        </head>
+        <body>
+        <div class="app">
+          <div class="hdr">
+            <div>
+              <div class="brand">PERIL! HOST REMOTE</div>
+              <div class="subtle" id="subHdr">Connecting...</div>
+            </div>
+            <div class="pill" id="phasePill">SYNC</div>
+          </div>
+          <div id="content"></div>
+        </div>
+
+        <script>
+        (() => {
+          const qs = new URLSearchParams(location.search);
+          let roomCode = (qs.get('code') || localStorage.getItem('peril_host_code') || '').trim().toUpperCase();
+          let ws = null;
+          let state = null;
+          let authed = false;
+          let lastError = null;
+          let peekedAnswer = null;
+          let lastClueKey = '';
+          let showMiniBoard = false;
+
+          function esc(s) { return String(s || '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
+          function money(n) { return (n < 0 ? '-$' : '$') + Math.abs(n).toLocaleString(); }
+
+          function send(obj) {
+            if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
+          }
+          function act(action, extra = {}) {
+            if (navigator.vibrate) navigator.vibrate(20);
+            send({ type: 'host_action', action, ...extra });
+          }
+
+          function connect() {
+            const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+            ws = new WebSocket(`${proto}//${location.host}/ws`);
+            ws.onopen = () => {
+              if (roomCode) send({ type: 'host_subscribe', roomCode });
+              render();
+            };
+            ws.onmessage = (ev) => {
+              try {
+                const msg = JSON.parse(ev.data);
+                if (msg.type === 'host_authed') {
+                  authed = true;
+                  lastError = null;
+                  localStorage.setItem('peril_host_code', roomCode);
+                }
+                if (msg.type === 'error') {
+                  lastError = msg.error;
+                }
+                if (msg.type === 'host_answer') {
+                  peekedAnswer = msg.secretAnswer || null;
+                }
+                if (msg.snapshot) {
+                  const ac = msg.snapshot.activeClue;
+                  const newKey = ac ? `${ac.categoryTitle}|${ac.value}|${ac.prompt}` : (msg.snapshot.finalState ? `FINAL|${msg.snapshot.finalState.category}` : '');
+                  if (newKey !== lastClueKey) {
+                    lastClueKey = newKey;
+                    peekedAnswer = null; // Auto-hide spoiler whenever clue changes!
+                  }
+                  state = msg.snapshot;
+                }
+                render();
+              } catch (e) { console.error(e); }
+            };
+            ws.onclose = () => {
+              setTimeout(connect, 1500);
+              render();
+            };
+          }
+
+          function tournamentCum(p) {
+            if (!state || !state.tournament) return p.score;
+            const t = state.tournament;
+            const prior = ((t.gameScoresByPlayerId && t.gameScoresByPlayerId[p.id]) || []).reduce((a, b) => a + b, 0);
+            return t.hasRecordedCurrentGame ? prior : (prior + p.score);
+          }
+
+          function render() {
+            const sub = document.getElementById('subHdr');
+            const pill = document.getElementById('phasePill');
+            const root = document.getElementById('content');
+
+            if (!authed) {
+              sub.textContent = (!ws || ws.readyState !== WebSocket.OPEN) ? 'Connecting to studio...' : 'Enter Room Code';
+              pill.textContent = 'LOCKED';
+              root.innerHTML = `
+                <div class="card" style="text-align:center;">
+                  <div class="sec-title">Unlock Couch Host Remote</div>
+                  <p class="subtle" style="margin:0 0 12px;">Enter the 4-letter Room Code shown on the TV to control gameplay from your phone.</p>
+                  ${lastError ? `<div style="color:#FF7B89;font-size:13px;font-weight:800;margin-bottom:10px;">${esc(lastError)}</div>` : ''}
+                  <input type="text" id="hostCodeInput" maxlength="6" value="${esc(roomCode)}" placeholder="ABCD">
+                  <div style="height:12px;"></div>
+                  <button class="btn btn-gold" id="unlockBtn">Unlock Host Remote</button>
+                </div>
+              `;
+              const inp = document.getElementById('hostCodeInput');
+              const submit = () => {
+                roomCode = inp.value.trim().toUpperCase();
+                if (!roomCode) return;
+                send({ type: 'host_subscribe', roomCode });
+              };
+              document.getElementById('unlockBtn').onclick = submit;
+              inp.onkeydown = (e) => { if (e.key === 'Enter') submit(); };
+              return;
+            }
+
+            if (!state) {
+              root.innerHTML = `<div class="card"><div class="subtle">Syncing studio state...</div></div>`;
+              return;
+            }
+
+            const t = state.tournament;
+            const ac = state.activeClue;
+            const phase = state.phase;
+            const roundLabel = state.round === 'double' ? 'DOUBLE' : state.round === 'final' ? 'FINAL' : 'SINGLE';
+            sub.textContent = `Room ${state.roomCode} • ${state.boardTitle}` + (t ? ` • 🏆 G${t.currentGameNumber}/${t.totalGames}` : '');
+            pill.textContent = `${roundLabel} • ${phase.replace(/([A-Z])/g, ' $1').toUpperCase()}`;
+
+            // Primary contextual controls
+            let heroHTML = '';
+            if (phase === 'lobby') {
+              heroHTML = `
+                <button class="btn btn-gold" data-act="start_game" ${state.players.length === 0 ? 'disabled' : ''}>▶ Start Game (${state.players.length} Player${state.players.length === 1 ? '' : 's'})</button>
+                <div style="height:8px;"></div>
+                <button class="btn btn-glass btn-sm" data-act="toggle_lobby_music">🎵 Toggle Lobby Music</button>
+              `;
+            } else if (phase === 'roundIntro') {
+              heroHTML = `<button class="btn btn-gold" data-act="skip_intro">⏭ Skip Category Intro</button>`;
+            } else if (phase === 'clueReading' || phase === 'reboundPause') {
+              heroHTML = `
+                <button class="btn btn-green" data-act="open_buzzers">⚡ Open Buzzers Now</button>
+                <div style="height:8px;"></div>
+                <div class="grid2">
+                  <button class="btn btn-glass btn-sm" data-act="reread_clue">🔊 Re-read Clue</button>
+                  <button class="btn btn-glass btn-sm" data-act="return_to_board">📋 Return to Board</button>
+                </div>
+              `;
+            } else if (phase === 'buzzersOpen') {
+              heroHTML = `
+                <div class="grid2">
+                  <button class="btn btn-glass btn-sm" data-act="reread_clue">🔊 Re-read Clue</button>
+                  <button class="btn btn-glass btn-sm" data-act="return_to_board">📋 Skip / Board</button>
+                </div>
+              `;
+            } else if (phase === 'playerAnswering' || phase === 'judging' || phase === 'clueResult') {
+              const who = state.lastCompletedPlayerName || 'Player';
+              heroHTML = `
+                <button class="btn btn-gold" data-act="retry_last_answer">🔄 Try Again — Reopen ${esc(who)}'s Mic</button>
+                <div style="height:8px;"></div>
+                <div class="grid2">
+                  <button class="btn btn-green btn-sm" data-act="override_accept">✓ Credit Correct</button>
+                  <button class="btn btn-red btn-sm" data-act="override_reject">✕ Rule Incorrect</button>
+                </div>
+                <div style="height:8px;"></div>
+                <div class="grid2">
+                  <button class="btn btn-glass btn-sm" data-act="reread_clue">🔊 Re-read</button>
+                  <button class="btn btn-glass btn-sm" data-act="return_to_board">📋 Board</button>
+                </div>
+              `;
+            } else if (phase === 'board') {
+              const retryStrip = state.canRetryLastClue
+                ? `
+                  <div class="grid2" style="margin-bottom:8px;">
+                    <button class="btn btn-gold btn-sm" data-act="retry_last_answer">🔄 Try Again (${esc(state.lastCompletedPlayerName || 'Last')})</button>
+                    <button class="btn btn-green btn-sm" data-act="override_accept">✓ Credit Correct</button>
+                  </div>
+                `
+                : '';
+              heroHTML = `
+                ${retryStrip}
+                <button class="btn btn-glass btn-sm" id="toggleBoardBtn">${showMiniBoard ? '▲ Hide Mini-Board' : '▼ Tap to Pick a Clue on Board'}</button>
+              `;
+            } else if (phase === 'finalCategoryWager') {
+              heroHTML = `<button class="btn btn-gold" data-act="start_final_clue">▶ Start Final Peril Clue Now</button>`;
+            } else if (phase === 'finalReveal') {
+              heroHTML = `<button class="btn btn-gold" data-act="reveal_next_final">▶ Reveal Next Contestant</button>`;
+            } else if (phase === 'gameOver') {
+              if (t && !t.isComplete) {
+                heroHTML = `<button class="btn btn-gold" data-act="start_next_tournament_game">🏆 Start Game ${t.currentGameNumber + 1} of ${t.totalGames}</button>`;
+              } else {
+                heroHTML = `<div class="subtle" style="text-align:center;">Game complete! Use Mac console to pick the next board.</div>`;
+              }
+            }
+
+            // Active clue spoiler-safe peek + musical replay
+            const hasClueOrFinal = !!(ac || state.finalState || state.canRetryLastClue);
+            const mediaAudioBtn = (ac && ac.mediaKind === 'audio')
+              ? `<button class="btn btn-glass btn-sm" data-act="replay_clue_audio" style="margin-top:8px;">🎵 Replay Musical Clue</button>`
+              : '';
+            const peekHTML = hasClueOrFinal
+              ? `
+                <button class="btn btn-glass btn-sm" id="peekBtn" style="margin-top:8px;">${peekedAnswer ? '🙈 Hide Secret Answer' : '👁️ Peek Secret Answer (Spoiler Shield)'}</button>
+                ${peekedAnswer ? `<div class="secret-box">${esc(peekedAnswer)}</div>` : ''}
+                ${mediaAudioBtn}
+              `
+              : '';
+
+            // Mini-board HTML (when toggled on board phase)
+            const miniBoardHTML = (phase === 'board' && showMiniBoard)
+              ? `<div class="card"><div class="sec-title">Tap Any Open Clue</div>${(state.categories || []).map(cat => `
+                  <div class="cat-block">
+                    <div class="cat-name">${esc(cat.title)}</div>
+                    <div class="val-row">
+                      ${cat.clues.map(q => `<button class="val-btn" ${q.isUsed ? 'disabled' : ''} data-c="${cat.index}" data-q="${q.index}">${q.isUsed ? '—' : '$' + q.value}</button>`).join('')}
+                    </div>
+                  </div>
+                `).join('')}</div>`
+              : '';
+
+            // Delivery speed pills
+            const speeds = [0.9, 1.0, 1.1, 1.2, 1.3];
+            const curSpeed = state.hostSpeechSpeed || 1.0;
+
+            // Player podium controls
+            const playersHTML = (state.players || []).map(p => {
+              const isSel = state.selectingPlayerId === p.id;
+              const totStr = t ? ` • Tot ${money(tournamentCum(p))}` : '';
+              return `
+                <div class="p-row" style="border-left:5px solid ${esc(p.colorHex || '#FFCC00')};">
+                  <div class="p-dot" style="background:${esc(p.colorHex || '#FFCC00')};"></div>
+                  <div class="p-info">
+                    <div class="p-name">${esc(p.name)}</div>
+                    <div class="p-score">${money(p.score)}${totStr}</div>
+                  </div>
+                  <div class="p-btns">
+                    <button class="mini-btn ${isSel ? 'active' : ''}" data-ctrl="${esc(p.id)}" title="Give Board Control">🎙️</button>
+                    <button class="mini-btn" data-adj="${esc(p.id)}" data-d="-200">-200</button>
+                    <button class="mini-btn" data-adj="${esc(p.id)}" data-d="200">+200</button>
+                  </div>
+                </div>
+              `;
+            }).join('') || `<div class="subtle">No players joined yet.</div>`;
+
+            root.innerHTML = `
+              ${state.hostBannerText ? `<div class="banner">${esc(state.hostBannerText)}</div>` : ''}
+              <div class="card">
+                <div class="sec-title">Live Director Controls</div>
+                ${heroHTML}
+                ${peekHTML}
+              </div>
+              ${miniBoardHTML}
+              <div class="card">
+                <div class="sec-title">Host Delivery Speed (${curSpeed.toFixed(2)}×)</div>
+                <div class="speed-row">
+                  ${speeds.map(sp => `<button class="speed-btn ${Math.abs(curSpeed - sp) < 0.03 ? 'active' : ''}" data-spd="${sp}">${sp.toFixed(1)}×</button>`).join('')}
+                </div>
+              </div>
+              <div class="card">
+                <div class="sec-title">Contestant Podiums</div>
+                ${playersHTML}
+              </div>
+            `;
+
+            root.querySelectorAll('[data-act]').forEach(el => {
+              el.onclick = () => act(el.dataset.act);
+            });
+            const peekBtn = document.getElementById('peekBtn');
+            if (peekBtn) {
+              peekBtn.onclick = () => {
+                if (peekedAnswer) { peekedAnswer = null; render(); }
+                else act('peek_answer');
+              };
+            }
+            const toggleBoardBtn = document.getElementById('toggleBoardBtn');
+            if (toggleBoardBtn) {
+              toggleBoardBtn.onclick = () => { showMiniBoard = !showMiniBoard; render(); };
+            }
+            root.querySelectorAll('.val-btn:not(:disabled)').forEach(btn => {
+              btn.onclick = () => {
+                showMiniBoard = false;
+                act('select_clue', { categoryIndex: Number(btn.dataset.c), clueIndex: Number(btn.dataset.q) });
+              };
+            });
+            root.querySelectorAll('[data-spd]').forEach(btn => {
+              btn.onclick = () => act('set_speed', { speed: Number(btn.dataset.spd) });
+            });
+            root.querySelectorAll('[data-ctrl]').forEach(btn => {
+              btn.onclick = () => act('give_control', { playerId: btn.dataset.ctrl });
+            });
+            root.querySelectorAll('[data-adj]').forEach(btn => {
+              btn.onclick = () => act('adjust_score', { playerId: btn.dataset.adj, delta: Number(btn.dataset.d) });
+            });
+          }
+
+          connect();
+          render();
+        })();
+        </script>
+        </body>
+        </html>
+        """#
+    }
 }

@@ -223,12 +223,15 @@ public struct PublicGameSnapshot: Codable, Sendable, Equatable {
     public let isProcessingVoice: Bool
     public let voiceRetryNonce: Int
     public let tournament: TournamentState?
+    public let canRetryLastClue: Bool
+    public let lastCompletedPlayerName: String?
 }
 
 // MARK: - Client -> Server WebSocket Messages
 
 public struct ClientMessage: Codable, Sendable {
     public let type: String
+    public let action: String?
     public let playerId: String?
     public let roomCode: String?
     public let name: String?
@@ -237,6 +240,8 @@ public struct ClientMessage: Codable, Sendable {
     public let categoryIndex: Int?
     public let clueIndex: Int?
     public let wager: Int?
+    public let delta: Int?
+    public let speed: Double?
     public let textAnswer: String?
     public let text: String?
     public let mode: String?
@@ -254,4 +259,25 @@ public struct ServerEnvelope: Codable, Sendable {
     public let lockoutMs: Int?
     public let sfx: String?
     public let audioURL: String?
+    public let secretAnswer: String?
+
+    public init(
+        type: String,
+        snapshot: PublicGameSnapshot? = nil,
+        playerId: String? = nil,
+        error: String? = nil,
+        lockoutMs: Int? = nil,
+        sfx: String? = nil,
+        audioURL: String? = nil,
+        secretAnswer: String? = nil
+    ) {
+        self.type = type
+        self.snapshot = snapshot
+        self.playerId = playerId
+        self.error = error
+        self.lockoutMs = lockoutMs
+        self.sfx = sfx
+        self.audioURL = audioURL
+        self.secretAnswer = secretAnswer
+    }
 }
