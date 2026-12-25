@@ -229,6 +229,9 @@ public final class GameEngine: ObservableObject {
         }
         log("\(player.name) joined the game.")
         broadcast()
+        if phase == .lobby {
+            warmUpStudioInBackground()
+        }
         return .success(player)
     }
 
@@ -303,6 +306,7 @@ public final class GameEngine: ObservableObject {
             let introLine = await self.judgeService.generateHostIntro(
                 hostProfile: hostProfile,
                 boardTitle: boardTitle,
+                playerNames: playerNames,
                 llmConfig: llmCfg,
                 maxWaitSeconds: isLocalLLM ? 12.0 : nil
             )
@@ -565,6 +569,7 @@ public final class GameEngine: ObservableObject {
                 let preparedIntro = await self.judgeService.generateHostIntro(
                     hostProfile: hostProfile,
                     boardTitle: boardTitle,
+                    playerNames: playerNames,
                     llmConfig: llmCfg,
                     maxWaitSeconds: (llmCfg?.provider.isLocal == true) ? 6.0 : nil
                 )
@@ -676,6 +681,7 @@ public final class GameEngine: ObservableObject {
                 introLine = await self.judgeService.generateHostIntro(
                     hostProfile: hostProfile,
                     boardTitle: boardTitle,
+                    playerNames: playerNames,
                     llmConfig: llmCfg,
                     maxWaitSeconds: (llmCfg?.provider.isLocal == true) ? 2.5 : nil
                 )

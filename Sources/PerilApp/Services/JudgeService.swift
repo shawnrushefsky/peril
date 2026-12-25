@@ -85,9 +85,45 @@ public final class JudgeService: Sendable {
 
     // MARK: - Host Persona Self-Introduction & No-Winner Tidbit Reveals (Lazily Cached!)
 
+    public static func buildHostIntroPrompt(
+        hostProfile: HostProfile,
+        boardTitle: String,
+        playerNames: [String]
+    ) -> String {
+        let cleanNames = playerNames
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        let rosterRule: String
+        if cleanNames.count == 1 {
+            rosterRule = "Tonight there is 1 solo contestant: \(cleanNames[0]). You may welcome them by name, and do NOT say 'contestants' plural."
+        } else if cleanNames.count >= 2 {
+            let formattedNames: String
+            if cleanNames.count == 2 {
+                formattedNames = "\(cleanNames[0]) and \(cleanNames[1])"
+            } else {
+                formattedNames = cleanNames.dropLast().joined(separator: ", ") + ", and " + cleanNames.last!
+            }
+            rosterRule = "Tonight there are \(cleanNames.count) contestants competing: \(formattedNames). Address them as a group (plural) — NEVER say 'lone contestant', 'solo challenger', or singular 'contestant'."
+        } else {
+            rosterRule = "Do NOT mention a specific number of contestants and NEVER say 'lone contestant' or 'solo player' — welcome everyone generally."
+        }
+
+        return """
+        You are \(hostProfile.name), host of "Peril!", a classic Jeopardy-style television quiz show.
+        Background: \(hostProfile.background)
+        Personality: \(hostProfile.personality)
+        Write a crisp, charming opening self-introduction (1-2 short sentences, 14-28 words max) introducing yourself by name (\(hostProfile.name)), welcoming players to Peril (tonight's board: "\(boardTitle)"), and cueing tonight's categories.
+        \(rosterRule)
+        Always keep the poise of a classic Jeopardy host while staying unmistakably in character. Avoid generic AI filler ("delve", "tapestry", "buckle up", "fantastic", "journey").
+        Return ONLY valid JSON: {"line": "..."}
+        """
+    }
+
     public func generateHostIntro(
         hostProfile: HostProfile,
         boardTitle: String,
+        playerNames: [String] = [],
         llmConfig: LLMConfig?,
         maxWaitSeconds: Double? = nil
     ) async -> String {
@@ -99,19 +135,21 @@ public final class JudgeService: Sendable {
             return fallback
         }
 
-        let cacheKey = "intro|\(config.provider.rawValue)|\(config.model)|\(hostProfile.cacheSignature)|\(boardTitle.lowercased())"
+        let rosterKey = playerNames
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty }
+            .sorted()
+            .joined(separator: ",")
+        let cacheKey = "intro_v2|\(config.provider.rawValue)|\(config.model)|\(hostProfile.cacheSignature)|\(boardTitle.lowercased())|roster:\(rosterKey)"
         if let cached = cache.lookupHostLine(rawKey: cacheKey) {
             return cached
         }
 
-        let systemPrompt = """
-        You are \(hostProfile.name), host of "Peril!", a classic Jeopardy-style television quiz show.
-        Background: \(hostProfile.background)
-        Personality: \(hostProfile.personality)
-        Write a crisp, charming opening self-introduction (1-2 short sentences, 14-28 words max) introducing yourself by name (\(hostProfile.name)), welcoming players to Peril (tonight's board: "\(boardTitle)"), and cueing tonight's categories.
-        Always keep the poise of a classic Jeopardy host while staying unmistakably in character. Avoid generic AI filler ("delve", "tapestry", "buckle up", "fantastic", "journey").
-        Return ONLY valid JSON: {"line": "..."}
-        """
+        let systemPrompt = Self.buildHostIntroPrompt(
+            hostProfile: hostProfile,
+            boardTitle: boardTitle,
+            playerNames: playerNames
+        )
 
         let work: @Sendable () async -> String = { [llmClient, cache] in
             if let jsonStr = try? await llmClient.completeJSON(

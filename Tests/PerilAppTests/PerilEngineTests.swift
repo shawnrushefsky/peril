@@ -2290,5 +2290,17 @@ final class PerilEngineTests: XCTestCase {
             KokoroSpeechNormalizer.normalize("POTPOURRI!"),
             "Potpourri!"
         )
+
+        // 5. Host intro prompt explicitly includes accurate contestant count & names
+        let multiPrompt = JudgeService.buildHostIntroPrompt(hostProfile: HostProfile(), boardTitle: "Opening Night", playerNames: ["Alice", "Bob"])
+        XCTAssertTrue(multiPrompt.contains("2 contestants"))
+        XCTAssertTrue(multiPrompt.contains("Alice and Bob"))
+        XCTAssertTrue(multiPrompt.contains("NEVER say 'lone contestant'"))
+
+        let soloPrompt = JudgeService.buildHostIntroPrompt(hostProfile: HostProfile(), boardTitle: "Opening Night", playerNames: ["Alice"])
+        XCTAssertTrue(soloPrompt.contains("1 solo contestant: Alice"))
+
+        let emptyPrompt = JudgeService.buildHostIntroPrompt(hostProfile: HostProfile(), boardTitle: "Opening Night", playerNames: [])
+        XCTAssertTrue(emptyPrompt.contains("NEVER say 'lone contestant'"))
     }
 }
