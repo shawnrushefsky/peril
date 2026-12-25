@@ -252,6 +252,13 @@ public final class STTService: Sendable {
 
     // MARK: - Apple On-Device Speech Framework Fallback & Live Preview
 
+    /// Proactively requests macOS Speech Recognition permission at app launch (only if `.notDetermined`)
+    /// so contestants are never interrupted by a system privacy prompt mid-game.
+    public static func requestSpeechPermissionOnLaunchIfNeeded() {
+        guard SFSpeechRecognizer.authorizationStatus() == .notDetermined else { return }
+        SFSpeechRecognizer.requestAuthorization { _ in }
+    }
+
     /// Fast, $0 local on-device transcription on the Mac used to stream live interim captions
     /// back to iOS Safari phones & the TV while a contestant is still speaking.
     public func transcribeOnDevicePreview(
@@ -274,10 +281,16 @@ public final class STTService: Sendable {
         mimeType: String,
         hintPhrases: [String] = []
     ) async throws -> String {
-        let authStatus = await withCheckedContinuation { cont in
-            SFSpeechRecognizer.requestAuthorization { status in
-                cont.resume(returning: status)
+        let currentStatus = SFSpeechRecognizer.authorizationStatus()
+        let authStatus: SFSpeechRecognizerAuthorizationStatus
+        if currentStatus == .notDetermined {
+            authStatus = await withCheckedContinuation { cont in
+                SFSpeechRecognizer.requestAuthorization { status in
+                    cont.resume(returning: status)
+                }
             }
+        } else {
+            authStatus = currentStatus
         }
         guard authStatus == .authorized else {
             throw STTError.failed("Apple Speech recognition not authorized in System Settings > Privacy.")

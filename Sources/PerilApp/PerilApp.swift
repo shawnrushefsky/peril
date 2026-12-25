@@ -40,6 +40,11 @@ final class AppCoordinator: ObservableObject {
             KokoroRuntimeManager.shared.ensureReady(for: settings)
         }
         engine.warmUpStudioInBackground()
+        // Prompt for macOS Speech Recognition permission once right after the window opens
+        // instead of interrupting the first player's buzz-in mid-game.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            STTService.requestSpeechPermissionOnLaunchIfNeeded()
+        }
     }
 }
 
