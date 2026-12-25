@@ -455,9 +455,9 @@ public final class LocalGameServer: ObservableObject {
                 case "retry_last_answer":
                     self.engine.hostRetryLastAnswer(playerId: msg.playerId)
                 case "override_accept":
-                    self.engine.hostOverrideLastVerdict(accept: true)
+                    self.engine.hostOverrideLastVerdict(accept: true, playerId: msg.playerId)
                 case "override_reject":
-                    self.engine.hostOverrideLastVerdict(accept: false)
+                    self.engine.hostOverrideLastVerdict(accept: false, playerId: msg.playerId)
                 case "reread_clue":
                     self.engine.hostRereadClue()
                 case "replay_clue_audio":

@@ -1159,7 +1159,7 @@ public final class GameEngine: ObservableObject {
     }
 
     private func enterBoardPhase(announceSelector: Bool) {
-        if let completed = activeClue, completed.lastAnsweredPlayerId != nil {
+        if let completed = activeClue {
             lastCompletedClue = completed
         }
         activeClue = nil
@@ -2270,6 +2270,7 @@ public final class GameEngine: ObservableObject {
         ctx.lastJudgeResult = result
         ctx.lastAwardedDelta = delta
         ctx.lastAnsweredPlayerId = playerId
+        ctx.setAwardedDelta(delta, for: playerId)
         if !ctx.attemptedPlayerIds.contains(playerId) {
             ctx.attemptedPlayerIds.append(playerId)
         }
@@ -2398,8 +2399,7 @@ public final class GameEngine: ObservableObject {
         cancelTimersAndSpeech()
 
         // Reverse any score & stat change if this player was already judged on this clue
-        if ctx.lastAnsweredPlayerId == targetId,
-           let prevDelta = ctx.lastAwardedDelta,
+        if let prevDelta = ctx.awardedDelta(for: targetId),
            let idx = players.firstIndex(where: { $0.id == targetId }) {
             players[idx].score -= prevDelta
             if prevDelta > 0 {
@@ -2407,6 +2407,7 @@ public final class GameEngine: ObservableObject {
             } else if prevDelta < 0 {
                 players[idx].stats.incorrectCount = max(0, players[idx].stats.incorrectCount - 1)
             }
+            ctx.setAwardedDelta(nil, for: targetId)
         }
 
         ctx.attemptedPlayerIds.removeAll { $0 == targetId }
@@ -2423,22 +2424,43 @@ public final class GameEngine: ObservableObject {
         beginPlayerAnswering(playerId: targetId, buzzMs: nil, playBuzzChime: false)
     }
 
-    public func hostOverrideLastVerdict(accept: Bool) {
+    public func hostOverrideLastVerdict(accept: Bool, playerId explicitPlayerId: String? = nil) {
         let restoringFromBoard = (activeClue == nil && lastCompletedClue != nil)
-        guard var ctx = activeClue ?? lastCompletedClue,
-              let lastPlayerId = ctx.lastAnsweredPlayerId,
-              let idx = players.firstIndex(where: { $0.id == lastPlayerId }) else { return }
+        guard var ctx = activeClue ?? lastCompletedClue else { return }
+        let resolvedPlayerId = explicitPlayerId
+            ?? ctx.lastAnsweredPlayerId
+            ?? ctx.activeBuzzerPlayerId
+            ?? ctx.dailyDoublePlayerId
+            ?? (players.count == 1 ? players.first?.id : nil)
+        guard let targetPlayerId = resolvedPlayerId,
+              let idx = players.firstIndex(where: { $0.id == targetPlayerId }) else { return }
         if restoringFromBoard {
             lastCompletedClue = nil
         }
 
         cancelTimersAndSpeech()
-        let prevDelta = ctx.lastAwardedDelta ?? 0
+        let prevDelta = ctx.awardedDelta(for: targetPlayerId) ?? 0
         let newDelta = accept ? ctx.effectiveWager : -ctx.effectiveWager
         let adjustment = newDelta - prevDelta
         let scoreBeforeOverride = players[idx].score
         players[idx].score += adjustment
         let newScore = players[idx].score
+
+        if accept {
+            if prevDelta < 0 {
+                players[idx].stats.incorrectCount = max(0, players[idx].stats.incorrectCount - 1)
+            }
+            if prevDelta <= 0 {
+                players[idx].stats.correctCount += 1
+            }
+        } else {
+            if prevDelta > 0 {
+                players[idx].stats.correctCount = max(0, players[idx].stats.correctCount - 1)
+            }
+            if prevDelta >= 0 {
+                players[idx].stats.incorrectCount += 1
+            }
+        }
 
         let pName = players[idx].name
         let cameOutOfNegatives = accept && scoreBeforeOverride < 0 && newScore >= 0
@@ -2454,7 +2476,12 @@ public final class GameEngine: ObservableObject {
         } else {
             rulingLine = "After review, our judges cannot accept that response, \(pName)."
         }
+        ctx.setAwardedDelta(newDelta, for: targetPlayerId)
+        ctx.lastAnsweredPlayerId = targetPlayerId
         ctx.lastAwardedDelta = newDelta
+        if !ctx.attemptedPlayerIds.contains(targetPlayerId) {
+            ctx.attemptedPlayerIds.append(targetPlayerId)
+        }
         ctx.lastJudgeResult = JudgeResult(
             verdict: accept ? .correct : .incorrect,
             confidence: 1.0,
@@ -2468,7 +2495,7 @@ public final class GameEngine: ObservableObject {
         log("Host override for \(pName): \(accept ? "ACCEPTED" : "REJECTED") (adjustment \(adjustment >= 0 ? "+" : "")$\(adjustment)).")
 
         if accept {
-            selectingPlayerId = lastPlayerId
+            selectingPlayerId = targetPlayerId
             phase = .clueResult
             playSFX(.correct)
             broadcast()
@@ -2989,6 +3016,14 @@ public final class GameEngine: ObservableObject {
             )
         }
 
+        let creditCtx = activeClue ?? lastCompletedClue
+        var creditDeltas: [String: Int]? = creditCtx?.awardedDeltaByPlayerId
+        if creditDeltas == nil,
+           let lastPid = creditCtx?.lastAnsweredPlayerId,
+           let lastDelta = creditCtx?.lastAwardedDelta {
+            creditDeltas = [lastPid: lastDelta]
+        }
+
         return PublicGameSnapshot(
             phase: phase,
             round: round,
@@ -3016,6 +3051,9 @@ public final class GameEngine: ObservableObject {
             voiceRetryNonce: voiceRetryNonce,
             tournament: tournament,
             canRetryLastClue: (activeClue?.activeBuzzerPlayerId != nil || activeClue?.lastAnsweredPlayerId != nil || lastCompletedClue?.lastAnsweredPlayerId != nil),
+            canCreditLastClue: (creditCtx != nil && !players.isEmpty),
+            lastClueValue: creditCtx?.effectiveWager,
+            lastClueAwardedDeltas: creditDeltas,
             lastCompletedPlayerName: player(id: activeClue?.lastAnsweredPlayerId ?? activeClue?.activeBuzzerPlayerId ?? lastCompletedClue?.lastAnsweredPlayerId)?.name,
             resumableSessionSummary: (phase == .lobby) ? resumableSession?.shortSummary : nil
         )

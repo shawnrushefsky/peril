@@ -1194,6 +1194,9 @@ public struct HostDashboardView: View {
                                 .keyboardShortcut("r", modifiers: [.command, .shift])
                                 .help("Undo any deduction and reopen \(retryName)'s mic with a fresh timer (⌘⇧R)")
                             }
+                            if ctx.lastJudgeResult == nil && !engine.players.isEmpty {
+                                creditCorrectControl(for: ctx, title: "Credit Correct")
+                            }
                             if ctx.resolvedMediaKind == .audio {
                                 Button {
                                     engine.hostReplayClueAudio()
@@ -1264,9 +1267,7 @@ public struct HostDashboardView: View {
                                     Label("Try Again", systemImage: "arrow.counterclockwise")
                                 }
                                 .buttonStyle(StudioGlassButtonStyle(accent: gold))
-                                Button("Override: Accept") { engine.hostOverrideLastVerdict(accept: true) }
-                                    .buttonStyle(StudioGlassButtonStyle(accent: emerald))
-                                    .keyboardShortcut("a", modifiers: [.command, .shift])
+                                creditCorrectControl(for: ctx, title: "Credit Correct")
                                 Button("Override: Reject") { engine.hostOverrideLastVerdict(accept: false) }
                                     .buttonStyle(StudioGlassButtonStyle(accent: crimson))
                                     .keyboardShortcut("x", modifiers: [.command, .shift])
@@ -1305,14 +1306,14 @@ public struct HostDashboardView: View {
                     }
                 }
             } else if engine.phase == .board {
-                if let prev = engine.lastCompletedClue,
-                   let pid = prev.lastAnsweredPlayerId,
-                   let pName = engine.player(id: pid)?.name {
+                if let prev = engine.lastCompletedClue {
+                    let lastPid = prev.lastAnsweredPlayerId
+                    let lastPlayerName = lastPid.flatMap { engine.player(id: $0)?.name }
                     HStack(spacing: 10) {
                         Image(systemName: "arrow.uturn.backward.circle.fill")
                             .foregroundStyle(gold)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Last Clue: \(prev.categoryTitle) ($\(prev.effectiveWager)) — \(pName)")
+                            Text("Last Clue: \(prev.categoryTitle) ($\(prev.effectiveWager))" + (lastPlayerName.map { " — \($0)" } ?? ""))
                                 .font(.caption.bold())
                                 .foregroundStyle(.white)
                             if let spoken = prev.liveTranscript, !spoken.isEmpty {
@@ -1320,22 +1321,27 @@ public struct HostDashboardView: View {
                                     .font(.caption2)
                                     .foregroundStyle(softText.opacity(0.85))
                                     .fixedSize(horizontal: false, vertical: true)
+                            } else {
+                                Text("Expected: \(prev.clue.answer)")
+                                    .font(.caption2)
+                                    .foregroundStyle(softText.opacity(0.85))
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                         Spacer()
-                        Button {
-                            engine.hostRetryLastAnswer(playerId: pid)
-                        } label: {
-                            Label("Try Again (\(pName))", systemImage: "arrow.counterclockwise")
+                        if let pid = lastPid, let pName = lastPlayerName {
+                            Button {
+                                engine.hostRetryLastAnswer(playerId: pid)
+                            } label: {
+                                Label("Try Again (\(pName))", systemImage: "arrow.counterclockwise")
+                            }
+                            .buttonStyle(StudioGlassButtonStyle(accent: gold))
+                            .keyboardShortcut("r", modifiers: [.command, .shift])
                         }
-                        .buttonStyle(StudioGlassButtonStyle(accent: gold))
-                        .keyboardShortcut("r", modifiers: [.command, .shift])
 
-                        Button("Credit Correct") {
-                            engine.hostOverrideLastVerdict(accept: true)
+                        if !engine.players.isEmpty {
+                            creditCorrectControl(for: prev, title: "Credit Correct")
                         }
-                        .buttonStyle(StudioGlassButtonStyle(accent: emerald))
-                        .keyboardShortcut("a", modifiers: [.command, .shift])
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 9)
@@ -1636,6 +1642,73 @@ public struct HostDashboardView: View {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         showToast(label)
+    }
+
+    @ViewBuilder
+    private func creditCorrectControl(for ctx: ActiveClueContext, title: String = "Credit Correct") -> some View {
+        if engine.players.count == 1, let sole = engine.players.first {
+            let prevDelta = ctx.awardedDelta(for: sole.id) ?? 0
+            let alreadyCredited = (prevDelta >= ctx.effectiveWager)
+            Button {
+                engine.hostOverrideLastVerdict(accept: true, playerId: sole.id)
+            } label: {
+                Label("\(title) (\(sole.name))", systemImage: "checkmark.circle.fill")
+            }
+            .buttonStyle(StudioGlassButtonStyle(accent: emerald))
+            .disabled(alreadyCredited)
+            .keyboardShortcut("a", modifiers: [.command, .shift])
+            .help("Credit \(sole.name) as correct for $\(ctx.effectiveWager)")
+        } else {
+            Menu {
+                Section("Choose Player to Credit ($\(ctx.effectiveWager))") {
+                    ForEach(engine.players) { p in
+                        let prevDelta = ctx.awardedDelta(for: p.id) ?? 0
+                        let adjustment = ctx.effectiveWager - prevDelta
+                        let alreadyCredited = (prevDelta >= ctx.effectiveWager)
+                        let detail: String = {
+                            if alreadyCredited {
+                                return "Already credited (+$\(prevDelta))"
+                            } else if prevDelta < 0 {
+                                return "+$\(adjustment) (reverses -$\(abs(prevDelta)))"
+                            } else {
+                                return "+$\(adjustment)"
+                            }
+                        }()
+                        Button {
+                            engine.hostOverrideLastVerdict(accept: true, playerId: p.id)
+                        } label: {
+                            Text("\(p.name) — \(detail)")
+                        }
+                        .disabled(alreadyCredited)
+                    }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(emerald)
+                    Text(title)
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.96))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(emerald.opacity(0.9))
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.white.opacity(0.09))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(emerald.opacity(0.45), lineWidth: 1)
+                )
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Choose which contestant to credit as correct for $\(ctx.effectiveWager)")
+        }
     }
 
     private func importBoardJSON() {

@@ -41,6 +41,7 @@ public struct ActiveClueContext: Codable, Sendable, Equatable {
     public var lastJudgeResult: JudgeResult?
     public var lastAwardedDelta: Int?
     public var lastAnsweredPlayerId: String?
+    public var awardedDeltaByPlayerId: [String: Int]?
     public var resolvedMediaKind: ClueMediaKind?
     public var resolvedMediaFilename: String?
     public var isPlayingClueAudio: Bool = false
@@ -63,6 +64,22 @@ public struct ActiveClueContext: Codable, Sendable, Equatable {
         self.dailyDoublePlayerId = dailyDoublePlayerId
         self.attemptedPlayerIds = []
         self.promptedSpecificityPlayerIds = []
+    }
+
+    public func awardedDelta(for playerId: String) -> Int? {
+        if let d = awardedDeltaByPlayerId?[playerId] { return d }
+        if lastAnsweredPlayerId == playerId { return lastAwardedDelta }
+        return nil
+    }
+
+    public mutating func setAwardedDelta(_ delta: Int?, for playerId: String) {
+        var map = awardedDeltaByPlayerId ?? [:]
+        if let d = delta {
+            map[playerId] = d
+        } else {
+            map.removeValue(forKey: playerId)
+        }
+        awardedDeltaByPlayerId = map.isEmpty ? nil : map
     }
 }
 
@@ -224,6 +241,9 @@ public struct PublicGameSnapshot: Codable, Sendable, Equatable {
     public let voiceRetryNonce: Int
     public let tournament: TournamentState?
     public let canRetryLastClue: Bool
+    public let canCreditLastClue: Bool
+    public let lastClueValue: Int?
+    public let lastClueAwardedDeltas: [String: Int]?
     public let lastCompletedPlayerName: String?
     public let resumableSessionSummary: String?
 }

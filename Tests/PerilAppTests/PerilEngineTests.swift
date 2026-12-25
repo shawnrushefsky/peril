@@ -2488,4 +2488,88 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: sessionURL.path))
         XCTAssertTrue(WebAssets.hostRemoteHTML().contains("resume_saved_game"))
     }
+
+    @MainActor
+    func testHostCreditCorrectAllowsChoosingSpecificPlayerWithAccurateScoreMath() async throws {
+        let settings = SettingsStore(persistToDisk: false)
+        settings.hostVoiceEnabled = false
+        settings.soundEffectsEnabled = false
+        settings.geminiAPIKey = ""
+        settings.openAIAPIKey = ""
+        settings.anthropicAPIKey = ""
+        let engine = GameEngine(
+            settings: settings,
+            initialBoard: BundledBoards.openingNightBoard(),
+            sfx: SoundEffectsEngine(customSoundsDirectory: nil),
+            savedSessionURL: nil
+        )
+        let alice = try engine.registerOrReconnectPlayer(existingId: nil, name: "Alice", colorHex: "#00D2FF", signatureDataURL: nil).get()
+        let bob = try engine.registerOrReconnectPlayer(existingId: nil, name: "Bob", colorHex: "#FF5A7E", signatureDataURL: nil).get()
+
+        engine.startGame()
+        engine.skipRoundIntro()
+        XCTAssertEqual(engine.phase, .board)
+
+        // Pick a $400 clue (row 1)
+        let value1 = engine.activeSingleCategories[0].clues[1].value
+        engine.selectClue(categoryIndex: 0, clueIndex: 1)
+        engine.hostForceOpenBuzzers()
+
+        // Alice buzzes and misses (-$400)
+        engine.handleBuzz(playerId: alice.id)
+        engine.evaluatePlayerResponse(playerId: alice.id, audioData: nil, mimeType: nil, textAnswer: "What is completely wrong?")
+        for _ in 0..<25 {
+            if engine.player(id: alice.id)?.score == -value1 { break }
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        XCTAssertEqual(engine.player(id: alice.id)?.score, -value1)
+
+        // Reopen buzzers for rebound; Bob buzzes and also misses (-$400)
+        engine.hostForceOpenBuzzers()
+        engine.handleBuzz(playerId: bob.id)
+        engine.evaluatePlayerResponse(playerId: bob.id, audioData: nil, mimeType: nil, textAnswer: "What is also wrong?")
+        for _ in 0..<25 {
+            if engine.player(id: bob.id)?.score == -value1 { break }
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        XCTAssertEqual(engine.player(id: bob.id)?.score, -value1)
+        XCTAssertEqual(engine.activeClue?.lastAnsweredPlayerId, bob.id, "Last answered was Bob")
+
+        // Return to board so we test restoring from lastCompletedClue too
+        engine.hostReturnToBoard()
+        XCTAssertEqual(engine.phase, .board)
+        let snap1 = engine.makePublicSnapshot()
+        XCTAssertTrue(snap1.canCreditLastClue)
+        XCTAssertEqual(snap1.lastClueAwardedDeltas?[alice.id], -value1)
+        XCTAssertEqual(snap1.lastClueAwardedDeltas?[bob.id], -value1)
+
+        // Host specifically chooses ALICE for Credit Correct!
+        engine.hostOverrideLastVerdict(accept: true, playerId: alice.id)
+        XCTAssertEqual(engine.player(id: alice.id)?.score, value1, "Alice's -$400 penalty should flip to +$400 (+$800 net)")
+        XCTAssertEqual(engine.player(id: alice.id)?.stats.correctCount, 1)
+        XCTAssertEqual(engine.player(id: alice.id)?.stats.incorrectCount, 0)
+        XCTAssertEqual(engine.player(id: bob.id)?.score, -value1, "Bob's score should remain untouched")
+        XCTAssertEqual(engine.selectingPlayerId, alice.id, "Alice gets board control")
+
+        // Now test a clue where NOBODY answered (skipped back to board), then host credits Bob!
+        engine.hostReturnToBoard()
+        let value2 = engine.activeSingleCategories[0].clues[2].value
+        engine.selectClue(categoryIndex: 0, clueIndex: 2)
+        engine.hostReturnToBoard()
+        XCTAssertEqual(engine.phase, .board)
+        XCTAssertTrue(engine.makePublicSnapshot().canCreditLastClue, "Skipped clue should still allow crediting a player")
+
+        engine.hostOverrideLastVerdict(accept: true, playerId: bob.id)
+        XCTAssertEqual(engine.player(id: bob.id)?.score, -value1 + value2, "Bob had 0 prior delta on this clue, so he gets exactly +value2")
+        XCTAssertEqual(engine.selectingPlayerId, bob.id)
+
+        // Idempotent if clicked again for the same player on the same clue
+        engine.hostOverrideLastVerdict(accept: true, playerId: bob.id)
+        XCTAssertEqual(engine.player(id: bob.id)?.score, -value1 + value2, "Should not double-credit the same player")
+
+        // Host Remote HTML includes the player picker
+        let remoteHTML = WebAssets.hostRemoteHTML()
+        XCTAssertTrue(remoteHTML.contains("creditCorrectBtn"))
+        XCTAssertTrue(remoteHTML.contains("data-credit"))
+    }
 }

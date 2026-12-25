@@ -3143,6 +3143,7 @@ public enum WebAssets {
           let peekedAnswer = null;
           let lastClueKey = '';
           let showMiniBoard = false;
+          let showCreditPicker = false;
           let showBoardStudioInGame = false;
           let confirmEndGame = false;
           let boardsList = [];
@@ -3343,6 +3344,7 @@ public enum WebAssets {
                   if (newKey !== lastClueKey) {
                     lastClueKey = newKey;
                     peekedAnswer = null; // Auto-hide spoiler whenever clue changes!
+                    showCreditPicker = false;
                   }
                   state = msg.snapshot;
                 }
@@ -3407,6 +3409,31 @@ public enum WebAssets {
             sub.textContent = state.boardTitle + (t ? ` • 🏆 G${t.currentGameNumber}/${t.totalGames}` : '');
             pill.textContent = `${roundLabel} • ${phase.replace(/([A-Z])/g, ' $1').toUpperCase()}`;
 
+            const creditVal = state.lastClueValue || (ac ? ac.value : 0);
+            const creditDeltas = state.lastClueAwardedDeltas || {};
+            const creditPickerHTML = (showCreditPicker && state.canCreditLastClue && state.players.length > 0)
+              ? `
+                <div style="margin-top:8px;padding:10px;border-radius:12px;background:rgba(46,204,113,0.12);border:1px solid rgba(46,204,113,0.45);">
+                  <div class="subtle" style="color:#5EEAD4;font-weight:900;margin-bottom:8px;">✓ Choose player to credit (${money(creditVal)}):</div>
+                  <div style="display:flex;flex-direction:column;gap:6px;">
+                    ${state.players.map(p => {
+                      const prevD = Number(creditDeltas[p.id] || 0);
+                      const adj = creditVal - prevD;
+                      const done = prevD >= creditVal && creditVal > 0;
+                      const subLbl = done
+                        ? `Already credited (+${money(prevD)})`
+                        : (prevD < 0 ? `+${money(adj)} • reverses ${money(prevD)}` : `+${money(adj)}`);
+                      return `<button class="btn btn-green btn-sm" data-credit="${esc(p.id)}" ${done ? 'disabled' : ''}>${esc(p.name)} (${subLbl})</button>`;
+                    }).join('')}
+                    <button class="btn btn-glass btn-sm" id="cancelCreditPickerBtn">Cancel</button>
+                  </div>
+                </div>
+              `
+              : '';
+            const creditBtnLabel = (state.players.length === 1)
+              ? `✓ Credit ${esc(state.players[0].name)}`
+              : '✓ Credit Correct ▾';
+
             // Primary contextual controls
             let heroHTML = '';
             if (phase === 'lobby') {
@@ -3438,6 +3465,7 @@ public enum WebAssets {
                   <button class="btn btn-glass btn-sm" data-act="reread_clue">🔊 Re-read Clue</button>
                   <button class="btn btn-glass btn-sm" data-act="return_to_board">📋 Return to Board</button>
                 </div>
+                ${state.canCreditLastClue ? `<div style="height:8px;"></div><button class="btn btn-green btn-sm" id="creditCorrectBtn">${creditBtnLabel}</button>${creditPickerHTML}` : ''}
               `;
             } else if (phase === 'buzzersOpen') {
               heroHTML = `
@@ -3445,6 +3473,7 @@ public enum WebAssets {
                   <button class="btn btn-glass btn-sm" data-act="reread_clue">🔊 Re-read Clue</button>
                   <button class="btn btn-glass btn-sm" data-act="return_to_board">📋 Skip / Board</button>
                 </div>
+                ${state.canCreditLastClue ? `<div style="height:8px;"></div><button class="btn btn-green btn-sm" id="creditCorrectBtn">${creditBtnLabel}</button>${creditPickerHTML}` : ''}
               `;
             } else if (phase === 'playerAnswering' || phase === 'judging' || phase === 'clueResult') {
               const who = state.lastCompletedPlayerName || 'Player';
@@ -3452,9 +3481,10 @@ public enum WebAssets {
                 <button class="btn btn-gold" data-act="retry_last_answer">🔄 Try Again — Reopen ${esc(who)}'s Mic</button>
                 <div style="height:8px;"></div>
                 <div class="grid2">
-                  <button class="btn btn-green btn-sm" data-act="override_accept">✓ Credit Correct</button>
+                  <button class="btn btn-green btn-sm" id="creditCorrectBtn">${creditBtnLabel}</button>
                   <button class="btn btn-red btn-sm" data-act="override_reject">✕ Rule Incorrect</button>
                 </div>
+                ${creditPickerHTML}
                 <div style="height:8px;"></div>
                 <div class="grid2">
                   <button class="btn btn-glass btn-sm" data-act="reread_clue">🔊 Re-read</button>
@@ -3462,12 +3492,14 @@ public enum WebAssets {
                 </div>
               `;
             } else if (phase === 'board') {
-              const retryStrip = state.canRetryLastClue
+              const retryStrip = (state.canRetryLastClue || state.canCreditLastClue)
                 ? `
-                  <div class="grid2" style="margin-bottom:8px;">
-                    <button class="btn btn-gold btn-sm" data-act="retry_last_answer">🔄 Try Again (${esc(state.lastCompletedPlayerName || 'Last')})</button>
-                    <button class="btn btn-green btn-sm" data-act="override_accept">✓ Credit Correct</button>
+                  <div class="${state.canRetryLastClue ? 'grid2' : ''}" style="margin-bottom:8px;">
+                    ${state.canRetryLastClue ? `<button class="btn btn-gold btn-sm" data-act="retry_last_answer">🔄 Try Again (${esc(state.lastCompletedPlayerName || 'Last')})</button>` : ''}
+                    ${state.canCreditLastClue ? `<button class="btn btn-green btn-sm" id="creditCorrectBtn">${creditBtnLabel}</button>` : ''}
                   </div>
+                  ${creditPickerHTML}
+                  ${creditPickerHTML ? '<div style="height:8px;"></div>' : ''}
                 `
                 : '';
               heroHTML = `
@@ -3491,7 +3523,7 @@ public enum WebAssets {
             }
 
             // Active clue spoiler-safe peek + musical replay
-            const hasClueOrFinal = !!(ac || state.finalState || state.canRetryLastClue);
+            const hasClueOrFinal = !!(ac || state.finalState || state.canRetryLastClue || state.canCreditLastClue);
             const mediaAudioBtn = (ac && ac.mediaKind === 'audio')
               ? `<button class="btn btn-glass btn-sm" data-act="replay_clue_audio" style="margin-top:8px;">🎵 Replay Musical Clue</button>`
               : '';
@@ -3644,6 +3676,29 @@ public enum WebAssets {
 
             root.querySelectorAll('[data-act]').forEach(el => {
               el.onclick = () => act(el.dataset.act);
+            });
+            const creditCorrectBtn = document.getElementById('creditCorrectBtn');
+            if (creditCorrectBtn) {
+              creditCorrectBtn.onclick = () => {
+                if (state && state.players && state.players.length === 1) {
+                  showCreditPicker = false;
+                  act('override_accept', { playerId: state.players[0].id });
+                } else {
+                  showCreditPicker = !showCreditPicker;
+                  render();
+                }
+              };
+            }
+            const cancelCreditPickerBtn = document.getElementById('cancelCreditPickerBtn');
+            if (cancelCreditPickerBtn) {
+              cancelCreditPickerBtn.onclick = () => { showCreditPicker = false; render(); };
+            }
+            root.querySelectorAll('[data-credit]').forEach(btn => {
+              btn.onclick = () => {
+                showCreditPicker = false;
+                act('override_accept', { playerId: btn.dataset.credit });
+                render();
+              };
             });
             const showEndGameBtn = document.getElementById('showEndGameBtn');
             if (showEndGameBtn) {
