@@ -318,6 +318,7 @@ public enum JudgeVerdict: String, Codable, Sendable {
     case incorrect
     case phrasingWarning = "phrasing_warning"
     case needsMoreSpecific = "needs_more_specific"
+    case cutOff = "cut_off"
 }
 
 public struct JudgeResult: Codable, Sendable, Equatable {

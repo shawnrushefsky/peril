@@ -55,6 +55,9 @@ public final class GameEngine: ObservableObject {
     private var prefetchedFinalAhead = false
     private var latestClipIdForWeb: String?
     private var streakByPlayerId: [String: Int] = [:]
+    private var voiceRetryNonce: Int = 0
+    private var boardVoiceRetryCount: Int = 0
+    private var wagerVoiceRetryCount: Int = 0
 
     public init(
         settings: SettingsStore,
@@ -415,6 +418,8 @@ public final class GameEngine: ObservableObject {
         highlightedCategoryIndex = nil
         highlightedClueIndex = nil
         buzzerLockoutUntilEpochMs = [:]
+        boardVoiceRetryCount = 0
+        wagerVoiceRetryCount = 0
         phase = .board
 
         // Collect all remaining clues on the board
@@ -670,8 +675,7 @@ public final class GameEngine: ObservableObject {
                     if !liveFallback.isEmpty {
                         transcript = liveFallback
                     } else {
-                        self.hostBannerText = "Didn't catch that, \(playerName). Try speaking again or tap a clue."
-                        self.broadcast()
+                        self.reopenBoardSelectionMic(playerName: playerName, spokenPrompt: nil, banner: "🎙️ Didn't catch that, \(playerName) — mic is back on!")
                         return
                     }
                 }
@@ -682,8 +686,7 @@ public final class GameEngine: ObservableObject {
 
             guard !Task.isCancelled, self.phase == .board else { return }
             guard !transcript.isEmpty else {
-                self.hostBannerText = "Didn't hear a category, \(playerName). Try again or tap the board."
-                self.broadcast()
+                self.reopenBoardSelectionMic(playerName: playerName, spokenPrompt: nil, banner: "🎙️ Didn't hear a category, \(playerName) — mic is back on!")
                 return
             }
 
@@ -710,13 +713,31 @@ public final class GameEngine: ObservableObject {
                 self.selectClue(categoryIndex: match.categoryIndex, clueIndex: match.clueIndex, byPlayerId: playerId)
             } else {
                 guard !Task.isCancelled, self.phase == .board else { return }
-                self.hostBannerText = "\(playerName) said \"\(transcript)\" — couldn't match an open tile. Try again or tap!"
-                self.broadcast()
-                self.speechFlowTask?.cancel()
-                self.speechFlowTask = Task { @MainActor [weak self] in
-                    await self?.speakHost("I didn't quite catch that category, \(playerName). Please try again.")
+                self.reopenBoardSelectionMic(
+                    playerName: playerName,
+                    spokenPrompt: "Didn't catch the full pick — go ahead.",
+                    banner: "🎙️ Heard \"\(transcript)\" — mic turning back on, \(playerName)!"
+                )
+            }
+        }
+    }
+
+    private func reopenBoardSelectionMic(playerName: String, spokenPrompt: String?, banner: String) {
+        if boardVoiceRetryCount < 2 {
+            boardVoiceRetryCount += 1
+            voiceRetryNonce += 1
+            hostBannerText = banner
+            log("Auto-reopening board selection mic for \(playerName) (retry #\(boardVoiceRetryCount)).")
+            broadcast()
+            if let prompt = spokenPrompt, settings.hostVoiceEnabled {
+                speechFlowTask?.cancel()
+                speechFlowTask = Task { @MainActor [weak self] in
+                    await self?.speakHost(prompt)
                 }
             }
+        } else {
+            hostBannerText = "Didn't catch that, \(playerName). Tap the mic or tap any tile."
+            broadcast()
         }
     }
 
@@ -735,6 +756,8 @@ public final class GameEngine: ObservableObject {
         lastCompletedClue = nil
         highlightedCategoryIndex = nil
         highlightedClueIndex = nil
+        boardVoiceRetryCount = 0
+        wagerVoiceRetryCount = 0
         lastCategoryIndex = categoryIndex
 
         updateCurrentCategories { cats in
@@ -882,8 +905,9 @@ public final class GameEngine: ObservableObject {
                     if !liveFallback.isEmpty {
                         transcript = liveFallback
                     } else {
-                        self.hostBannerText = "Didn't catch that wager, \(playerName). Please speak again or use the slider."
-                        self.broadcast()
+                        if !isFinal {
+                            self.reopenWagerMic(playerName: playerName, banner: "🎙️ Didn't catch that wager, \(playerName) — mic is back on!")
+                        }
                         return
                     }
                 }
@@ -901,10 +925,27 @@ public final class GameEngine: ObservableObject {
                 onParsed(parsed, transcript)
             } else {
                 if self.phase != .finalCategoryWager {
-                    self.hostBannerText = "Couldn't understand wager \"\(transcript)\" — try saying a dollar amount or \"True Daily Double\"."
-                    self.broadcast()
+                    self.reopenWagerMic(
+                        playerName: playerName,
+                        banner: transcript.isEmpty
+                            ? "🎙️ Didn't hear a wager, \(playerName) — mic is back on!"
+                            : "🎙️ Heard \"\(transcript)\" — mic back on, say a dollar amount or \"True Daily Double\"."
+                    )
                 }
             }
+        }
+    }
+
+    private func reopenWagerMic(playerName: String, banner: String) {
+        if wagerVoiceRetryCount < 2 {
+            wagerVoiceRetryCount += 1
+            voiceRetryNonce += 1
+            hostBannerText = banner
+            log("Auto-reopening Daily Double wager mic for \(playerName) (retry #\(wagerVoiceRetryCount)).")
+            broadcast()
+        } else {
+            hostBannerText = "Couldn't catch that wager, \(playerName) — use the slider or tap the mic."
+            broadcast()
         }
     }
 
@@ -1190,17 +1231,21 @@ public final class GameEngine: ObservableObject {
         let currentRound = round
         let strictness = settings.questionStrictness
         let hints = [ctx.categoryTitle, ctx.clue.answer] + ctx.clue.acceptableAnswers + ["What is", "Who is", "Where is"]
-        let matchContext = buildMatchContext(for: ctx, playerId: playerId)
+        let typedText = textAnswer?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let isServerTimeout = (audioData == nil && typedText.isEmpty)
+        let priorPartial = ctx.priorPartialTranscriptByPlayerId[playerId]
+        let priorCutoffRetries = ctx.cutoffRetryCountByPlayerId[playerId, default: 0]
+        let canAutoRescueCutoff = !isServerTimeout && priorCutoffRetries < 2
+        let matchContext = buildMatchContext(for: ctx, playerId: playerId, allowCutoffRetry: canAutoRescueCutoff)
 
         speechFlowTask = Task { @MainActor [weak self] in
             guard let self else { return }
-
-            let typedText = textAnswer?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
             // ULTRA-FAST PATH: When Gemini is the active LLM and audio was recorded,
             // transcribe + judge in ONE single multimodal Gemini call (~1.2-2.0s faster!).
             if fastMode,
                typedText.isEmpty,
+               (priorPartial ?? "").isEmpty,
                let audio = audioData, !audio.isEmpty,
                let activeLLM = llmCfg,
                activeLLM.provider == .gemini,
@@ -1222,6 +1267,20 @@ public final class GameEngine: ObservableObject {
                     config: activeLLM
                 ) {
                     guard !Task.isCancelled, self.phase == .judging else { return }
+                    let looksCutOff = directResult.verdict == .cutOff
+                        || (canAutoRescueCutoff && directResult.verdict == .incorrect && JudgeService.detectPrematureCutoff(
+                            transcript: directResult.transcript,
+                            expectedAnswer: ctx.clue.answer,
+                            acceptableAnswers: ctx.clue.acceptableAnswers
+                        ))
+                    if looksCutOff && canAutoRescueCutoff {
+                        await self.reopenAnswerMicAfterCutoff(
+                            playerId: playerId,
+                            partialTranscript: directResult.transcript,
+                            hostCue: directResult.verdict == .cutOff ? directResult.hostResponse : nil
+                        )
+                        return
+                    }
                     if var updated = self.activeClue {
                         updated.liveTranscript = directResult.transcript.isEmpty ? "(No speech detected)" : directResult.transcript
                         self.activeClue = updated
@@ -1232,10 +1291,10 @@ public final class GameEngine: ObservableObject {
                 }
             }
 
-            var transcript = typedText
-            if transcript.isEmpty, let audio = audioData, !audio.isEmpty {
+            var rawTranscript = typedText
+            if rawTranscript.isEmpty, let audio = audioData, !audio.isEmpty {
                 do {
-                    transcript = try await self.sttService.transcribe(
+                    rawTranscript = try await self.sttService.transcribe(
                         audioData: audio,
                         mimeType: mimeType ?? "audio/wav",
                         hintPhrases: hints,
@@ -1243,11 +1302,28 @@ public final class GameEngine: ObservableObject {
                     )
                 } catch {
                     self.log("STT error: \(error.localizedDescription)")
-                    transcript = ""
+                    rawTranscript = ""
                 }
             }
-            if transcript.isEmpty && !liveFallback.isEmpty {
-                transcript = liveFallback
+            if rawTranscript.isEmpty && !liveFallback.isEmpty {
+                rawTranscript = liveFallback
+            }
+
+            let transcript = JudgeService.mergePartialTranscript(prior: priorPartial, continuation: rawTranscript)
+
+            // Instant premature-cutoff rescue BEFORE docking points or wasting an LLM call!
+            if canAutoRescueCutoff && JudgeService.detectPrematureCutoff(
+                transcript: transcript,
+                expectedAnswer: ctx.clue.answer,
+                acceptableAnswers: ctx.clue.acceptableAnswers
+            ) {
+                guard !Task.isCancelled, self.phase == .judging else { return }
+                await self.reopenAnswerMicAfterCutoff(
+                    playerId: playerId,
+                    partialTranscript: transcript,
+                    hostCue: nil
+                )
+                return
             }
 
             if var updated = self.activeClue {
@@ -1273,11 +1349,23 @@ public final class GameEngine: ObservableObject {
             )
 
             guard !Task.isCancelled, self.phase == .judging else { return }
+            if result.verdict == .cutOff && canAutoRescueCutoff {
+                await self.reopenAnswerMicAfterCutoff(
+                    playerId: playerId,
+                    partialTranscript: transcript,
+                    hostCue: result.hostResponse
+                )
+                return
+            }
             await self.applyJudgeResult(result, forPlayerId: playerId)
         }
     }
 
-    private func buildMatchContext(for ctx: ActiveClueContext, playerId: String) -> JudgeMatchContext {
+    private func buildMatchContext(
+        for ctx: ActiveClueContext,
+        playerId: String,
+        allowCutoffRetry: Bool = false
+    ) -> JudgeMatchContext {
         let canRebound = !ctx.isDailyDouble && players.contains(where: { $0.id != playerId && !ctx.attemptedPlayerIds.contains($0.id) })
         let allowSpecific = !ctx.promptedSpecificityPlayerIds.contains(playerId)
         let currentScore = player(id: playerId)?.score ?? 0
@@ -1291,12 +1379,69 @@ public final class GameEngine: ObservableObject {
         return JudgeMatchContext(
             canRebound: canRebound,
             allowBeMoreSpecific: allowSpecific,
+            allowCutoffRetry: allowCutoffRetry,
             takesLeadIfCorrect: takesLead,
             exitsNegativesIfCorrect: exitsNegatives,
             projectedScoreIfCorrect: projectedScore,
             currentStreak: streak,
             completesCategory: completesCat
         )
+    }
+
+    /// Automatically turns the contestant's microphone back on without docking points when
+    /// VAD or the judge detects a premature cutoff (noise trigger, bare "What is...", or mid-word clip).
+    private func reopenAnswerMicAfterCutoff(
+        playerId: String,
+        partialTranscript: String,
+        hostCue: String?
+    ) async {
+        guard var ctx = activeClue else { return }
+        let pName = player(id: playerId)?.name ?? "Player"
+        let cleanPartial = partialTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        ctx.cutoffRetryCountByPlayerId[playerId, default: 0] += 1
+        if !cleanPartial.isEmpty {
+            ctx.priorPartialTranscriptByPlayerId[playerId] = cleanPartial
+        }
+        ctx.liveTranscript = cleanPartial.isEmpty ? nil : cleanPartial
+        activeClue = ctx
+
+        let retryNum = ctx.cutoffRetryCountByPlayerId[playerId, default: 1]
+        log("Premature cutoff detected for \(pName) (\"\(cleanPartial)\") — reopening mic (auto-rescue #\(retryNum)).")
+
+        // If they already started speaking a partial phrase, give a super brisk host cue (if voice is enabled)
+        // before turning the mic back on; if pure silence/chime, reopen the mic IMMEDIATELY with 0ms delay!
+        if !cleanPartial.isEmpty && settings.hostVoiceEnabled {
+            phase = .reboundPause
+            let cue = (hostCue?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                ? hostCue!
+                : "Go ahead — finish your answer."
+            hostBannerText = "🎙️ \(cue)"
+            broadcast()
+            await speakHost(cue)
+            guard !Task.isCancelled, phase == .reboundPause else { return }
+        }
+
+        guard var liveCtx = activeClue else { return }
+        cancelTimersAndSpeech()
+        let rescueSecs = min(max(settings.answerTimeSeconds, 5), 7)
+        let now = Self.nowEpochMs()
+        voiceRetryNonce += 1
+        liveCtx.activeBuzzerPlayerId = playerId
+        liveCtx.liveTranscript = cleanPartial.isEmpty ? nil : cleanPartial
+        liveCtx.answerDeadlineEpochMs = now + Int64(rescueSecs * 1000)
+        activeClue = liveCtx
+        phase = .playerAnswering
+        hostBannerText = cleanPartial.isEmpty
+            ? "🎙️ Mic back on — go ahead, \(pName)!"
+            : "🎙️ Keep going, \(pName) — mic is back on!"
+        broadcast()
+
+        timerTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(rescueSecs * 1000 + 1500))
+            guard let self, !Task.isCancelled, self.phase == .playerAnswering else { return }
+            self.evaluatePlayerResponse(playerId: playerId, audioData: nil, mimeType: nil, textAnswer: "")
+        }
     }
 
     private func applyJudgeResult(_ result: JudgeResult, forPlayerId playerId: String) async {
@@ -1480,10 +1625,13 @@ public final class GameEngine: ObservableObject {
         }
 
         ctx.attemptedPlayerIds.removeAll { $0 == targetId }
+        ctx.cutoffRetryCountByPlayerId[targetId] = 0
+        ctx.priorPartialTranscriptByPlayerId[targetId] = nil
         ctx.lastJudgeResult = nil
         ctx.lastAwardedDelta = nil
         ctx.lastAnsweredPlayerId = nil
         ctx.liveTranscript = nil
+        voiceRetryNonce += 1
         activeClue = ctx
         lastCompletedClue = nil
 
@@ -2029,7 +2177,8 @@ public final class GameEngine: ObservableObject {
             maxDailyDoubleWager: currentMaxDailyDoubleWager,
             hostIsSpeaking: hostAudio.isSpeaking,
             hostSpeechSpeed: settings.voiceSpeed,
-            isProcessingVoice: isProcessingVoiceCommand
+            isProcessingVoice: isProcessingVoiceCommand,
+            voiceRetryNonce: voiceRetryNonce
         )
     }
 

@@ -530,7 +530,48 @@ public enum WebAssets {
           let liveTranscriptText = '';
           let lastLiveSentText = '';
           let lastLiveSentAt = 0;
+          let lastLiveTranscriptChangeAt = 0;
+          let lastServerLiveTranscript = '';
           let lastAudioPreviewSentAt = 0;
+          let lastVoiceRetryNonce = 0;
+
+          function isLikelyIncompleteSpeech(mode, rawText) {
+            const cleaned = String(rawText || '').trim().toLowerCase().replace(/[^a-z0-9'\s]/g, ' ').replace(/\s+/g, ' ').trim();
+            if (!cleaned) return true;
+            const words = cleaned.split(' ').filter(Boolean);
+            if (!words.length) return true;
+            const last = words[words.length - 1];
+            const fillers = new Set(['um', 'uh', 'umm', 'uhh', 'uhm', 'er', 'hm', 'hmm', 'wait', 'hold', 'sorry', 'well', 'like']);
+            if (words.every(w => fillers.has(w))) return true;
+
+            if (mode === 'answer') {
+              const qStarters = new Set(['what', 'who', 'where', 'when', 'which', 'how', "what's", 'whats', "who's", 'whos', "where's", 'wheres']);
+              const qVerbs = new Set(['is', 'are', 'was', 'were']);
+              const dangling = new Set(['the', 'a', 'an', 'of', 'in', 'on', 'at', 'to', 'for', 'and', 'or', 'this', 'that', 'my', 'his', 'her']);
+              let i = 0;
+              while (i < words.length && fillers.has(words[i])) i++;
+              if (i < words.length && qStarters.has(words[i])) {
+                i++;
+                if (i < words.length && qVerbs.has(words[i])) i++;
+                while (i < words.length && fillers.has(words[i])) i++;
+                if (i >= words.length) return true; // Bare "What is..." / "Who is..."
+                if (words.slice(i).every(w => dangling.has(w) || fillers.has(w))) return true; // "What is the..."
+              }
+              if (dangling.has(last) || fillers.has(last)) return true;
+              return false;
+            }
+            if (mode === 'board_pick') {
+              const hasAmountOrHint = /\b(200|400|600|800|1000|1200|1600|2000|two|four|six|eight|ten|twelve|sixteen|twenty|hundred|thousand|top|bottom|lowest|highest|next|same|finish|last)\b/.test(cleaned);
+              if (!hasAmountOrHint) return true;
+              if (last === 'for' || last === 'the' || fillers.has(last)) return true;
+              return false;
+            }
+            if (mode === 'wager') {
+              const hasWagerWord = /\b(\d+|true|all|half|max|everything|hundred|thousand|five|ten|twenty|fifty)\b/.test(cleaned);
+              return !hasWagerWord;
+            }
+            return false;
+          }
 
           function currentDisplayCaption() {
             if (liveTranscriptText) return liveTranscriptText;
@@ -594,6 +635,8 @@ public enum WebAssets {
                 const cleaned = combined.replace(/\s+/g, ' ').trim();
                 if (cleaned && cleaned !== liveTranscriptText) {
                   liveTranscriptText = cleaned;
+                  lastLiveTranscriptChangeAt = Date.now();
+                  lastSpeechAt = Math.max(lastSpeechAt, lastLiveTranscriptChangeAt);
                   updateLiveCaptionDOM();
                   emitLiveTranscript(mode, hasFinal);
                 }
@@ -726,6 +769,12 @@ public enum WebAssets {
                 if (msg.snapshot) {
                   if (msg.snapshot.serverEpochMs) serverClockOffsetMs = msg.snapshot.serverEpochMs - Date.now();
                   const prevPhase = state ? state.phase : null;
+                  const nextServerCaption = (msg.snapshot.activeClue && msg.snapshot.activeClue.liveTranscript) || '';
+                  if (recordingMode === 'answer' && nextServerCaption && nextServerCaption !== lastServerLiveTranscript) {
+                    lastServerLiveTranscript = nextServerCaption;
+                    lastLiveTranscriptChangeAt = Date.now();
+                    lastSpeechAt = Math.max(lastSpeechAt, lastLiveTranscriptChangeAt);
+                  }
                   state = msg.snapshot;
                   if (myPlayerId && state.players.some(p => p.id === myPlayerId)) {
                     joined = true;
@@ -834,8 +883,12 @@ public enum WebAssets {
               && nextState.activeClue
               && nextState.activeClue.activeBuzzerPlayerId === myPlayerId;
 
+            const retryNonce = nextState.voiceRetryNonce || 0;
+            const isRetryBump = retryNonce > lastVoiceRetryNonce;
+            if (isRetryBump) lastVoiceRetryNonce = retryNonce;
+
             if (isMyAnswerTurn) {
-              const key = `${nextState.activeClue.categoryTitle}-${nextState.activeClue.value}-${nextState.activeClue.answerDeadlineEpochMs}`;
+              const key = `${nextState.activeClue.categoryTitle}-${nextState.activeClue.value}-${nextState.activeClue.answerDeadlineEpochMs}-${retryNonce}`;
               if (autoRecordedForClueKey !== key) {
                 clearAutoMicTimer();
                 autoRecordedForClueKey = key;
@@ -854,21 +907,26 @@ public enum WebAssets {
                   }
                 }, 950);
                 draftAnswerText = '';
-                playPhoneBeep('win_buzz');
-                if (navigator.vibrate) navigator.vibrate(55);
+                if (!isRetryBump) playPhoneBeep('win_buzz');
+                if (navigator.vibrate) navigator.vibrate(isRetryBump ? [35, 35, 35] : 55);
                 if (autoMicEnabled && micAvailable && !recordingMode) {
-                  // Wait 200ms so the 75ms phone blip finishes completely before opening the mic;
-                  // VAD arming itself ignores the first 800ms so TV speaker buzz-in chimes can NEVER trigger early auto-submit!
+                  // On auto-reopen after cutoff there's no buzz chime, so reopen in 80ms; otherwise 200ms after the 75ms phone blip.
+                  const reopenDelayMs = isRetryBump ? 80 : 200;
                   autoMicTimer = setTimeout(() => {
                     autoMicTimer = null;
                     if (state && state.phase === 'playerAnswering' && state.activeClue && state.activeClue.activeBuzzerPlayerId === myPlayerId && !recordingMode && autoMicEnabled) {
                       const remMs = state.activeClue.answerDeadlineEpochMs
                         ? Math.max(2500, state.activeClue.answerDeadlineEpochMs - (Date.now() + serverClockOffsetMs) - 150)
                         : 8000;
-                      // Stays open across the full timeout while thinking, and auto-submits 1.35s after you finish speaking!
+                      // Stays open across the full timeout while thinking, and auto-submits 1.35s after a complete answer (or 3.0s if mid-thought)!
                       startRecording('answer', 1350, remMs);
+                      if (isRetryBump) {
+                        localStatusText = '🔄 Mic back on — go ahead, finish your answer!';
+                        const statusEl = document.getElementById('answerStatusSub');
+                        if (statusEl) statusEl.textContent = localStatusText;
+                      }
                     }
-                  }, 200);
+                  }, reopenDelayMs);
                 }
               }
             } else if (recordingMode === 'answer' && nextState.phase !== 'playerAnswering') {
@@ -883,7 +941,7 @@ public enum WebAssets {
             const isMyBoardTurn = nextState.phase === 'board' && nextState.selectingPlayerId === myPlayerId && remainingClueCount > 1;
             if (isMyBoardTurn && !nextState.hostIsSpeaking) {
               const usedCount = (nextState.categories || []).reduce((acc, c) => acc + (c.clues || []).filter(q => q.isUsed).length, 0);
-              const boardKey = `${nextState.round}-${usedCount}-${myPlayerId}`;
+              const boardKey = `${nextState.round}-${usedCount}-${myPlayerId}-${retryNonce}`;
               if (autoMicEnabled && micAvailable && !recordingMode && autoRecordedForBoardKey !== boardKey) {
                 autoRecordedForBoardKey = boardKey;
                 clearAutoMicTimer();
@@ -896,8 +954,9 @@ public enum WebAssets {
                     autoMicTimer = setTimeout(() => {
                       autoMicTimer = null;
                       if (state && state.phase === 'board' && state.selectingPlayerId === myPlayerId && !state.hostIsSpeaking && !recordingMode && autoMicEnabled) {
-                        // Generous 1.6s post-speech pause & 20s window so reading a category + amount never cuts off!
+                        // Generous 1.6s post-speech pause (2.6s while waiting for dollar amount) & 20s window!
                         startRecording('board_pick', 1600, 20000);
+                        if (isRetryBump) localStatusText = '🔄 Mic back on — say category & amount!';
                       }
                     }, 110);
                   }
@@ -912,7 +971,7 @@ public enum WebAssets {
               && nextState.activeClue
               && nextState.activeClue.dailyDoublePlayerId === myPlayerId;
             if (isMyDDWager && !nextState.hostIsSpeaking) {
-              const wagerKey = `${nextState.activeClue.categoryTitle}-${nextState.activeClue.value}-${myPlayerId}`;
+              const wagerKey = `${nextState.activeClue.categoryTitle}-${nextState.activeClue.value}-${myPlayerId}-${retryNonce}`;
               if (autoMicEnabled && micAvailable && !recordingMode && autoRecordedForWagerKey !== wagerKey) {
                 autoRecordedForWagerKey = wagerKey;
                 clearAutoMicTimer();
@@ -991,6 +1050,8 @@ public enum WebAssets {
               recordedChunks = [];
               recordingStartedAt = Date.now();
               lastSpeechAt = Date.now();
+              lastLiveTranscriptChangeAt = 0;
+              lastServerLiveTranscript = '';
               heardSpeech = false;
               speechFrameCount = 0;
               ambientNoiseFloor = 0.008;
@@ -1085,7 +1146,28 @@ public enum WebAssets {
                 }
 
                 const minElapsedBeforeAutoStop = (mode === 'answer') ? 1600 : 1000;
-                if (autoSilenceMs > 0 && heardSpeech && (now - lastSpeechAt) > autoSilenceMs && elapsed > minElapsedBeforeAutoStop) {
+                const liveTextNow = currentDisplayCaption();
+                const incompleteNow = isLikelyIncompleteSpeech(mode, liveTextNow);
+                // If the player only got out "What is..." / "Um..." or a category without a dollar amount,
+                // hold the mic open much longer so we NEVER cut them off mid-thought!
+                let effectiveSilenceMs = autoSilenceMs;
+                if (autoSilenceMs > 0 && incompleteNow) {
+                  if (mode === 'answer') effectiveSilenceMs = Math.max(autoSilenceMs, 3000);
+                  else if (mode === 'board_pick') effectiveSilenceMs = Math.max(autoSilenceMs, 2600);
+                  else if (mode === 'wager') effectiveSilenceMs = Math.max(autoSilenceMs, 2200);
+                }
+                const silenceDuration = now - Math.max(lastSpeechAt, lastLiveTranscriptChangeAt);
+                if (autoSilenceMs > 0 && heardSpeech && incompleteNow && silenceDuration > 1150 && silenceDuration < effectiveSilenceMs) {
+                  const keepGoingHint = mode === 'board_pick'
+                    ? 'Keep going — say the dollar amount too...'
+                    : 'Keep going — finish your answer...';
+                  if (localStatusText !== keepGoingHint) {
+                    localStatusText = keepGoingHint;
+                    const statusEl = document.getElementById('answerStatusSub');
+                    if (statusEl) statusEl.textContent = localStatusText;
+                  }
+                }
+                if (autoSilenceMs > 0 && heardSpeech && silenceDuration > effectiveSilenceMs && elapsed > minElapsedBeforeAutoStop) {
                   stopAndSendRecording();
                 } else if (elapsed > recordingMaxMs) {
                   // On board_pick / wager, don't send empty silence if nobody spoke; on answer, always submit at timeout!
@@ -1282,7 +1364,7 @@ public enum WebAssets {
             const ac = state.activeClue || {};
             const fs = state.finalState || {};
             return [
-              state.phase, state.round, state.selectingPlayerId, state.hostIsSpeaking ? 'S' : 'Q', state.isProcessingVoice ? 'P' : 'I',
+              state.phase, state.round, state.selectingPlayerId, state.hostIsSpeaking ? 'S' : 'Q', state.isProcessingVoice ? 'P' : 'I', state.voiceRetryNonce || 0,
               ac.activeBuzzerPlayerId, ac.buzzedAtMs, ac.categoryTitle, ac.value, ac.effectiveWager, ac.verdict,
               ac.mediaKind, ac.mediaURL, ac.isPlayingClueAudio ? 'A' : 'N',
               (state.phase === 'playerAnswering' ? '' : ac.liveTranscript),

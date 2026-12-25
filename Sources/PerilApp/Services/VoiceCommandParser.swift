@@ -148,8 +148,17 @@ public final class VoiceCommandParser: Sendable {
             return ClueSelectionMatch(categoryIndex: catIdx, clueIndex: remainingIndices[0], transcript: transcript)
         }
 
+        // If the player was clearly cut off mid-selection (e.g. "World Capitals for..." / "Science for uh"),
+        // do NOT silently guess the lowest row — return nil so GameEngine reopens the mic!
+        let trimmedWords = lower
+            .replacingOccurrences(of: #"[^a-z0-9'\s]"#, with: " ", options: .regularExpression)
+            .split(whereSeparator: { $0.isWhitespace })
+            .map(String.init)
+        let trailingCutoffWords: Set<String> = ["for", "um", "uh", "umm", "uhh", "the", "a", "dollar", "dollars"]
+        let endedMidPick = requestedValue == nil && (trimmedWords.last.map { trailingCutoffWords.contains($0) } ?? false)
+
         // If the player said a clear category name + no value (e.g. "Let's start World Capitals"), pick the lowest remaining
-        if requestedValue == nil && bestCatScore >= 0.85, let firstUnused = remainingIndices.first {
+        if requestedValue == nil && !endedMidPick && bestCatScore >= 0.85, let firstUnused = remainingIndices.first {
             return ClueSelectionMatch(categoryIndex: catIdx, clueIndex: firstUnused, transcript: transcript)
         }
 

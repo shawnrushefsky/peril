@@ -3,6 +3,7 @@ import Foundation
 public struct JudgeMatchContext: Sendable, Equatable {
     public let canRebound: Bool
     public let allowBeMoreSpecific: Bool
+    public let allowCutoffRetry: Bool
     public let takesLeadIfCorrect: Bool
     public let exitsNegativesIfCorrect: Bool
     public let projectedScoreIfCorrect: Int
@@ -16,6 +17,7 @@ public struct JudgeMatchContext: Sendable, Equatable {
     public init(
         canRebound: Bool = true,
         allowBeMoreSpecific: Bool = true,
+        allowCutoffRetry: Bool = false,
         takesLeadIfCorrect: Bool = false,
         exitsNegativesIfCorrect: Bool = false,
         projectedScoreIfCorrect: Int = 0,
@@ -24,6 +26,7 @@ public struct JudgeMatchContext: Sendable, Equatable {
     ) {
         self.canRebound = canRebound
         self.allowBeMoreSpecific = allowBeMoreSpecific
+        self.allowCutoffRetry = allowCutoffRetry
         self.takesLeadIfCorrect = takesLeadIfCorrect
         self.exitsNegativesIfCorrect = exitsNegativesIfCorrect
         self.projectedScoreIfCorrect = projectedScoreIfCorrect
@@ -217,7 +220,7 @@ public final class JudgeService: Sendable {
             hostProfile: hostProfile,
             matchContext: matchContext
         )
-        if !transcript.isEmpty && result.verdict != .needsMoreSpecific && !matchContext.hasDynamicMatchNote {
+        if !transcript.isEmpty && result.verdict != .needsMoreSpecific && result.verdict != .cutOff && !matchContext.hasDynamicMatchNote {
             let cacheKey = cache.judgeKey(
                 provider: config.provider,
                 model: config.model,
@@ -433,7 +436,7 @@ public final class JudgeService: Sendable {
             hostProfile: hostProfile,
             matchContext: matchContext
         )
-        if result.verdict != .needsMoreSpecific && !matchContext.hasDynamicMatchNote {
+        if result.verdict != .needsMoreSpecific && result.verdict != .cutOff && !matchContext.hasDynamicMatchNote {
             cache.storeJudge(key: cacheKey, result: result, playerName: playerName)
         }
         return result
@@ -484,6 +487,14 @@ public final class JudgeService: Sendable {
             ? "- If the player is on the right track but ambiguous (e.g. 'Roosevelt' when Teddy vs. Franklin matters, 'Carolina' instead of 'North Carolina', or too broad a title), return verdict \"needs_more_specific\" and prompt them briskly ('Be more specific, <name>.')."
             : "- Do NOT return \"needs_more_specific\" (they already had a follow-up); rule definitively \"correct\" or \"incorrect\"."
 
+        let cutoffRule = matchContext.allowCutoffRetry
+            ? "- Premature mic cutoff rescue: if the recording or transcript clearly cut off the contestant mid-sentence or mid-word (for example: only a buzzer chime/cough/silence with no human speech, just a bare starter like 'What is...' / 'Who is the...' / 'Um...', or audio clipped right in the middle of a word before they finished answering), return verdict \"cut_off\" with a super brisk 3-6 word prompt ('Go ahead, <name>—finish that!') so we reopen their mic without docking points. Do NOT use \"cut_off\" for a complete wrong guess."
+            : "- Do NOT return \"cut_off\"."
+
+        let verdictList = matchContext.allowCutoffRetry
+            ? "\"correct\" | \"incorrect\" | \"phrasing_warning\" | \"needs_more_specific\" | \"cut_off\""
+            : "\"correct\" | \"incorrect\" | \"phrasing_warning\" | \"needs_more_specific\""
+
         let incorrectEtiquette = matchContext.canRebound
             ? "- When \"incorrect\", OTHER PLAYERS CAN STILL REBOUND BUZZ: NEVER reveal or hint at the canonical answer! Keep it crisp and immediate (e.g. 'No, sorry.' or a tiny non-spoiler aside like 'No, wrong Roosevelt—anyone else?')."
             : "- When \"incorrect\", NO ONE ELSE CAN BUZZ: smoothly reveal the canonical answer AND attach ONE ultra-brief factual trivia tidbit (e.g. 'No—we were looking for Mercury, just 36 million miles from the Sun.')."
@@ -510,6 +521,7 @@ public final class JudgeService: Sendable {
         - Tolerate minor speech-to-text slips/homophones; accept unambiguous surnames, standard synonyms, equivalent titles.
         - Phrasing rule: \(phrasingRule)
         \(specificityRule)
+        \(cutoffRule)
 
         Authentic Jeopardy host_response craft:
         \(styleRule)
@@ -519,7 +531,7 @@ public final class JudgeService: Sendable {
 
         Return ONLY valid JSON:
         {\(transcriptField)
-          "verdict": "correct" | "incorrect" | "phrasing_warning" | "needs_more_specific",
+          "verdict": \(verdictList),
           "confidence": 0.95,
           "host_response": "Brisk in-character ruling + brief trivia tidbit",
           "reasoning": "Brief note"
@@ -539,6 +551,7 @@ public final class JudgeService: Sendable {
         case "correct": verdict = .correct
         case "phrasing_warning": verdict = .phrasingWarning
         case "needs_more_specific": verdict = matchContext.allowBeMoreSpecific ? .needsMoreSpecific : .incorrect
+        case "cut_off", "cutoff", "incomplete": verdict = matchContext.allowCutoffRetry ? .cutOff : .incorrect
         default: verdict = .incorrect
         }
 
@@ -554,6 +567,8 @@ public final class JudgeService: Sendable {
                 : "We'll give you that one, \(playerName)—just remember your phrasing next time."
         case .needsMoreSpecific:
             fallbackHostLine = "Be more specific, \(playerName)."
+        case .cutOff:
+            fallbackHostLine = "Go ahead, \(playerName)—finish your answer."
         case .incorrect:
             fallbackHostLine = hostProfile.fallbackIncorrectLine(playerName: playerName)
         }
@@ -711,6 +726,127 @@ public final class JudgeService: Sendable {
                 )
             }
         }
+    }
+
+    /// Detects when VAD cut off a contestant prematurely (empty/noise-only audio, hesitation fillers,
+    /// a bare question starter like "What is..." / "Who is the...", or a trailing mid-word cutoff).
+    /// Checks expected/acceptable answers so short valid answers (like single letters) are never misclassified.
+    public static func detectPrematureCutoff(
+        transcript: String,
+        expectedAnswer: String = "",
+        acceptableAnswers: [String] = []
+    ) -> Bool {
+        let rawTrimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        if rawTrimmed.isEmpty { return true }
+
+        // Explicit mid-word cutoff punctuation (e.g. "What is Mich-" or "Who is Albe—")
+        if rawTrimmed.hasSuffix("-") || rawTrimmed.hasSuffix("—") {
+            return true
+        }
+
+        // Strip bracketed/parenthesized non-speech tags like [chime], (beep), [silence], (music)
+        let withoutTags = rawTrimmed
+            .replacingOccurrences(of: #"\[[^\]]*\]|\([^\)]*\)"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if withoutTags.isEmpty { return true }
+
+        // Tokenize alphanumeric words (preserving apostrophes inside contractions like "what's")
+        let lower = withoutTags.lowercased()
+        let tokens = lower
+            .replacingOccurrences(of: #"[^a-z0-9'\s]"#, with: " ", options: .regularExpression)
+            .split(whereSeparator: { $0.isWhitespace })
+            .map(String.init)
+        if tokens.isEmpty { return true }
+
+        let fillers: Set<String> = [
+            "um", "uh", "umm", "uhh", "uhm", "er", "err", "hm", "hmm", "hmmm",
+            "ah", "oh", "well", "like", "wait", "hold", "sorry", "beep", "ding", "chime", "buzz"
+        ]
+        let multiWordFillers: Set<String> = [
+            "hold on", "one second", "one sec", "let me think", "just a second", "wait a second", "hang on"
+        ]
+        let joinedTokens = tokens.joined(separator: " ")
+        if multiWordFillers.contains(joinedTokens) || tokens.allSatisfy({ fillers.contains($0) }) {
+            return true
+        }
+
+        // Strip leading fillers so "uh what is" is inspected cleanly
+        var rest = tokens
+        while let first = rest.first, fillers.contains(first) {
+            rest.removeFirst()
+        }
+        if rest.isEmpty { return true }
+
+        // Strip question starters ("what", "what is", "what's", "who was", etc.)
+        let qWords: Set<String> = ["what", "who", "where", "when", "which", "how"]
+        let qContractions: Set<String> = ["what's", "whats", "who's", "whos", "where's", "wheres", "when's", "which's", "how's"]
+        let qVerbs: Set<String> = ["is", "are", "was", "were", "the"]
+
+        var hadQuestionStarter = false
+        if let first = rest.first, qContractions.contains(first) {
+            hadQuestionStarter = true
+            rest.removeFirst()
+        } else if let first = rest.first, qWords.contains(first) {
+            hadQuestionStarter = true
+            rest.removeFirst()
+            if let next = rest.first, qVerbs.contains(next), next != "the" {
+                rest.removeFirst()
+            }
+        }
+
+        // Strip fillers immediately after starter ("what is um...")
+        while let first = rest.first, fillers.contains(first) {
+            rest.removeFirst()
+        }
+
+        // Bare question starter with nothing after it ("What is...", "Who...")
+        if hadQuestionStarter && rest.isEmpty {
+            return true
+        }
+
+        // Trailing dangling article/preposition/filler with no real answer content ("What is the", "Who is a")
+        let danglingTokens: Set<String> = [
+            "the", "a", "an", "of", "in", "on", "at", "to", "for", "and", "or", "this", "that", "my", "his", "her"
+        ]
+        let expectedNormalized = Set(([expectedAnswer] + acceptableAnswers).map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }.filter { !$0.isEmpty })
+
+        if hadQuestionStarter && rest.allSatisfy({ danglingTokens.contains($0) || fillers.contains($0) }) {
+            let candidate = rest.joined(separator: " ")
+            if !expectedNormalized.contains(candidate) {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    /// Combines an earlier partial starter (e.g. "What is" or "Who is the") with the contestant's continuation
+    /// ("Paris") without duplicating if they repeated the full question ("What is Paris").
+    public static func mergePartialTranscript(prior: String?, continuation: String) -> String {
+        let cleanCont = continuation.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanPrior = (prior ?? "")
+            .replacingOccurrences(of: #"\[[^\]]*\]|\([^\)]*\)"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".-—…"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if cleanPrior.isEmpty { return cleanCont }
+        if cleanCont.isEmpty { return cleanPrior }
+
+        // If the player restarted cleanly with a full question ("What is ...") or already included the prior text, keep continuation as-is
+        if isInFormOfQuestion(cleanCont) || cleanCont.lowercased().hasPrefix(cleanPrior.lowercased()) {
+            return cleanCont
+        }
+        // Only prepend prior if it actually carries a question starter or meaningful leading words (not just "um"/"uh")
+        let priorLower = cleanPrior.lowercased()
+        let pureFillers: Set<String> = ["um", "uh", "umm", "uhh", "er", "hm", "hmm", "wait", "sorry"]
+        let priorTokens = priorLower.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        if priorTokens.allSatisfy({ pureFillers.contains($0) }) {
+            return cleanCont
+        }
+        return "\(cleanPrior) \(cleanCont)"
     }
 
     public static func isInFormOfQuestion(_ raw: String) -> Bool {

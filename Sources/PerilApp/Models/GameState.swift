@@ -30,6 +30,8 @@ public struct ActiveClueContext: Codable, Sendable, Equatable {
     public var dailyDoublePlayerId: String?
     public var attemptedPlayerIds: [String]
     public var promptedSpecificityPlayerIds: [String]
+    public var cutoffRetryCountByPlayerId: [String: Int] = [:]
+    public var priorPartialTranscriptByPlayerId: [String: String] = [:]
     public var activeBuzzerPlayerId: String?
     public var buzzedAtMs: Int?
     public var buzzersOpenedAtEpochMs: Int64?
@@ -165,6 +167,7 @@ public struct PublicGameSnapshot: Codable, Sendable, Equatable {
     public let hostIsSpeaking: Bool
     public let hostSpeechSpeed: Double
     public let isProcessingVoice: Bool
+    public let voiceRetryNonce: Int
 }
 
 // MARK: - Client -> Server WebSocket Messages

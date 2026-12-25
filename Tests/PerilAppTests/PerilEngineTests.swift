@@ -1003,6 +1003,120 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertTrue(ctx.hasDynamicMatchNote)
     }
 
+    func testPrematureCutoffDetectionAndPartialTranscriptMerge() {
+        // Cutoff cases
+        XCTAssertTrue(JudgeService.detectPrematureCutoff(transcript: ""))
+        XCTAssertTrue(JudgeService.detectPrematureCutoff(transcript: "[chime]"))
+        XCTAssertTrue(JudgeService.detectPrematureCutoff(transcript: "um uh"))
+        XCTAssertTrue(JudgeService.detectPrematureCutoff(transcript: "What is"))
+        XCTAssertTrue(JudgeService.detectPrematureCutoff(transcript: "Uh, who is the"))
+        XCTAssertTrue(JudgeService.detectPrematureCutoff(transcript: "What is Mich-"))
+
+        // Complete answers must NEVER trigger false-positive cutoff
+        XCTAssertFalse(JudgeService.detectPrematureCutoff(transcript: "What is Paris?"))
+        XCTAssertFalse(JudgeService.detectPrematureCutoff(transcript: "What is the Nile?"))
+        // Single-letter expected answer "A" is respected, not treated as a dangling article
+        XCTAssertFalse(JudgeService.detectPrematureCutoff(transcript: "What is A", expectedAnswer: "A"))
+
+        // Partial transcript merging
+        XCTAssertEqual(JudgeService.mergePartialTranscript(prior: "What is", continuation: "Paris"), "What is Paris")
+        XCTAssertEqual(JudgeService.mergePartialTranscript(prior: "What is the", continuation: "Eiffel Tower"), "What is the Eiffel Tower")
+        XCTAssertEqual(JudgeService.mergePartialTranscript(prior: "What is", continuation: "What is Paris"), "What is Paris")
+        XCTAssertEqual(JudgeService.mergePartialTranscript(prior: "um", continuation: "Paris"), "Paris")
+    }
+
+    @MainActor
+    func testPrematureAnswerCutoffReopensMicAndMergesContinuation() async throws {
+        let settings = SettingsStore(persistToDisk: false)
+        settings.hostVoiceEnabled = false
+        settings.soundEffectsEnabled = false
+        settings.llmProvider = .gemini
+        settings.geminiAPIKey = ""
+
+        let clue = Clue(value: 400, prompt: "This French capital sits on the Seine.", answer: "Paris")
+        let board = GameBoard(
+            title: "Cutoff Test Board",
+            description: "Tests premature mic cutoff recovery",
+            singleRound: [TriviaCategory(title: "WORLD CAPITALS", clues: [
+                clue,
+                Clue(value: 600, prompt: "Capital of Japan.", answer: "Tokyo")
+            ])],
+            doubleRound: [TriviaCategory(title: "DOUBLE", clues: [Clue(value: 400, prompt: "H2O", answer: "Water")])],
+            finalClue: FinalClue(category: "FINAL", prompt: "2+2", answer: "4")
+        )
+
+        let engine = GameEngine(settings: settings, initialBoard: board)
+        let p1 = try engine.registerOrReconnectPlayer(existingId: nil, name: "Mom", colorHex: nil, signatureDataURL: nil).get()
+
+        engine.startGame()
+        engine.skipRoundIntro()
+        engine.selectClue(categoryIndex: 0, clueIndex: 0, byPlayerId: p1.id)
+        engine.hostForceOpenBuzzers()
+        engine.handleBuzz(playerId: p1.id)
+        XCTAssertEqual(engine.phase, .playerAnswering)
+
+        let nonceBefore = engine.makePublicSnapshot().voiceRetryNonce
+
+        // Player gets cut off right after saying "What is..."
+        engine.evaluatePlayerResponse(playerId: p1.id, audioData: nil, mimeType: nil, textAnswer: "What is")
+        try await Task.sleep(for: .milliseconds(120))
+
+        // Score is untouched, player is NOT marked attempted, retry nonce bumped, and mic is back open!
+        XCTAssertEqual(engine.player(id: p1.id)?.score, 0)
+        XCTAssertEqual(engine.phase, .playerAnswering)
+        XCTAssertEqual(engine.activeClue?.activeBuzzerPlayerId, p1.id)
+        XCTAssertFalse(engine.activeClue?.attemptedPlayerIds.contains(p1.id) == true)
+        XCTAssertGreaterThan(engine.makePublicSnapshot().voiceRetryNonce, nonceBefore)
+
+        // Player finishes with just "Paris" — merged with prior "What is" -> "What is Paris" -> CORRECT!
+        engine.evaluatePlayerResponse(playerId: p1.id, audioData: nil, mimeType: nil, textAnswer: "Paris")
+        try await Task.sleep(for: .milliseconds(120))
+
+        XCTAssertEqual(engine.player(id: p1.id)?.score, 400)
+        XCTAssertEqual(engine.activeClue?.lastJudgeResult?.verdict, .correct)
+        XCTAssertEqual(engine.activeClue?.liveTranscript, "What is Paris")
+    }
+
+    @MainActor
+    func testBoardVoiceCutoffDoesNotGuessAndReopensMic() async throws {
+        let settings = SettingsStore(persistToDisk: false)
+        settings.hostVoiceEnabled = false
+        settings.soundEffectsEnabled = false
+        settings.llmProvider = .gemini
+        settings.geminiAPIKey = ""
+
+        let cats = [
+            TriviaCategory(title: "WORLD CAPITALS", clues: [
+                Clue(value: 200, prompt: "France capital", answer: "Paris"),
+                Clue(value: 400, prompt: "Japan capital", answer: "Tokyo")
+            ])
+        ]
+        let parser = VoiceCommandParser()
+        // Cut off right after "for" should NOT silently pick $200!
+        XCTAssertNil(parser.parseClueLocally(transcript: "World Capitals for", categories: cats, lastCategoryIndex: nil))
+
+        let board = GameBoard(
+            title: "Voice Pick Retry Board",
+            description: "Tests board pick mic reopen",
+            singleRound: cats,
+            doubleRound: [TriviaCategory(title: "DOUBLE", clues: [Clue(value: 400, prompt: "H2O", answer: "Water")])],
+            finalClue: FinalClue(category: "FINAL", prompt: "2+2", answer: "4")
+        )
+        let engine = GameEngine(settings: settings, initialBoard: board)
+        let p1 = try engine.registerOrReconnectPlayer(existingId: nil, name: "Mom", colorHex: nil, signatureDataURL: nil).get()
+        engine.startGame()
+        engine.skipRoundIntro()
+        XCTAssertEqual(engine.phase, .board)
+
+        let nonceBefore = engine.makePublicSnapshot().voiceRetryNonce
+        engine.handleVoiceClueSelection(playerId: p1.id, audioData: nil, mimeType: nil, textFallback: "World Capitals for")
+        try await Task.sleep(for: .milliseconds(120))
+
+        // Stays on board and bumps voiceRetryNonce so phone automatically turns mic back on!
+        XCTAssertEqual(engine.phase, .board)
+        XCTAssertGreaterThan(engine.makePublicSnapshot().voiceRetryNonce, nonceBefore)
+    }
+
     @MainActor
     func testCaptureReadmeScreenshotsIfRequested() async throws {
         guard ProcessInfo.processInfo.environment["PERIL_CAPTURE_SCREENSHOTS"] == "1" else { return }
