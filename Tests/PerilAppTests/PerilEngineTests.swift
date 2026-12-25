@@ -911,6 +911,99 @@ final class PerilEngineTests: XCTestCase {
     }
 
     @MainActor
+    func testLastClueInRoundAutoIntroducesAndStarts() async throws {
+        let settings = SettingsStore(persistToDisk: false)
+        settings.hostVoiceEnabled = false
+        settings.soundEffectsEnabled = false
+        settings.llmProvider = .gemini
+        settings.geminiAPIKey = ""
+
+        let clue1 = Clue(value: 200, prompt: "This planet is closest to the Sun.", answer: "Mercury")
+        let clue2 = Clue(value: 400, prompt: "This capital city sits on the Seine.", answer: "Paris")
+        let miniBoard = GameBoard(
+            title: "Mini Finale Board",
+            description: "Two-clue test board",
+            singleRound: [TriviaCategory(title: "QUICK TEST", clues: [clue1, clue2])],
+            doubleRound: [TriviaCategory(title: "DOUBLE TEST", clues: [Clue(value: 400, prompt: "H2O", answer: "Water")])],
+            finalClue: FinalClue(category: "FINAL", prompt: "2+2", answer: "4")
+        )
+
+        let engine = GameEngine(settings: settings, initialBoard: miniBoard)
+        let p1 = try engine.registerOrReconnectPlayer(existingId: nil, name: "Alex", colorHex: nil, signatureDataURL: nil).get()
+
+        engine.startGame()
+        engine.skipRoundIntro()
+        XCTAssertEqual(engine.phase, .board)
+
+        // Play the first of 2 clues, then return to board — only 1 clue remains!
+        engine.selectClue(categoryIndex: 0, clueIndex: 0, byPlayerId: p1.id)
+        engine.hostReturnToBoard()
+
+        // Immediately highlights the sole remaining clue and sets the last-clue banner
+        XCTAssertEqual(engine.highlightedCategoryIndex, 0)
+        XCTAssertEqual(engine.highlightedClueIndex, 1)
+        XCTAssertTrue(engine.hostBannerText?.contains("Last clue") == true)
+
+        // Automatically launches into reading the last clue without needing any player tap or voice pick!
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertTrue(engine.phase == .clueReading || engine.phase == .buzzersOpen)
+        XCTAssertEqual(engine.activeClue?.clue.answer, "Paris")
+    }
+
+    @MainActor
+    func testHostCommentsWhenPlayerComesOutOfNegatives() async throws {
+        let settings = SettingsStore(persistToDisk: false)
+        settings.hostVoiceEnabled = false
+        settings.soundEffectsEnabled = false
+        settings.llmProvider = .gemini
+        settings.geminiAPIKey = ""
+
+        let board = BundledBoards.openingNightBoard()
+        let engine = GameEngine(settings: settings, initialBoard: board)
+        let p1 = try engine.registerOrReconnectPlayer(existingId: nil, name: "Sam", colorHex: nil, signatureDataURL: nil).get()
+
+        engine.startGame()
+        engine.skipRoundIntro()
+
+        // Case 1: -$200 -> +$200 on a $400 clue => comments on coming out of the red!
+        engine.hostAdjustScore(playerId: p1.id, delta: -200)
+        let c400 = board.singleRound[0].clues[1] // $400
+        engine.selectClue(categoryIndex: 0, clueIndex: 1, byPlayerId: p1.id)
+        engine.hostForceOpenBuzzers()
+        engine.handleBuzz(playerId: p1.id)
+        engine.evaluatePlayerResponse(playerId: p1.id, audioData: nil, mimeType: nil, textAnswer: "What is \(c400.answer)?")
+        try await Task.sleep(for: .milliseconds(150))
+
+        XCTAssertEqual(engine.player(id: p1.id)?.score, 200)
+        let response1 = (engine.activeClue?.lastJudgeResult?.hostResponse ?? "").lowercased()
+        XCTAssertTrue(response1.contains("red") || response1.contains("black") || response1.contains("even"), "Expected out-of-negatives commentary, got: \(response1)")
+
+        // Case 2: -$400 -> $0 => comments on getting out of the red / back to even!
+        engine.hostReturnToBoard()
+        engine.hostAdjustScore(playerId: p1.id, delta: -600) // now -$400
+        let c400b = board.singleRound[1].clues[1] // $400
+        engine.selectClue(categoryIndex: 1, clueIndex: 1, byPlayerId: p1.id)
+        engine.hostForceOpenBuzzers()
+        engine.handleBuzz(playerId: p1.id)
+        engine.evaluatePlayerResponse(playerId: p1.id, audioData: nil, mimeType: nil, textAnswer: "What is \(c400b.answer)?")
+        try await Task.sleep(for: .milliseconds(150))
+
+        XCTAssertEqual(engine.player(id: p1.id)?.score, 0)
+        let response2 = (engine.activeClue?.lastJudgeResult?.hostResponse ?? "").lowercased()
+        XCTAssertTrue(response2.contains("red") && response2.contains("even"), "Expected back-to-even out-of-negatives commentary, got: \(response2)")
+
+        // Case 3: LLM safety-net helper doesn't duplicate existing phrasing, and appends when missing
+        let natural = JudgeService.ensureOutOfNegativesMention("Yes! Back in the black, Sam.", newScore: 200)
+        XCTAssertEqual(natural, "Yes! Back in the black, Sam.")
+        let augmented = JudgeService.ensureOutOfNegativesMention("Correct—opened in 1889.", newScore: 200)
+        XCTAssertTrue(augmented.lowercased().contains("out of the red"))
+
+        // Case 4: Dynamic match note flag disables stale caching when exiting negatives
+        let ctx = JudgeMatchContext(exitsNegativesIfCorrect: true, projectedScoreIfCorrect: 200)
+        XCTAssertTrue(ctx.hasDynamicMatchNote)
+    }
+
+    @MainActor
     func testCaptureReadmeScreenshotsIfRequested() async throws {
         guard ProcessInfo.processInfo.environment["PERIL_CAPTURE_SCREENSHOTS"] == "1" else { return }
 

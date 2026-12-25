@@ -4,23 +4,29 @@ public struct JudgeMatchContext: Sendable, Equatable {
     public let canRebound: Bool
     public let allowBeMoreSpecific: Bool
     public let takesLeadIfCorrect: Bool
+    public let exitsNegativesIfCorrect: Bool
+    public let projectedScoreIfCorrect: Int
     public let currentStreak: Int
     public let completesCategory: Bool
 
     public var hasDynamicMatchNote: Bool {
-        takesLeadIfCorrect || currentStreak >= 2 || completesCategory
+        takesLeadIfCorrect || exitsNegativesIfCorrect || currentStreak >= 2 || completesCategory
     }
 
     public init(
         canRebound: Bool = true,
         allowBeMoreSpecific: Bool = true,
         takesLeadIfCorrect: Bool = false,
+        exitsNegativesIfCorrect: Bool = false,
+        projectedScoreIfCorrect: Int = 0,
         currentStreak: Int = 0,
         completesCategory: Bool = false
     ) {
         self.canRebound = canRebound
         self.allowBeMoreSpecific = allowBeMoreSpecific
         self.takesLeadIfCorrect = takesLeadIfCorrect
+        self.exitsNegativesIfCorrect = exitsNegativesIfCorrect
+        self.projectedScoreIfCorrect = projectedScoreIfCorrect
         self.currentStreak = currentStreak
         self.completesCategory = completesCategory
     }
@@ -209,7 +215,7 @@ public final class JudgeService: Sendable {
             playerName: playerName,
             transcript: transcript,
             hostProfile: hostProfile,
-            allowBeMoreSpecific: matchContext.allowBeMoreSpecific
+            matchContext: matchContext
         )
         if !transcript.isEmpty && result.verdict != .needsMoreSpecific && !matchContext.hasDynamicMatchNote {
             let cacheKey = cache.judgeKey(
@@ -269,7 +275,8 @@ public final class JudgeService: Sendable {
                 round: round,
                 strictness: strictness,
                 playerAlreadyUsedWarning: playerAlreadyUsedWarning,
-                hostProfile: hostProfile
+                hostProfile: hostProfile,
+                matchContext: matchContext
            ) {
             return instant
         }
@@ -299,7 +306,8 @@ public final class JudgeService: Sendable {
                     round: round,
                     strictness: strictness,
                     playerAlreadyUsedWarning: playerAlreadyUsedWarning,
-                    hostProfile: hostProfile
+                    hostProfile: hostProfile,
+                    matchContext: matchContext
                 )
                 fallback.reasoning += " (LLM fallback due to: \(error.localizedDescription))"
                 return fallback
@@ -314,7 +322,8 @@ public final class JudgeService: Sendable {
             round: round,
             strictness: strictness,
             playerAlreadyUsedWarning: playerAlreadyUsedWarning,
-            hostProfile: hostProfile
+            hostProfile: hostProfile,
+            matchContext: matchContext
         )
     }
 
@@ -326,7 +335,8 @@ public final class JudgeService: Sendable {
         round: RoundKind,
         strictness: QuestionStrictness,
         playerAlreadyUsedWarning: Bool,
-        hostProfile: HostProfile
+        hostProfile: HostProfile,
+        matchContext: JudgeMatchContext
     ) -> JudgeResult? {
         let stripped = Self.normalizeAnswer(Self.stripQuestionPrefix(playerTranscript))
         let candidates = ([expectedAnswer] + acceptableAnswers).map(Self.normalizeAnswer).filter { !$0.isEmpty }
@@ -334,10 +344,13 @@ public final class JudgeService: Sendable {
 
         let hasQ = Self.isInFormOfQuestion(playerTranscript)
         if hasQ || strictness == .relaxed {
+            let line = matchContext.exitsNegativesIfCorrect
+                ? hostProfile.fallbackOutOfNegativesLine(playerName: playerName, newScore: matchContext.projectedScoreIfCorrect)
+                : hostProfile.fallbackCorrectLine(playerName: playerName)
             return JudgeResult(
                 verdict: .correct,
                 confidence: 1.0,
-                hostResponse: hostProfile.fallbackCorrectLine(playerName: playerName),
+                hostResponse: line,
                 reasoning: "Instant exact match.",
                 transcript: playerTranscript,
                 usedFallback: false
@@ -418,7 +431,7 @@ public final class JudgeService: Sendable {
             playerName: playerName,
             transcript: playerTranscript,
             hostProfile: hostProfile,
-            allowBeMoreSpecific: matchContext.allowBeMoreSpecific
+            matchContext: matchContext
         )
         if result.verdict != .needsMoreSpecific && !matchContext.hasDynamicMatchNote {
             cache.storeJudge(key: cacheKey, result: result, playerName: playerName)
@@ -428,6 +441,13 @@ public final class JudgeService: Sendable {
 
     private func buildMatchNote(matchContext: JudgeMatchContext, playerName: String) -> String {
         var parts: [String] = []
+        if matchContext.exitsNegativesIfCorrect {
+            if matchContext.projectedScoreIfCorrect == 0 {
+                parts.append("IMPORTANT: \(playerName) was in the negative and gets OUT of the red (back to even at $0) if correct — celebrate them coming out of the negative!")
+            } else {
+                parts.append("IMPORTANT: \(playerName) was in the negative and gets OUT of the red (back in positive territory at $\(matchContext.projectedScoreIfCorrect)) if correct — celebrate them coming out of the negatives!")
+            }
+        }
         if matchContext.takesLeadIfCorrect { parts.append("takes lead if correct") }
         if matchContext.currentStreak >= 2 { parts.append("on a \(matchContext.currentStreak + 1)-clue streak if correct") }
         if matchContext.completesCategory { parts.append("this is the final clue of the category") }
@@ -473,7 +493,9 @@ public final class JudgeService: Sendable {
             : "- Stay in character as \(hostProfile.name) with classic Jeopardy broadcast poise (like Alex Trebek or Ken Jennings). Keep every line brisk and spoken-word natural: 8-22 words max, 1-2 tight clauses."
 
         let correctMatchGuidance: String
-        if matchContext.hasDynamicMatchNote {
+        if matchContext.exitsNegativesIfCorrect {
+            correctMatchGuidance = "AND because Match Context notes they are coming OUT of the negatives, explicitly comment on getting out of the red / back in the black (ONLY if verdict is \"correct\" or \"phrasing_warning\"; never invent streak numbers)."
+        } else if matchContext.hasDynamicMatchNote {
             correctMatchGuidance = "OR briefly acknowledge the exact Match Context note provided below (never exaggerate or invent numbers)."
         } else {
             correctMatchGuidance = "Do NOT mention or invent any streak count, 'in a row', or score/lead change."
@@ -510,36 +532,65 @@ public final class JudgeService: Sendable {
         playerName: String,
         transcript: String,
         hostProfile: HostProfile,
-        allowBeMoreSpecific: Bool
+        matchContext: JudgeMatchContext
     ) -> JudgeResult {
         let verdict: JudgeVerdict
         switch decoded.verdict.lowercased() {
         case "correct": verdict = .correct
         case "phrasing_warning": verdict = .phrasingWarning
-        case "needs_more_specific": verdict = allowBeMoreSpecific ? .needsMoreSpecific : .incorrect
+        case "needs_more_specific": verdict = matchContext.allowBeMoreSpecific ? .needsMoreSpecific : .incorrect
         default: verdict = .incorrect
         }
 
         let fallbackHostLine: String
         switch verdict {
         case .correct:
-            fallbackHostLine = hostProfile.fallbackCorrectLine(playerName: playerName)
+            fallbackHostLine = matchContext.exitsNegativesIfCorrect
+                ? hostProfile.fallbackOutOfNegativesLine(playerName: playerName, newScore: matchContext.projectedScoreIfCorrect)
+                : hostProfile.fallbackCorrectLine(playerName: playerName)
         case .phrasingWarning:
-            fallbackHostLine = "We'll give you that one, \(playerName)—just remember your phrasing next time."
+            fallbackHostLine = matchContext.exitsNegativesIfCorrect
+                ? "We'll give you that one, \(playerName)—that gets you out of the red, just remember your phrasing next time."
+                : "We'll give you that one, \(playerName)—just remember your phrasing next time."
         case .needsMoreSpecific:
             fallbackHostLine = "Be more specific, \(playerName)."
         case .incorrect:
             fallbackHostLine = hostProfile.fallbackIncorrectLine(playerName: playerName)
         }
 
+        var response = decoded.host_response?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if response.isEmpty {
+            response = fallbackHostLine
+        } else if matchContext.exitsNegativesIfCorrect && (verdict == .correct || verdict == .phrasingWarning) {
+            response = Self.ensureOutOfNegativesMention(response, newScore: matchContext.projectedScoreIfCorrect)
+        }
+
         return JudgeResult(
             verdict: verdict,
             confidence: decoded.confidence ?? 0.9,
-            hostResponse: decoded.host_response?.isEmpty == false ? decoded.host_response! : fallbackHostLine,
+            hostResponse: response,
             reasoning: decoded.reasoning ?? "Judged by LLM.",
             transcript: transcript,
             usedFallback: false
         )
+    }
+
+    public static func ensureOutOfNegativesMention(_ line: String, newScore: Int) -> String {
+        let lower = line.lowercased()
+        let indicators = [
+            "out of the red", "in the red", "in the black", "back in black",
+            "negative", "minus", "out of the hole", "back to even", "even at",
+            "positive", "above zero", "back to zero", "waterline", "deficit", "ledger"
+        ]
+        if indicators.contains(where: { lower.contains($0) }) {
+            return line
+        }
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        let separator = trimmed.hasSuffix(".") || trimmed.hasSuffix("!") || trimmed.hasSuffix("?") ? " " : " — "
+        let kicker = newScore == 0
+            ? "And that gets you out of the red and back to even!"
+            : "And you're out of the red, up to $\(newScore)!"
+        return trimmed + separator + kicker
     }
 
     // MARK: - Local Deterministic Fallback Judge (Works Offline / Without Keys)
@@ -552,7 +603,8 @@ public final class JudgeService: Sendable {
         round: RoundKind,
         strictness: QuestionStrictness,
         playerAlreadyUsedWarning: Bool,
-        hostProfile: HostProfile = HostProfile()
+        hostProfile: HostProfile = HostProfile(),
+        matchContext: JudgeMatchContext = JudgeMatchContext()
     ) -> JudgeResult {
         let hasQuestionForm = Self.isInFormOfQuestion(playerTranscript)
         let strippedPlayer = Self.normalizeAnswer(Self.stripQuestionPrefix(playerTranscript))
@@ -592,12 +644,16 @@ public final class JudgeService: Sendable {
             )
         }
 
+        let correctHostLine = matchContext.exitsNegativesIfCorrect
+            ? hostProfile.fallbackOutOfNegativesLine(playerName: playerName, newScore: matchContext.projectedScoreIfCorrect)
+            : hostProfile.fallbackCorrectLine(playerName: playerName)
+
         switch strictness {
         case .relaxed:
             return JudgeResult(
                 verdict: .correct,
                 confidence: bestScore,
-                hostResponse: hostProfile.fallbackCorrectLine(playerName: playerName),
+                hostResponse: correctHostLine,
                 reasoning: "Local match (\(Int(bestScore * 100))%), relaxed phrasing.",
                 transcript: playerTranscript,
                 usedFallback: true
@@ -607,7 +663,7 @@ public final class JudgeService: Sendable {
                 return JudgeResult(
                     verdict: .correct,
                     confidence: bestScore,
-                    hostResponse: hostProfile.fallbackCorrectLine(playerName: playerName),
+                    hostResponse: correctHostLine,
                     reasoning: "Local match (\(Int(bestScore * 100))%) with question form.",
                     transcript: playerTranscript,
                     usedFallback: true
@@ -627,16 +683,19 @@ public final class JudgeService: Sendable {
                 return JudgeResult(
                     verdict: .correct,
                     confidence: bestScore,
-                    hostResponse: hostProfile.fallbackCorrectLine(playerName: playerName),
+                    hostResponse: correctHostLine,
                     reasoning: "Local match (\(Int(bestScore * 100))%) with question form.",
                     transcript: playerTranscript,
                     usedFallback: true
                 )
             } else if round == .single && !playerAlreadyUsedWarning {
+                let warnLine = matchContext.exitsNegativesIfCorrect
+                    ? "We'll give you that one, \(playerName)—that gets you out of the red, just don't forget your phrasing next time."
+                    : "We'll give you that one, \(playerName), just don't forget your phrasing next time."
                 return JudgeResult(
                     verdict: .phrasingWarning,
                     confidence: bestScore,
-                    hostResponse: "We'll give you that one, \(playerName), just don't forget your phrasing next time.",
+                    hostResponse: warnLine,
                     reasoning: "Single Peril first phrasing reminder.",
                     transcript: playerTranscript,
                     usedFallback: true

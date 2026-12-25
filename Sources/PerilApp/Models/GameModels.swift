@@ -783,6 +783,63 @@ public struct HostProfile: Codable, Sendable, Equatable {
         }
     }
 
+    public func fallbackLastClueIntro(roundTitle: String, category: String, value: Int) -> String {
+        switch preset {
+        case .classic:
+            return [
+                "Just one clue left in \(roundTitle) — \(category) for \(value) dollars.",
+                "Last clue on the board: \(category) for \(value) dollars. Here we go.",
+                "Only one clue left — \(category) for \(value) dollars."
+            ].randomElement()!
+        case .ghost:
+            return "One final clue lingers in \(roundTitle) — \(category) for \(value) dollars."
+        case .pirate:
+            return "One last clue left in the chest — \(category) for \(value) dollars. Eyes sharp!"
+        case .rhyming:
+            return "One last clue remains on the wall — \(category) for \(value) dollars, ready for all!"
+        case .noir:
+            return "Down to the last clue of \(roundTitle) — \(category) for \(value) dollars. Let's close it out."
+        case .shakespeare:
+            return "One final clue awaits in \(roundTitle) — \(category) for \(value) dollars!"
+        case .custom:
+            return "Just one clue left in \(roundTitle) — \(category) for \(value) dollars."
+        }
+    }
+
+    public func fallbackOutOfNegativesLine(playerName: String, newScore: Int) -> String {
+        if newScore == 0 {
+            switch preset {
+            case .classic, .custom:
+                return "Yes, \(playerName)—and that gets you out of the red and back to even!"
+            case .ghost:
+                return "Well done, \(playerName)—you've risen out of the red and back to even!"
+            case .pirate:
+                return "Aye, \(playerName)—back above the waterline and even at zero!"
+            case .rhyming:
+                return "Right you are, \(playerName), no longer in the red—back to even with the board ahead!"
+            case .noir:
+                return "That's the ticket, \(playerName)—you're out of the red and back to even."
+            case .shakespeare:
+                return "Well struck, \(playerName)! Out of the red and even once more!"
+            }
+        } else {
+            switch preset {
+            case .classic, .custom:
+                return "Yes, \(playerName)—and you're out of the red, up to $\(newScore)!"
+            case .ghost:
+                return "Spookily sharp, \(playerName)—you've escaped the red and climbed to $\(newScore)!"
+            case .pirate:
+                return "Aye, \(playerName)—out of Davy Jones's red and back in the black at $\(newScore)!"
+            case .rhyming:
+                return "Right on cue, \(playerName), you're out of the red—$\(newScore) on the board and moving ahead!"
+            case .noir:
+                return "Nice work, \(playerName)—you're out of the red and back in the black at $\(newScore)."
+            case .shakespeare:
+                return "Huzzah, \(playerName)! Out of the red and into the black at $\(newScore)!"
+            }
+        }
+    }
+
     public func fallbackCorrectLine(playerName: String) -> String {
         switch preset {
         case .classic:

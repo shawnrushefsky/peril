@@ -877,8 +877,10 @@ public enum WebAssets {
               cancelRecording();
             }
 
-            // Auto-enable mic for YOUR BOARD PICK right after the host stops speaking!
-            const isMyBoardTurn = nextState.phase === 'board' && nextState.selectingPlayerId === myPlayerId;
+            // Auto-enable mic for YOUR BOARD PICK right after the host stops speaking
+            // (skipped when only 1 clue remains, since the host auto-introduces & starts it!)
+            const remainingClueCount = (nextState.categories || []).reduce((acc, c) => acc + (c.clues || []).filter(q => !q.isUsed).length, 0);
+            const isMyBoardTurn = nextState.phase === 'board' && nextState.selectingPlayerId === myPlayerId && remainingClueCount > 1;
             if (isMyBoardTurn && !nextState.hostIsSpeaking) {
               const usedCount = (nextState.categories || []).reduce((acc, c) => acc + (c.clues || []).filter(q => q.isUsed).length, 0);
               const boardKey = `${nextState.round}-${usedCount}-${myPlayerId}`;
@@ -1450,6 +1452,18 @@ public enum WebAssets {
           }
 
           function renderBoardPicker(container, player) {
+            const remainingClues = (state.categories || []).reduce((acc, c) => acc + (c.clues || []).filter(q => !q.isUsed).length, 0);
+            if (remainingClues === 1) {
+              container.innerHTML = `
+                <div class="card" style="text-align:center;padding:28px 18px;">
+                  <div style="font-size:40px;margin-bottom:8px;">🎬</div>
+                  <h2 style="color:var(--gold);">FINAL CLUE OF THE ROUND</h2>
+                  <p class="subtle">The host is introducing the last clue on the board — get ready to buzz in!</p>
+                  <div id="boardLiveBanner" class="banner" style="margin-top:14px;display:${state.hostBannerText ? 'block' : 'none'};">${escapeHtml(state.hostBannerText || '')}</div>
+                </div>
+              `;
+              return;
+            }
             const isSelector = state.selectingPlayerId === player.id;
             const selectorObj = state.players.find(p => p.id === state.selectingPlayerId);
             if (!isSelector) {

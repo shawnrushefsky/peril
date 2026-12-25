@@ -417,9 +417,16 @@ public final class GameEngine: ObservableObject {
         buzzerLockoutUntilEpochMs = [:]
         phase = .board
 
+        // Collect all remaining clues on the board
+        var remaining: [(catIndex: Int, clueIndex: Int, category: TriviaCategory, clue: Clue)] = []
+        for (cIdx, cat) in currentCategories.enumerated() {
+            for (qIdx, clue) in cat.clues.enumerated() where !clue.isUsed {
+                remaining.append((cIdx, qIdx, cat, clue))
+            }
+        }
+
         // Check if current round is completely cleared
-        let hasRemaining = currentCategories.contains { cat in cat.clues.contains { !$0.isUsed } }
-        if !hasRemaining {
+        if remaining.isEmpty {
             if round == .single {
                 beginRoundIntro(for: .double)
             } else if round == .double {
@@ -431,15 +438,40 @@ public final class GameEngine: ObservableObject {
         if selectingPlayerId == nil {
             selectingPlayerId = players.first?.id
         }
-        let remainingClueCount = currentCategories.flatMap(\.clues).filter { !$0.isUsed }.count
-        let selectorName = player(id: selectingPlayerId)?.name ?? "Contestant"
-        hostBannerText = remainingClueCount == 1
-            ? "One clue left on the board—\(selectorName), take us home!"
-            : "\(selectorName), select a category and amount—by voice or tap."
-        broadcast()
 
-        // Smart prefetch: warm cache for likely next clues (next in same category + top open rows) for 0ms clue playback!
+        // Smart prefetch: warm cache for likely next clues (and next round ahead of time)
         prefetchLikelyNextClues()
+
+        // Authentic Jeopardy pacing: when only 1 clue remains in the round, the host
+        // highlights it, introduces it, and launches straight into it automatically!
+        if remaining.count == 1, let last = remaining.first {
+            highlightedCategoryIndex = last.catIndex
+            highlightedClueIndex = last.clueIndex
+            let roundName = round.displayTitle
+            let introLine = settings.activeHostProfile.fallbackLastClueIntro(
+                roundTitle: roundName,
+                category: last.category.title,
+                value: last.clue.value
+            )
+            hostBannerText = "Last clue of \(roundName): \(last.category.title) for $\(last.clue.value)!"
+            log("Auto-introducing final clue of \(roundName): \(last.category.title) ($\(last.clue.value)).")
+            playSFX(.voiceSelect)
+            broadcast()
+
+            speechFlowTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.speakHost(introLine)
+                guard !Task.isCancelled, self.phase == .board else { return }
+                try? await Task.sleep(for: .milliseconds(self.settings.hostVoiceEnabled ? 220 : 120))
+                guard !Task.isCancelled, self.phase == .board else { return }
+                self.selectClue(categoryIndex: last.catIndex, clueIndex: last.clueIndex)
+            }
+            return
+        }
+
+        let selectorName = player(id: selectingPlayerId)?.name ?? "Contestant"
+        hostBannerText = "\(selectorName), select a category and amount—by voice or tap."
+        broadcast()
 
         if announceSelector {
             let controlLine = [
@@ -595,6 +627,9 @@ public final class GameEngine: ObservableObject {
         liveTranscriptFallback: String? = nil
     ) {
         guard phase == .board else { return }
+        // Ignore voice picks when only 1 clue remains (the host auto-introduces & starts it)
+        let remainingCount = currentCategories.flatMap(\.clues).filter { !$0.isUsed }.count
+        guard remainingCount > 1 else { return }
         // Only the controlling player (or anyone if host hasn't assigned) can pick
         if let selector = selectingPlayerId, selector != playerId {
             return
@@ -1246,8 +1281,10 @@ public final class GameEngine: ObservableObject {
         let canRebound = !ctx.isDailyDouble && players.contains(where: { $0.id != playerId && !ctx.attemptedPlayerIds.contains($0.id) })
         let allowSpecific = !ctx.promptedSpecificityPlayerIds.contains(playerId)
         let currentScore = player(id: playerId)?.score ?? 0
+        let projectedScore = currentScore + ctx.effectiveWager
+        let exitsNegatives = currentScore < 0 && projectedScore >= 0
         let topOtherScore = players.filter { $0.id != playerId }.map(\.score).max() ?? Int.min
-        let takesLead = players.count > 1 && currentScore <= topOtherScore && (currentScore + ctx.effectiveWager) > topOtherScore
+        let takesLead = players.count > 1 && currentScore <= topOtherScore && projectedScore > topOtherScore
         let streak = streakByPlayerId[playerId, default: 0]
         let completesCat = currentCategories.indices.contains(ctx.categoryIndex)
             && currentCategories[ctx.categoryIndex].clues.allSatisfy(\.isUsed)
@@ -1255,6 +1292,8 @@ public final class GameEngine: ObservableObject {
             canRebound: canRebound,
             allowBeMoreSpecific: allowSpecific,
             takesLeadIfCorrect: takesLead,
+            exitsNegativesIfCorrect: exitsNegatives,
+            projectedScoreIfCorrect: projectedScore,
             currentStreak: streak,
             completesCategory: completesCat
         )
@@ -1464,12 +1503,24 @@ public final class GameEngine: ObservableObject {
         let prevDelta = ctx.lastAwardedDelta ?? 0
         let newDelta = accept ? ctx.effectiveWager : -ctx.effectiveWager
         let adjustment = newDelta - prevDelta
+        let scoreBeforeOverride = players[idx].score
         players[idx].score += adjustment
+        let newScore = players[idx].score
 
         let pName = players[idx].name
-        let rulingLine = accept
-            ? "Our judges have reviewed that—we're going to credit \(pName)!"
-            : "After review, our judges cannot accept that response, \(pName)."
+        let cameOutOfNegatives = accept && scoreBeforeOverride < 0 && newScore >= 0
+        let rulingLine: String
+        if accept {
+            if cameOutOfNegatives {
+                rulingLine = newScore == 0
+                    ? "Our judges have reviewed that—we're going to credit \(pName), and that brings you out of the red and back to even!"
+                    : "Our judges have reviewed that—we're going to credit \(pName), and that puts you out of the red at $\(newScore)!"
+            } else {
+                rulingLine = "Our judges have reviewed that—we're going to credit \(pName)!"
+            }
+        } else {
+            rulingLine = "After review, our judges cannot accept that response, \(pName)."
+        }
         ctx.lastAwardedDelta = newDelta
         ctx.lastJudgeResult = JudgeResult(
             verdict: accept ? .correct : .incorrect,
@@ -1773,6 +1824,7 @@ public final class GameEngine: ObservableObject {
                         wrote: wrote,
                         isCorrect: isRight,
                         wager: wager,
+                        previousScore: baseScore,
                         newScore: projectedScore
                     ))
                 }
@@ -1796,10 +1848,12 @@ public final class GameEngine: ObservableObject {
         wrote: String,
         isCorrect: Bool,
         wager: Int,
+        previousScore: Int = 0,
         newScore: Int
     ) -> String {
         if isCorrect {
-            return "\(playerName), you wrote: \(wrote). That is correct! You wagered \(wager) dollars, bringing your total to \(newScore) dollars."
+            let outOfRed = (previousScore < 0 && newScore >= 0) ? " — out of the red" : ""
+            return "\(playerName), you wrote: \(wrote). That is correct! You wagered \(wager) dollars, bringing your total to \(newScore) dollars\(outOfRed)."
         } else {
             return "\(playerName), you wrote: \(wrote). Sorry, that's not it. That costs you \(wager) dollars, bringing your total to \(newScore) dollars."
         }
@@ -1843,6 +1897,7 @@ public final class GameEngine: ObservableObject {
             // Authentic Jeopardy rule: once a contestant reveals the right response, the answer is now known!
             fc.isAnswerRevealed = true
         }
+        let scoreBeforeFinal = player(id: pid)?.score ?? 0
         if let pIdx = players.firstIndex(where: { $0.id == pid }) {
             players[pIdx].score += isCorrect ? wager : -wager
         }
@@ -1865,6 +1920,7 @@ public final class GameEngine: ObservableObject {
                 wrote: wrote,
                 isCorrect: isCorrect,
                 wager: wager,
+                previousScore: scoreBeforeFinal,
                 newScore: newScore
             )
             await self.speakHost(spokenLine)
