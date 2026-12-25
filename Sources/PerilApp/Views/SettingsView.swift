@@ -77,7 +77,11 @@ public struct SettingsView: View {
         .frame(width: 810, height: 650)
         .onAppear {
             refreshCacheStats()
-            if settings.llmProvider.isLocal { probeActiveLocalServer() }
+            if settings.llmProvider.isLocal {
+                probeActiveLocalServer()
+            } else if settings.llmProvider == .custom {
+                autoDiscoverBasetenIfApplicable(silent: true)
+            }
         }
     }
 
@@ -348,7 +352,11 @@ public struct SettingsView: View {
                     fetchedModels = []
                     llmStatus = nil
                     localServerReachable = nil
-                    if newProvider.isLocal { probeActiveLocalServer() }
+                    if newProvider.isLocal {
+                        probeActiveLocalServer()
+                    } else if newProvider == .custom {
+                        autoDiscoverBasetenIfApplicable(silent: false)
+                    }
                 }
 
                 if settings.llmProvider == .gemini {
@@ -478,12 +486,66 @@ public struct SettingsView: View {
                         setupHint: "Runs 100% locally with zero API key. Open LM Studio → Developer tab → load a Qwen or any GGUF/MLX model → Start Server, then click Scan Models."
                     )
                 } else {
+                    let detectedTruss = BasetenTrussCredential.detectLocal()
+                    if let activeProfile = settings.trussRCImportedProfile {
+                        HStack(spacing: 8) {
+                            Circle().fill(Color.green).frame(width: 8, height: 8)
+                            Text("Baseten CLI login active (~/.trussrc [\(activeProfile)])")
+                                .font(.caption.bold())
+                            Spacer()
+                            Button("Reload ~/.trussrc") {
+                                if let cred = settings.importBasetenFromTrussRC() {
+                                    llmStatus = "Loaded Baseten key from ~/.trussrc [\(cred.profileName)]. Discovering models..."
+                                    fetchProviderModels(autoSelectIfNeeded: true)
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                    } else if let truss = detectedTruss {
+                        HStack(spacing: 8) {
+                            Image(systemName: "key.fill").foregroundStyle(StudioPalette.gold)
+                            Text("Found Baseten CLI login in ~/.trussrc ([\(truss.profileName)])")
+                                .font(.caption.bold())
+                            Spacer()
+                            Button("Import ~/.trussrc") {
+                                if let cred = settings.importBasetenFromTrussRC() {
+                                    llmStatus = "Imported Baseten key from ~/.trussrc [\(cred.profileName)]. Discovering models..."
+                                    fetchProviderModels(autoSelectIfNeeded: true)
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.mini)
+                        }
+                    } else {
+                        Text("Tip: Run `uvx truss login --browser` to sign into Baseten via browser (~/.trussrc auto-imports), or paste an API key below.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
                     HStack(spacing: 6) {
                         Text("Presets:").font(.caption).foregroundStyle(.secondary)
                         Button("Baseten Model API") {
                             settings.customLLMBaseURL = "https://inference.baseten.co/v1"
-                            settings.customLLMModel = "meta-llama/Llama-3.3-70B-Instruct"
                             settings.customLLMAuthStyle = .bearer
+                            if settings.customLLMAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                _ = settings.importBasetenFromTrussRC()
+                            }
+                            if settings.hasConfiguredLLM {
+                                fetchProviderModels(autoSelectIfNeeded: true)
+                            }
+                        }
+                        Button("Baseten Audio (Muse Spark)") {
+                            settings.customLLMBaseURL = "https://inference.baseten.co/v1"
+                            settings.customLLMModel = "meta-models/muse-spark-open"
+                            settings.customLLMAuthStyle = .bearer
+                            if settings.customLLMAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                _ = settings.importBasetenFromTrussRC()
+                            }
+                            if settings.hasConfiguredLLM {
+                                fetchProviderModels(autoSelectIfNeeded: false)
+                            }
                         }
                         Button("Baseten Truss") {
                             settings.customLLMBaseURL = "https://model-YOUR_MODEL_ID.api.baseten.co/environments/production/sync/v1"
@@ -510,6 +572,17 @@ public struct SettingsView: View {
                     Picker("Auth Header", selection: $settings.customLLMAuthStyle) {
                         ForEach(CustomAuthHeaderStyle.allCases) { style in
                             Text(style.displayName).tag(style)
+                        }
+                    }
+
+                    if settings.makeActiveLLMConfig().supportsDirectAudioJudging {
+                        HStack(spacing: 6) {
+                            Image(systemName: "waveform.badge.magnifyingglass")
+                                .foregroundStyle(.green)
+                            Text("Single-shot audio judging active — contestant WAV clips stream directly to Baseten via audio_url (skipping separate STT).")
+                                .font(.caption)
+                                .foregroundStyle(.green)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
@@ -562,8 +635,8 @@ public struct SettingsView: View {
             }
 
             Section("Judging Speed") {
-                Toggle("Ultra-Fast Judging (Single-Shot Gemini Audio + Instant Exact Matches)", isOn: $settings.fastJudgingEnabled)
-                Text("With Gemini, skips the separate STT round-trip by sending audio directly to Gemini with minimal thinking (~1.5–2s faster). Also resolves crystal-clear exact matches immediately.")
+                Toggle("Ultra-Fast Judging (Single-Shot Direct Audio + Instant Exact Matches)", isOn: $settings.fastJudgingEnabled)
+                Text("With Gemini or Baseten audio-capable models (e.g. meta-models/muse-spark-open), skips the separate STT round-trip by sending contestant WAV clips directly to the judge (~1.5–2s faster). Also resolves crystal-clear exact matches immediately.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -968,7 +1041,20 @@ public struct SettingsView: View {
         }
     }
 
-    private func fetchProviderModels() {
+    private func autoDiscoverBasetenIfApplicable(silent: Bool) {
+        guard settings.llmProvider == .custom else { return }
+        let isBaseten = settings.customLLMBaseURL.lowercased().contains("baseten.co")
+        if isBaseten && settings.customLLMAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if let cred = settings.importBasetenFromTrussRC(), !silent {
+                llmStatus = "Auto-imported Baseten key from ~/.trussrc [\(cred.profileName)]. Discovering models..."
+            }
+        }
+        if isBaseten && settings.hasConfiguredLLM && fetchedModels.isEmpty {
+            fetchProviderModels(autoSelectIfNeeded: true)
+        }
+    }
+
+    private func fetchProviderModels(autoSelectIfNeeded: Bool = false) {
         isFetchingModels = true
         llmStatus = "Fetching models from \(settings.activeLLMDisplayLabel)..."
         let cfg = settings.makeActiveLLMConfig()
@@ -978,6 +1064,14 @@ public struct SettingsView: View {
                 await MainActor.run {
                     isFetchingModels = false
                     fetchedModels = models
+                    if autoSelectIfNeeded, !models.isEmpty, !models.contains(activeModelBinding.wrappedValue) {
+                        let preferred = models.first(where: { $0.lowercased().contains("muse-spark") })
+                            ?? models.first(where: { $0.lowercased().contains("deepseek") || $0.lowercased().contains("qwen") || $0.lowercased().contains("llama") })
+                            ?? models.first
+                        if let preferred {
+                            activeModelBinding.wrappedValue = preferred
+                        }
+                    }
                     llmStatus = models.isEmpty ? "No models returned by endpoint." : "Loaded \(models.count) live models."
                 }
             } catch {

@@ -91,6 +91,7 @@ public final class SettingsStore: ObservableObject {
     @Published public var customLLMAPIKey: String { didSet { save() } }
     @Published public var customLLMModel: String { didSet { save() } }
     @Published public var customLLMAuthStyle: CustomAuthHeaderStyle { didSet { save() } }
+    @Published public var trussRCImportedProfile: String? = nil
 
     // MARK: - STT Settings
     @Published public var sttProvider: STTProviderKind { didSet { save() } }
@@ -209,8 +210,15 @@ public final class SettingsStore: ObservableObject {
         self.lmStudioBaseURL = str(disk?.lmStudioBaseURL, "peril.lmStudioBaseURL", env["LM_STUDIO_URL"] ?? "http://127.0.0.1:1234/v1")
         self.lmStudioModel = str(disk?.lmStudioModel, "peril.lmStudioModel", LLMProviderKind.lmStudio.defaultModel)
 
-        self.customLLMBaseURL = str(disk?.customLLMBaseURL, "peril.customLLMBaseURL", env["BASETEN_BASE_URL"] ?? "https://inference.baseten.co/v1")
-        self.customLLMAPIKey = str(disk?.customLLMAPIKey, "peril.customLLMAPIKey", env["BASETEN_API_KEY"] ?? "")
+        let loadedCustomURL = str(disk?.customLLMBaseURL, "peril.customLLMBaseURL", env["BASETEN_BASE_URL"] ?? "https://inference.baseten.co/v1")
+        self.customLLMBaseURL = loadedCustomURL
+        var loadedCustomKey = str(disk?.customLLMAPIKey, "peril.customLLMAPIKey", env["BASETEN_API_KEY"] ?? "")
+        if persistToDisk && loadedCustomKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && loadedCustomURL.lowercased().contains("baseten.co"),
+           let trussCred = BasetenTrussCredential.detectLocal() {
+            loadedCustomKey = trussCred.apiKey
+            self.trussRCImportedProfile = trussCred.profileName
+        }
+        self.customLLMAPIKey = loadedCustomKey
         self.customLLMModel = str(disk?.customLLMModel, "peril.customLLMModel", LLMProviderKind.custom.defaultModel)
         self.customLLMAuthStyle = CustomAuthHeaderStyle(rawValue: str(disk?.customLLMAuthStyle, "peril.customLLMAuthStyle", "")) ?? .bearer
 
@@ -296,6 +304,23 @@ public final class SettingsStore: ObservableObject {
 
     public var isSignedInWithChatGPT: Bool {
         chatGPTOAuthSession?.isSignedIn == true
+    }
+
+    /// Reads `~/.trussrc` (from `truss login --browser` / `baseten auth login`) and applies the Baseten API key.
+    @discardableResult
+    public func importBasetenFromTrussRC(homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser) -> BasetenTrussCredential? {
+        guard let cred = BasetenTrussCredential.detectLocal(homeDirectory: homeDirectory) else {
+            return nil
+        }
+        if customLLMBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            customLLMBaseURL = "https://inference.baseten.co/v1"
+        }
+        customLLMAPIKey = cred.apiKey
+        if customLLMBaseURL.lowercased().contains("inference.baseten.co") {
+            customLLMAuthStyle = .bearer
+        }
+        trussRCImportedProfile = cred.profileName
+        return cred
     }
 
     private func save() {

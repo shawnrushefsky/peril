@@ -449,7 +449,12 @@ public struct HostDashboardView: View {
                         )
                         statusRow(
                             title: "Voice STT",
-                            value: settings.fastJudgingEnabled && settings.llmProvider == .gemini ? "Gemini Single-Shot" : settings.sttProvider.displayName,
+                            value: {
+                                if settings.fastJudgingEnabled && settings.makeActiveLLMConfig().supportsDirectAudioJudging {
+                                    return settings.llmProvider == .gemini ? "Gemini Single-Shot" : "Baseten Audio Single-Shot"
+                                }
+                                return settings.sttProvider.displayName
+                            }(),
                             ok: true
                         )
                         statusRow(

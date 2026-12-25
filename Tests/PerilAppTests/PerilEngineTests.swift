@@ -1707,4 +1707,78 @@ final class PerilEngineTests: XCTestCase {
         let mockResp = Data(#"{"choices":[{"message":{"audio":{"id":"aud_1","data":"\#(sampleAudio.base64EncodedString())","transcript":"Welcome to Peril!"}}}]}"#.utf8)
         XCTAssertEqual(try ElevenLabsService.parseOpenAIAudioData(from: mockResp), sampleAudio)
     }
+
+    @MainActor
+    func testBasetenTrussRCImportAndDirectAudioJudgingPayload() throws {
+        // 1. Parse multi-section ~/.trussrc preferring [baseten] / remote_provider = baseten
+        let rawRC = """
+        # Truss CLI credentials
+        [staging]
+        remote_provider = other
+        api_key = wrong_key
+
+        [baseten]
+        remote_provider = baseten
+        api_key = "bt_live_12345.secret"
+        remote_url = https://app.baseten.co
+        """
+        let parsed = try XCTUnwrap(BasetenTrussCredential.parseTrussRC(rawRC))
+        XCTAssertEqual(parsed.profileName, "baseten")
+        XCTAssertEqual(parsed.apiKey, "bt_live_12345.secret")
+
+        // Also works with a custom remote name whose remote_provider is baseten
+        let customSectionRC = """
+        [my_work_baseten]
+        remote_provider = baseten
+        api_key = bt_custom_999
+        """
+        let parsed2 = try XCTUnwrap(BasetenTrussCredential.parseTrussRC(customSectionRC))
+        XCTAssertEqual(parsed2.profileName, "my_work_baseten")
+        XCTAssertEqual(parsed2.apiKey, "bt_custom_999")
+
+        // 2. Temp home directory auto-import into SettingsStore
+        let tmpHome = FileManager.default.temporaryDirectory.appendingPathComponent("peril-truss-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpHome, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpHome) }
+        try rawRC.write(to: tmpHome.appendingPathComponent(".trussrc"), atomically: true, encoding: .utf8)
+
+        let settings = SettingsStore(persistToDisk: false)
+        settings.customLLMAPIKey = ""
+        let imported = settings.importBasetenFromTrussRC(homeDirectory: tmpHome)
+        XCTAssertEqual(imported?.apiKey, "bt_live_12345.secret")
+        XCTAssertEqual(settings.customLLMAPIKey, "bt_live_12345.secret")
+        XCTAssertEqual(settings.trussRCImportedProfile, "baseten")
+
+        // 3. Direct multimodal audio judging capability & audio_url data URI payload
+        let museCfg = LLMConfig(
+            provider: .custom,
+            apiKey: "bt_live_12345.secret",
+            model: "meta-models/muse-spark-open",
+            customBaseURL: "https://inference.baseten.co/v1"
+        )
+        let textOnlyBasetenCfg = LLMConfig(
+            provider: .custom,
+            apiKey: "bt_live_12345.secret",
+            model: "meta-llama/Llama-3.3-70B-Instruct",
+            customBaseURL: "https://inference.baseten.co/v1"
+        )
+        XCTAssertTrue(museCfg.supportsDirectAudioJudging)
+        XCTAssertFalse(textOnlyBasetenCfg.supportsDirectAudioJudging)
+
+        let wavBytes = Data([0x52, 0x49, 0x46, 0x46, 0x24, 0x00])
+        let payload = LLMClient.makeAudioURLChatPayload(
+            model: "meta-models/muse-spark-open",
+            systemPrompt: "Judge trivia",
+            userPrompt: "Listen and judge",
+            audioData: wavBytes,
+            mimeType: "audio/wav",
+            temperature: 0.2,
+            maxTokens: 260,
+            includeJSONFormat: true
+        )
+        let messages = try XCTUnwrap(payload["messages"] as? [[String: Any]])
+        let userContent = try XCTUnwrap(messages.last?["content"] as? [[String: Any]])
+        let audioPart = try XCTUnwrap(userContent.last?["audio_url"] as? [String: String])
+        XCTAssertEqual(audioPart["url"], "data:audio/wav;base64,\(wavBytes.base64EncodedString())")
+    }
 }

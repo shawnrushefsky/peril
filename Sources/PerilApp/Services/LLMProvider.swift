@@ -42,6 +42,85 @@ public struct LLMConfig: Sendable {
         }
         return !apiKey.isEmpty
     }
+
+    /// True when the active LLM can accept contestant WAV audio directly in one single multimodal call
+    /// (Gemini native inline audio, or Baseten Model APIs audio-capable models like `meta-models/muse-spark-open`).
+    public var supportsDirectAudioJudging: Bool {
+        guard isConfigured else { return false }
+        if provider == .gemini { return true }
+        if provider == .custom {
+            let lowerURL = (customBaseURL ?? "").lowercased()
+            let lowerModel = model.lowercased()
+            return lowerURL.contains("baseten.co")
+                && (lowerModel.contains("muse-spark") || lowerModel.contains("audio") || lowerModel.contains("omni"))
+        }
+        return false
+    }
+}
+
+/// Reads local Baseten Truss CLI credentials from `~/.trussrc` (written by `truss login --browser` / `baseten auth login`).
+public struct BasetenTrussCredential: Sendable, Equatable {
+    public let profileName: String
+    public let apiKey: String
+    public let sourcePath: String
+
+    public init(profileName: String, apiKey: String, sourcePath: String) {
+        self.profileName = profileName
+        self.apiKey = apiKey
+        self.sourcePath = sourcePath
+    }
+
+    /// Parses an INI-formatted `.trussrc` string, preferring `[baseten]` or any section with `remote_provider = baseten`.
+    public static func parseTrussRC(_ raw: String, sourcePath: String = "~/.trussrc") -> BasetenTrussCredential? {
+        struct Section {
+            let name: String
+            var values: [String: String] = [:]
+        }
+        var sections: [Section] = []
+        var currentIndex: Int? = nil
+
+        for rawLine in raw.components(separatedBy: .newlines) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") || trimmed.hasPrefix(";") { continue }
+            if trimmed.hasPrefix("[") && trimmed.hasSuffix("]") {
+                let name = String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !name.isEmpty {
+                    sections.append(Section(name: name))
+                    currentIndex = sections.count - 1
+                }
+                continue
+            }
+            guard let idx = currentIndex, let eqIdx = trimmed.firstIndex(of: "=") else { continue }
+            let key = String(trimmed[..<eqIdx]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            var val = String(trimmed[trimmed.index(after: eqIdx)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if (val.hasPrefix("\"") && val.hasSuffix("\"")) || (val.hasPrefix("'") && val.hasSuffix("'")) {
+                if val.count >= 2 { val = String(val.dropFirst().dropLast()) }
+            }
+            if !key.isEmpty && !val.isEmpty {
+                sections[idx].values[key] = val
+            }
+        }
+
+        let candidates = sections.filter {
+            !($0.values["api_key"] ?? "").isEmpty
+        }
+        guard !candidates.isEmpty else { return nil }
+
+        let chosen = candidates.first(where: { $0.name.lowercased() == "baseten" })
+            ?? candidates.first(where: { $0.values["remote_provider"]?.lowercased() == "baseten" })
+            ?? candidates.first!
+        return BasetenTrussCredential(
+            profileName: chosen.name,
+            apiKey: chosen.values["api_key"] ?? "",
+            sourcePath: sourcePath
+        )
+    }
+
+    public static func detectLocal(homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser) -> BasetenTrussCredential? {
+        let url = homeDirectory.appendingPathComponent(".trussrc")
+        guard let content = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        return parseTrussRC(content, sourcePath: url.path)
+    }
 }
 
 public enum LLMError: LocalizedError {
@@ -181,8 +260,8 @@ public final class LLMClient: Sendable {
         return Self.extractJSON(from: raw)
     }
 
-    /// Single-shot multimodal audio + JSON completion for Gemini!
-    /// Eliminates a full STT round-trip by having Gemini listen to the WAV audio and judge in ONE request.
+    /// Single-shot multimodal audio + JSON completion for Gemini AND Baseten Model APIs (`audio_url`, e.g. `meta-models/muse-spark-open`)!
+    /// Eliminates a full STT round-trip by having the multimodal model listen to the WAV audio and judge in ONE request.
     public func completeAudioJSON(
         systemPrompt: String,
         userPrompt: String,
@@ -192,19 +271,38 @@ public final class LLMClient: Sendable {
         temperature: Double = 0.2,
         maxTokens: Int = 256
     ) async throws -> String {
-        guard config.provider == .gemini, config.isConfigured else {
-            throw LLMError.missingAPIKey("Gemini")
+        guard config.isConfigured else {
+            throw LLMError.missingAPIKey(config.provider.displayName)
         }
-        let raw = try await callGemini(
-            systemPrompt: systemPrompt,
-            userPrompt: userPrompt,
-            audioAttachment: (audioData, mimeType),
-            config: config,
-            temperature: temperature,
-            maxTokens: maxTokens,
-            expectJSON: true
-        )
-        return Self.extractJSON(from: raw)
+        if config.provider == .gemini {
+            let raw = try await callGemini(
+                systemPrompt: systemPrompt,
+                userPrompt: userPrompt,
+                audioAttachment: (audioData, mimeType),
+                config: config,
+                temperature: temperature,
+                maxTokens: maxTokens,
+                expectJSON: true
+            )
+            return Self.extractJSON(from: raw)
+        }
+        if config.provider == .custom && config.supportsDirectAudioJudging {
+            let endpoint = try Self.resolveChatCompletionsURL(from: config.customBaseURL ?? "")
+            let raw = try await callOpenAICompatibleAudio(
+                endpointURL: endpoint,
+                authStyle: config.customAuthStyle,
+                systemPrompt: systemPrompt,
+                userPrompt: userPrompt,
+                audioData: audioData,
+                mimeType: mimeType,
+                config: config,
+                temperature: temperature,
+                maxTokens: maxTokens,
+                expectJSON: true
+            )
+            return Self.extractJSON(from: raw)
+        }
+        throw LLMError.invalidResponse("Direct audio judging is not supported for \(config.provider.displayName) (\(config.model)).")
     }
 
     public func testConnection(config: LLMConfig) async throws -> String {
@@ -691,6 +789,98 @@ public final class LLMClient: Sendable {
         if let text = root["text"] as? String { return text }
 
         throw LLMError.invalidResponse("Missing choices/content in response")
+    }
+
+    /// Sends a multimodal audio + text chat completion using Baseten Model APIs' `audio_url` Base64 data URI format
+    /// (supported by models like `meta-models/muse-spark-open` on `https://inference.baseten.co/v1`).
+    public static func makeAudioURLChatPayload(
+        model: String,
+        systemPrompt: String,
+        userPrompt: String,
+        audioData: Data,
+        mimeType: String,
+        temperature: Double,
+        maxTokens: Int,
+        includeJSONFormat: Bool
+    ) -> [String: Any] {
+        let cleanMime = mimeType.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "audio/wav" : mimeType
+        let dataURI = "data:\(cleanMime);base64,\(audioData.base64EncodedString())"
+        var payload: [String: Any] = [
+            "model": model,
+            "temperature": temperature,
+            "max_tokens": maxTokens,
+            "messages": [
+                ["role": "system", "content": systemPrompt],
+                [
+                    "role": "user",
+                    "content": [
+                        ["type": "text", "text": userPrompt],
+                        ["type": "audio_url", "audio_url": ["url": dataURI]]
+                    ]
+                ]
+            ]
+        ]
+        if includeJSONFormat {
+            payload["response_format"] = ["type": "json_object"]
+        }
+        return payload
+    }
+
+    private func callOpenAICompatibleAudio(
+        endpointURL: URL,
+        authStyle: CustomAuthHeaderStyle,
+        systemPrompt: String,
+        userPrompt: String,
+        audioData: Data,
+        mimeType: String,
+        config: LLMConfig,
+        temperature: Double,
+        maxTokens: Int,
+        expectJSON: Bool
+    ) async throws -> String {
+        func execute(withResponseFormat: Bool) async throws -> (Data, HTTPURLResponse) {
+            let payload = Self.makeAudioURLChatPayload(
+                model: config.model,
+                systemPrompt: systemPrompt,
+                userPrompt: userPrompt,
+                audioData: audioData,
+                mimeType: mimeType,
+                temperature: temperature,
+                maxTokens: maxTokens,
+                includeJSONFormat: withResponseFormat
+            )
+            var request = URLRequest(url: endpointURL)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            authStyle.apply(key: config.apiKey, to: &request)
+            request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+            request.timeoutInterval = 45
+
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                throw LLMError.invalidResponse("No HTTP response")
+            }
+            return (data, http)
+        }
+
+        var (data, http) = try await execute(withResponseFormat: expectJSON)
+        if expectJSON && (http.statusCode == 400 || http.statusCode == 422) {
+            (data, http) = try await execute(withResponseFormat: false)
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw LLMError.httpError(http.statusCode, String(data: data, encoding: .utf8) ?? "")
+        }
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw LLMError.invalidResponse("Non-JSON body from audio endpoint")
+        }
+        if let choices = root["choices"] as? [[String: Any]],
+           let message = choices.first?["message"] as? [String: Any],
+           let content = message["content"] as? String {
+            return content
+        }
+        if let output = root["output"] as? String { return output }
+        if let text = root["text"] as? String { return text }
+        throw LLMError.invalidResponse("Missing choices/content in audio response")
     }
 
     // MARK: - Sign in with ChatGPT (OpenAI Responses API + Auto-Refreshing OAuth)

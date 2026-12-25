@@ -1350,16 +1350,15 @@ public final class GameEngine: ObservableObject {
         speechFlowTask = Task { @MainActor [weak self] in
             guard let self else { return }
 
-            // ULTRA-FAST PATH: When Gemini is the active LLM and audio was recorded,
-            // transcribe + judge in ONE single multimodal Gemini call (~1.2-2.0s faster!).
+            // ULTRA-FAST PATH: When the active LLM supports direct multimodal audio (Gemini OR Baseten audio models like Muse Spark),
+            // transcribe + judge in ONE single call (~1.2-2.0s faster!).
             if fastMode,
                typedText.isEmpty,
                (priorPartial ?? "").isEmpty,
                let audio = audioData, !audio.isEmpty,
                let activeLLM = llmCfg,
-               activeLLM.provider == .gemini,
-               activeLLM.isConfigured,
-               (sttProvider == .auto || sttProvider == .gemini) {
+               activeLLM.supportsDirectAudioJudging,
+               (sttProvider == .auto || (activeLLM.provider == .gemini && sttProvider == .gemini) || (activeLLM.provider == .custom && sttProvider == .custom)) {
                 if let directResult = try? await self.judgeService.evaluateAudioDirectlyWithGemini(
                     category: ctx.categoryTitle,
                     cluePrompt: ctx.clue.prompt,
