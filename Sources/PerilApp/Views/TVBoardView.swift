@@ -414,64 +414,81 @@ public struct TVBoardView: View {
                 }
                 .shadow(color: .black.opacity(0.8), radius: 4, y: 2)
 
-                Spacer()
+                Spacer(minLength: 8 * scale)
 
                 if let ctx, ctx.resolvedMediaKind == .photo,
                    let filename = ctx.resolvedMediaFilename,
                    let img = NSImage(contentsOf: engine.clueMedia.fileURL(for: filename)) {
-                    VStack(spacing: 10 * scale) {
-                        HStack(spacing: 7 * scale) {
-                            Image(systemName: "photo.tv")
-                                .foregroundStyle(gold)
-                            Text((ctx.clue.media?.caption ?? "LOOK AT THE MONITOR").uppercased())
-                                .font(.system(size: 16 * scale, weight: .black))
-                                .tracking(2.0 * scale)
-                                .foregroundStyle(gold)
-                        }
-                        .padding(.horizontal, 18 * scale)
-                        .padding(.vertical, 5 * scale)
-                        .background(Color.black.opacity(0.45), in: Capsule())
-                        .overlay(Capsule().stroke(gold.opacity(0.65), lineWidth: 1.5))
-
+                    // Big widescreen side-by-side TV monitor layout so everyone on the couch can see every detail!
+                    HStack(alignment: .center, spacing: 44 * scale) {
                         Image(nsImage: img)
                             .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .frame(maxWidth: 720 * scale, maxHeight: 330 * scale)
-                            .clipShape(RoundedRectangle(cornerRadius: 14 * scale))
+                            .scaledToFit()
+                            .clipShape(RoundedRectangle(cornerRadius: 16 * scale))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 14 * scale)
-                                    .stroke(gold.opacity(0.85), lineWidth: 3.5 * scale)
+                                RoundedRectangle(cornerRadius: 16 * scale)
+                                    .stroke(gold.opacity(0.9), lineWidth: 4 * scale)
                             )
-                            .shadow(color: .black.opacity(0.75), radius: 18 * scale, y: 8 * scale)
+                            .shadow(color: .black.opacity(0.8), radius: 22 * scale, y: 10 * scale)
+                            .frame(maxWidth: 860 * scale, maxHeight: 540 * scale)
+                            .frame(height: 500 * scale)
+                            .layoutPriority(2)
+
+                        VStack(spacing: 18 * scale) {
+                            HStack(spacing: 8 * scale) {
+                                Image(systemName: "photo.tv")
+                                    .foregroundStyle(gold)
+                                Text((ctx.clue.media?.caption ?? "LOOK AT THE MONITOR").uppercased())
+                                    .font(.system(size: 18 * scale, weight: .black))
+                                    .tracking(2.0 * scale)
+                                    .foregroundStyle(gold)
+                            }
+                            .padding(.horizontal, 20 * scale)
+                            .padding(.vertical, 7 * scale)
+                            .background(Color.black.opacity(0.48), in: Capsule())
+                            .overlay(Capsule().stroke(gold.opacity(0.75), lineWidth: 1.8))
+
+                            Text(ctx.clue.prompt.uppercased())
+                                .font(.custom("Georgia-Bold", size: 36 * scale))
+                                .minimumScaleFactor(0.45)
+                                .multilineTextAlignment(.center)
+                                .lineSpacing(7 * scale)
+                                .foregroundStyle(.white)
+                                .shadow(color: .black.opacity(0.9), radius: 3, x: 3, y: 3)
+                        }
+                        .frame(maxWidth: 740 * scale)
+                        .layoutPriority(1)
                     }
-                    .padding(.horizontal, 40 * scale)
-                } else if let ctx, ctx.resolvedMediaKind == .audio {
-                    HStack(spacing: 12 * scale) {
-                        Image(systemName: ctx.isPlayingClueAudio ? "waveform.circle.fill" : "music.note")
-                            .font(.system(size: 28 * scale, weight: .bold))
-                            .foregroundStyle(ctx.isPlayingClueAudio ? emerald : gold)
-                        Text(ctx.isPlayingClueAudio ? "PLAYING MUSICAL CLUE..." : (ctx.clue.media?.caption ?? "LISTEN TO THIS").uppercased())
-                            .font(.system(size: 20 * scale, weight: .black))
-                            .tracking(2.2 * scale)
-                            .foregroundStyle(ctx.isPlayingClueAudio ? emerald : gold)
+                    .padding(.horizontal, 52 * scale)
+                } else {
+                    if let ctx, ctx.resolvedMediaKind == .audio {
+                        HStack(spacing: 12 * scale) {
+                            Image(systemName: ctx.isPlayingClueAudio ? "waveform.circle.fill" : "music.note")
+                                .font(.system(size: 28 * scale, weight: .bold))
+                                .foregroundStyle(ctx.isPlayingClueAudio ? emerald : gold)
+                            Text(ctx.isPlayingClueAudio ? "PLAYING MUSICAL CLUE..." : (ctx.clue.media?.caption ?? "LISTEN TO THIS").uppercased())
+                                .font(.system(size: 20 * scale, weight: .black))
+                                .tracking(2.2 * scale)
+                                .foregroundStyle(ctx.isPlayingClueAudio ? emerald : gold)
+                        }
+                        .padding(.horizontal, 28 * scale)
+                        .padding(.vertical, 10 * scale)
+                        .background(Color.black.opacity(0.5), in: Capsule())
+                        .overlay(Capsule().stroke(ctx.isPlayingClueAudio ? emerald : gold, lineWidth: 2.2))
+                        .shadow(color: (ctx.isPlayingClueAudio ? emerald : gold).opacity(0.4), radius: 14 * scale)
                     }
-                    .padding(.horizontal, 28 * scale)
-                    .padding(.vertical, 10 * scale)
-                    .background(Color.black.opacity(0.5), in: Capsule())
-                    .overlay(Capsule().stroke(ctx.isPlayingClueAudio ? emerald : gold, lineWidth: 2.2))
-                    .shadow(color: (ctx.isPlayingClueAudio ? emerald : gold).opacity(0.4), radius: 14 * scale)
+
+                    Text((ctx?.clue.prompt ?? "").uppercased())
+                        .font(.custom("Georgia-Bold", size: 48 * scale))
+                        .minimumScaleFactor(0.45)
+                        .multilineTextAlignment(.center)
+                        .lineSpacing(7 * scale)
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.9), radius: 3, x: 3, y: 3)
+                        .padding(.horizontal, 68 * scale)
                 }
 
-                Text((ctx?.clue.prompt ?? "").uppercased())
-                    .font(.custom("Georgia-Bold", size: (ctx?.resolvedMediaKind == .photo ? 34 : 48) * scale))
-                    .minimumScaleFactor(0.45)
-                    .multilineTextAlignment(.center)
-                    .lineSpacing(6 * scale)
-                    .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.9), radius: 3, x: 3, y: 3)
-                    .padding(.horizontal, 68 * scale)
-
-                Spacer()
+                Spacer(minLength: 8 * scale)
 
                 // Iconic symmetrical 9-segment Jeopardy timing lights during buzzersOpen / playerAnswering!
                 if let deadline = ctx?.answerDeadlineEpochMs,

@@ -147,12 +147,11 @@ public final class ClueMediaService: Sendable {
             return nil
         }
 
-        // Prefer Wikipedia's thumbnail (~640-960px wide) scaled cleanly, falling back to originalimage
+        // Prefer Wikipedia's high-res 1280px thumbnail (or originalimage) so photos look razor-sharp on 1080p/4K TVs!
         if let thumb = root["thumbnail"] as? [String: Any], let src = thumb["source"] as? String {
-            // Upgrade small Wikipedia thumbnails (e.g. /320px-) to crisp 960px for 1080p TVs!
             let upgraded = src.replacingOccurrences(
                 of: #"/\d+px-"#,
-                with: "/960px-",
+                with: "/1280px-",
                 options: .regularExpression
             )
             if let u = URL(string: upgraded) { return u }

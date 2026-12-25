@@ -1589,7 +1589,7 @@ public enum WebAssets {
                   ${speedTag}
                   <div class="clue-preview">
                     <div class="clue-cat">${escapeHtml(ac.categoryTitle || '')} • ${formatMoney(ac.effectiveWager || 0)}</div>
-                    ${ac.mediaKind === 'photo' && ac.mediaURL ? `<img src="${escapeHtml(ac.mediaURL)}" alt="Clue photo" style="max-width:100%;max-height:155px;border-radius:10px;border:2px solid rgba(255,204,0,0.75);margin:8px auto;display:block;object-fit:contain;">` : ''}
+                    ${ac.mediaKind === 'photo' && ac.mediaURL ? `<img src="${escapeHtml(ac.mediaURL)}" alt="Clue photo" style="width:100%;max-height:240px;border-radius:12px;border:2px solid rgba(255,204,0,0.85);margin:8px auto;display:block;object-fit:contain;background:rgba(0,0,0,0.35);">` : ''}
                     ${ac.mediaKind === 'audio' ? `<div style="margin:6px 0;font-size:12px;font-weight:900;color:${ac.isPlayingClueAudio ? '#78F7BA' : '#FFCC00'};">🎵 ${ac.isPlayingClueAudio ? 'PLAYING MUSICAL CLUE...' : 'MUSICAL CLUE'}</div>` : ''}
                     <div class="clue-text">${escapeHtml(ac.prompt || '')}</div>
                   </div>
@@ -1701,7 +1701,7 @@ public enum WebAssets {
               <div class="buzzer-stage">
                 <div class="clue-preview">
                   <div class="clue-cat">${escapeHtml(ac.categoryTitle || '')} • ${formatMoney(ac.effectiveWager || 0)}</div>
-                  ${ac.mediaKind === 'photo' && ac.mediaURL ? `<img src="${escapeHtml(ac.mediaURL)}" alt="Clue photo" style="max-width:100%;max-height:155px;border-radius:10px;border:2px solid rgba(255,204,0,0.75);margin:8px auto;display:block;object-fit:contain;">` : ''}
+                  ${ac.mediaKind === 'photo' && ac.mediaURL ? `<img src="${escapeHtml(ac.mediaURL)}" alt="Clue photo" style="width:100%;max-height:240px;border-radius:12px;border:2px solid rgba(255,204,0,0.85);margin:8px auto;display:block;object-fit:contain;background:rgba(0,0,0,0.35);">` : ''}
                   ${ac.mediaKind === 'audio' ? `<div style="margin:6px 0;font-size:12px;font-weight:900;color:${ac.isPlayingClueAudio ? '#78F7BA' : '#FFCC00'};">🎵 ${ac.isPlayingClueAudio ? 'PLAYING MUSICAL CLUE...' : 'MUSICAL CLUE'}</div>` : ''}
                   <div class="clue-text">${escapeHtml(ac.prompt || '')}</div>
                 </div>
@@ -2267,16 +2267,23 @@ public enum WebAssets {
                 : (state.phase === 'judging'
                   ? `<div style="margin-top:20px;display:inline-flex;align-items:center;gap:12px;background:rgba(0,0,0,0.58);border:2.5px solid var(--gold);border-radius:999px;padding:10px 26px;font-size:22px;font-weight:900;color:var(--gold);box-shadow:0 0 24px rgba(255,204,0,0.4);"><span class="tv-spin"></span><span>JUDGING ${esc(bp ? bp.name.toUpperCase() + "'S RESPONSE" : 'RESPONSE')}...</span></div>`
                   : '');
-              const mediaBlock = ac.mediaKind === 'photo' && ac.mediaURL
-                ? `<div style="margin:12px 0 18px;text-align:center;"><div style="display:inline-block;margin-bottom:8px;padding:4px 16px;border-radius:999px;background:rgba(0,0,0,0.45);border:1.5px solid var(--gold);color:var(--gold);font-size:15px;font-weight:900;letter-spacing:2px;">📺 LOOK AT THE MONITOR</div><div><img src="${esc(ac.mediaURL)}" alt="Clue" style="max-width:680px;max-height:310px;border-radius:14px;border:3px solid var(--gold);box-shadow:0 12px 32px rgba(0,0,0,0.7);object-fit:contain;"></div></div>`
-                : (ac.mediaKind === 'audio'
-                  ? `<div style="margin-bottom:18px;padding:10px 26px;border-radius:999px;background:rgba(0,0,0,0.5);border:2px solid ${ac.isPlayingClueAudio ? 'var(--green)' : 'var(--gold)'};color:${ac.isPlayingClueAudio ? '#8CFFC8' : 'var(--gold)'};font-size:20px;font-weight:900;letter-spacing:2px;">🎵 ${ac.isPlayingClueAudio ? 'PLAYING MUSICAL CLUE...' : 'LISTEN TO THIS'}</div>`
-                  : '');
+              const isPhoto = ac.mediaKind === 'photo' && ac.mediaURL;
+              const audioBadge = ac.mediaKind === 'audio'
+                ? `<div style="margin-bottom:18px;padding:10px 26px;border-radius:999px;background:rgba(0,0,0,0.5);border:2px solid ${ac.isPlayingClueAudio ? 'var(--green)' : 'var(--gold)'};color:${ac.isPlayingClueAudio ? '#8CFFC8' : 'var(--gold)'};font-size:20px;font-weight:900;letter-spacing:2px;">🎵 ${ac.isPlayingClueAudio ? 'PLAYING MUSICAL CLUE...' : 'LISTEN TO THIS'}</div>`
+                : '';
+              const mainClueBody = isPhoto
+                ? `<div style="display:flex;align-items:center;justify-content:center;gap:42px;width:100%;max-width:1620px;margin:12px 0;">
+                     <img src="${esc(ac.mediaURL)}" alt="Clue" style="flex:0 1 auto;max-width:50vw;max-height:52vh;min-height:36vh;border-radius:16px;border:4px solid var(--gold);box-shadow:0 14px 36px rgba(0,0,0,0.75);object-fit:contain;background:rgba(0,0,0,0.3);">
+                     <div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:16px;max-width:44vw;">
+                       <div style="padding:6px 18px;border-radius:999px;background:rgba(0,0,0,0.48);border:1.5px solid var(--gold);color:var(--gold);font-size:17px;font-weight:900;letter-spacing:2px;">📺 LOOK AT THE MONITOR</div>
+                       <div class="clue-prompt" style="font-size:clamp(24px,2.7vw,40px);">${esc(ac.prompt)}</div>
+                     </div>
+                   </div>`
+                : `${audioBadge}<div class="clue-prompt">${esc(ac.prompt)}</div>`;
               stage.innerHTML = `
                 <div class="clue-stage">
                   <div class="clue-meta">${esc(ac.categoryTitle)} — ${money(ac.effectiveWager || 0)}</div>
-                  ${mediaBlock}
-                  <div class="clue-prompt" style="${ac.mediaKind === 'photo' ? 'font-size:clamp(22px,2.8vw,38px);' : ''}">${esc(ac.prompt)}</div>
+                  ${mainClueBody}
                   ${answeringBadge}
                   ${ac.liveTranscript ? `<div class="transcript-pill ${verdictClass}">"${esc(ac.liveTranscript)}"</div>` : ''}
                   ${ac.revealedAnswer ? `<div class="answer-reveal">What is ${esc(ac.revealedAnswer)}?</div>` : ''}
