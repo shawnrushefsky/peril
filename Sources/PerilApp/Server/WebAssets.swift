@@ -621,6 +621,17 @@ public enum WebAssets {
           let myColor = localStorage.getItem('peril_player_color') || colors[Math.floor(Math.random() * colors.length)];
           let joinedRoomCode = prefillCode;
           let mySigDataURL = null;
+          try {
+            const savedSig = localStorage.getItem('peril_player_signature');
+            if (savedSig && savedSig.startsWith('data:image/')) mySigDataURL = savedSig;
+          } catch (_) {}
+          function saveSignatureLocally(dataURL) {
+            mySigDataURL = (dataURL && dataURL.startsWith('data:image/')) ? dataURL : null;
+            try {
+              if (mySigDataURL) localStorage.setItem('peril_player_signature', mySigDataURL);
+              else localStorage.removeItem('peril_player_signature');
+            } catch (_) {}
+          }
           let lockoutUntil = 0;
           let lastError = null;
           let localStatusText = null;
@@ -892,7 +903,7 @@ public enum WebAssets {
             ws = new WebSocket(`${proto}//${location.host}/ws`);
             ws.onopen = () => {
               if (joined && myName) {
-                send({ type: 'join', playerId: myPlayerId, name: myName, colorHex: myColor });
+                send({ type: 'join', playerId: myPlayerId, name: myName, colorHex: myColor, signatureDataURL: mySigDataURL });
               }
               render(true);
             };
@@ -1681,7 +1692,7 @@ public enum WebAssets {
                 <input id="nameInput" type="text" maxlength="20" value="${escapeHtml(myName)}" placeholder="Enter your name">
                 <label>Podium Highlight Color</label>
                 ${renderColorPickerHTML(myColor, 'joinColorPicker')}
-                <label>Sign Your Podium (Light-Pen / Apple Pencil)</label>
+                <label id="sigLabel">${mySigDataURL ? 'Podium Signature (Saved — tap Clear to redraw)' : 'Sign Your Podium (Light-Pen / Apple Pencil)'}</label>
                 <div class="sig-wrap">
                   <canvas id="sigCanvas" width="560" height="150"></canvas>
                   <button type="button" class="sig-clear" id="sigClear">Clear</button>
@@ -1704,6 +1715,7 @@ public enum WebAssets {
               myName = name;
               localStorage.setItem('peril_player_name', myName);
               localStorage.setItem('peril_player_color', myColor);
+              saveSignatureLocally(mySigDataURL);
               playPhoneBeep('click');
               if (micAvailable) { try { await ensureMic(); } catch (_) {} }
               send({ type: 'join', playerId: myPlayerId, name: myName, colorHex: myColor, signatureDataURL: mySigDataURL });
@@ -1715,16 +1727,60 @@ public enum WebAssets {
             if (!canvas) return;
             const ctx = canvas.getContext('2d');
             ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = 3.4; ctx.lineCap = 'round';
-            let drawing = false, hasDrawn = false;
+            let drawing = false, hasDrawn = !!mySigDataURL;
+            const sigLabel = document.getElementById('sigLabel');
+            const updateSigLabel = (saved) => {
+              if (sigLabel) {
+                sigLabel.textContent = saved
+                  ? 'Podium Signature (Saved — tap Clear to redraw)'
+                  : 'Sign Your Podium (Light-Pen / Apple Pencil)';
+              }
+            };
+            if (mySigDataURL) {
+              const img = new Image();
+              img.onload = () => {
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+              };
+              img.src = mySigDataURL;
+            }
             const pt = (e) => {
               const r = canvas.getBoundingClientRect();
               const t = e.touches ? e.touches[0] : e;
               return { x: (t.clientX - r.left) * (canvas.width / r.width), y: (t.clientY - r.top) * (canvas.height / r.height) };
             };
-            canvas.addEventListener('pointerdown', (e) => { drawing = true; hasDrawn = true; const p = pt(e); ctx.beginPath(); ctx.moveTo(p.x, p.y); e.preventDefault(); });
-            canvas.addEventListener('pointermove', (e) => { if (!drawing) return; const p = pt(e); ctx.lineTo(p.x, p.y); ctx.stroke(); e.preventDefault(); });
-            window.addEventListener('pointerup', () => { if (!drawing) return; drawing = false; if (hasDrawn) mySigDataURL = canvas.toDataURL('image/png'); });
-            document.getElementById('sigClear').onclick = () => { ctx.clearRect(0, 0, canvas.width, canvas.height); hasDrawn = false; mySigDataURL = null; };
+            const finishStroke = () => {
+              if (!drawing) return;
+              drawing = false;
+              if (hasDrawn) {
+                saveSignatureLocally(canvas.toDataURL('image/png'));
+                updateSigLabel(true);
+              }
+            };
+            canvas.addEventListener('pointerdown', (e) => {
+              drawing = true;
+              hasDrawn = true;
+              try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+              const p = pt(e);
+              ctx.beginPath();
+              ctx.moveTo(p.x, p.y);
+              e.preventDefault();
+            });
+            canvas.addEventListener('pointermove', (e) => {
+              if (!drawing) return;
+              const p = pt(e);
+              ctx.lineTo(p.x, p.y);
+              ctx.stroke();
+              e.preventDefault();
+            });
+            canvas.addEventListener('pointerup', finishStroke);
+            canvas.addEventListener('pointercancel', finishStroke);
+            document.getElementById('sigClear').onclick = () => {
+              ctx.clearRect(0, 0, canvas.width, canvas.height);
+              hasDrawn = false;
+              saveSignatureLocally(null);
+              updateSigLabel(false);
+            };
           }
 
           function renderLobby(container, player) {
