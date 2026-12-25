@@ -2214,4 +2214,35 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertTrue(script.contains("acquire_live"))
         XCTAssertTrue(script.contains("acquire_background"))
     }
+
+    func testVoiceClueSelectionHandlesSTTHomophonesLikeSexForSix() {
+        let board = BundledBoards.openingNightBoard()
+        let parser = VoiceCommandParser()
+        let cats = board.singleRound
+        let firstTitle = cats[0].title
+
+        // "for sex" -> $600 (index 2), NOT $200 (index 0)!
+        let m1 = parser.parseClueLocally(transcript: "\(firstTitle) for sex", categories: cats, lastCategoryIndex: nil)
+        XCTAssertEqual(m1?.categoryIndex, 0)
+        XCTAssertEqual(m1?.clueIndex, 2)
+
+        // "sex hundred" -> $600 (index 2)
+        let m2 = parser.parseClueLocally(transcript: "\(firstTitle) for sex hundred", categories: cats, lastCategoryIndex: nil)
+        XCTAssertEqual(m2?.categoryIndex, 0)
+        XCTAssertEqual(m2?.clueIndex, 2)
+
+        // "for ate" -> $800 (index 3)
+        let m3 = parser.parseClueLocally(transcript: "\(firstTitle) for ate", categories: cats, lastCategoryIndex: nil)
+        XCTAssertEqual(m3?.categoryIndex, 0)
+        XCTAssertEqual(m3?.clueIndex, 3)
+
+        // "for fore" -> $400 (index 1)
+        let m4 = parser.parseClueLocally(transcript: "\(firstTitle) for fore", categories: cats, lastCategoryIndex: nil)
+        XCTAssertEqual(m4?.categoryIndex, 0)
+        XCTAssertEqual(m4?.clueIndex, 1)
+
+        // Unrecognized garbled value after "for" must NOT silently pick $200
+        let m5 = parser.parseClueLocally(transcript: "\(firstTitle) for blargh", categories: cats, lastCategoryIndex: nil)
+        XCTAssertNil(m5)
+    }
 }

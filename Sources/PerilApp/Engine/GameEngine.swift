@@ -951,7 +951,13 @@ public final class GameEngine: ObservableObject {
         let lastCat = lastCategoryIndex
         let sttCfg = currentSTTConfig()
         let llmCfg = currentLLMConfig()
-        let hints = categoriesSnapshot.map(\.title) + ["200", "400", "600", "800", "1000", "1200", "1600", "2000", "same category"]
+        let hints = categoriesSnapshot.map(\.title) + [
+            "200", "400", "600", "800", "1000", "1200", "1600", "2000",
+            "two hundred", "four hundred", "six hundred", "eight hundred",
+            "one thousand", "twelve hundred", "sixteen hundred", "two thousand",
+            "for six", "for six hundred", "for eight hundred", "for four hundred",
+            "same category"
+        ]
 
         voiceCommandTask?.cancel()
         voiceCommandTask = Task { @MainActor [weak self] in

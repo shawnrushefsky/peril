@@ -148,14 +148,21 @@ public final class VoiceCommandParser: Sendable {
             return ClueSelectionMatch(categoryIndex: catIdx, clueIndex: remainingIndices[0], transcript: transcript)
         }
 
-        // If the player was clearly cut off mid-selection (e.g. "World Capitals for..." / "Science for uh"),
-        // do NOT silently guess the lowest row — return nil so GameEngine reopens the mic!
+        // If the player was clearly cut off mid-selection OR said "for <garbled word>" where no value parsed,
+        // do NOT silently guess the lowest ($200) row — let LLM fallback / mic retry handle it!
         let trimmedWords = lower
             .replacingOccurrences(of: #"[^a-z0-9'\s]"#, with: " ", options: .regularExpression)
             .split(whereSeparator: { $0.isWhitespace })
             .map(String.init)
         let trailingCutoffWords: Set<String> = ["for", "um", "uh", "umm", "uhh", "the", "a", "dollar", "dollars"]
-        let endedMidPick = requestedValue == nil && (trimmedWords.last.map { trailingCutoffWords.contains($0) } ?? false)
+        let hadTrailingForPhrase: Bool = {
+            guard requestedValue == nil, let lastForIdx = trimmedWords.lastIndex(of: "for") else { return false }
+            let wordsAfterFor = trimmedWords.count - 1 - lastForIdx
+            return wordsAfterFor >= 0 && wordsAfterFor <= 3
+        }()
+        let endedMidPick = requestedValue == nil && (
+            hadTrailingForPhrase || (trimmedWords.last.map { trailingCutoffWords.contains($0) } ?? false)
+        )
 
         // If the player said a clear category name + no value (e.g. "Let's start World Capitals"), pick the lowest remaining
         if requestedValue == nil && !endedMidPick && bestCatScore >= 0.85, let firstUnused = remainingIndices.first {
@@ -190,6 +197,7 @@ public final class VoiceCommandParser: Sendable {
         let lastCatNote = lastCategoryIndex.map { "Last played categoryIndex was \($0) (\"\(categories[$0].title)\")." } ?? ""
         let systemPrompt = """
         Map a trivia contestant's spoken board pick to an available (unused) tile on the board.
+        Correct obvious speech-to-text number homophones (e.g. "for sex" or "sex hundred" -> $600, "for ate" -> $800, "for fore" -> $400, "for to" -> $200).
         Return ONLY valid JSON: {"categoryIndex": <int or null>, "clueIndex": <int or null>}.
         Only choose from the available unused tiles listed. If unclear or unavailable, return nulls.
         """
@@ -321,12 +329,22 @@ public final class VoiceCommandParser: Sendable {
 
         let words = cleaned.split(whereSeparator: { $0.isWhitespace }).map(String.init)
         let small: [String: Int] = [
-            "zero": 0, "one": 1, "two": 2, "to": 2, "too": 2, "three": 3, "four": 4, "for": 4,
+            "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4,
             "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
             "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15,
             "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19,
             "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
             "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90
+        ]
+        // Context-aware STT homophones (e.g. Apple Speech hearing "for six" as "for sex" or "eight" as "ate")
+        let contextualHomophones: [String: Int] = [
+            "won": 1,
+            "to": 2, "too": 2, "tu": 2,
+            "for": 4, "fore": 4,
+            "sex": 6, "sicks": 6, "sics": 6, "secs": 6, "sixes": 6, "sax": 6,
+            "ate": 8, "ait": 8,
+            "tin": 10,
+            "sexteen": 16
         ]
 
         var total = 0
@@ -334,15 +352,12 @@ public final class VoiceCommandParser: Sendable {
         var foundNumber = false
 
         for (i, word) in words.enumerated() {
-            // Skip "for" unless followed immediately by "hundred" or "thousand"
-            if word == "for" || word == "to" || word == "too" {
-                let next = (i + 1 < words.count) ? words[i + 1] : ""
-                if next != "hundred" && next != "thousand" {
-                    continue
-                }
-            }
+            let prev = (i > 0) ? words[i - 1] : ""
+            let next = (i + 1 < words.count) ? words[i + 1] : ""
+            let nextIsMultiplier = (next == "hundred" || next == "thousand" || next == "grand" || next == "dollar" || next == "dollars")
+            let prevIsValueCue = (prev == "for" || prev == "at")
+
             if word == "a" {
-                let next = (i + 1 < words.count) ? words[i + 1] : ""
                 if next == "hundred" || next == "thousand" || next == "grand" {
                     current = 1
                     foundNumber = true
@@ -351,6 +366,9 @@ public final class VoiceCommandParser: Sendable {
             }
             if let val = small[word] {
                 current += val
+                foundNumber = true
+            } else if let homophoneVal = contextualHomophones[word], (nextIsMultiplier || prevIsValueCue) {
+                current += homophoneVal
                 foundNumber = true
             } else if word == "hundred" {
                 current = max(1, current) * 100
@@ -378,10 +396,18 @@ public final class VoiceCommandParser: Sendable {
             "200", "400", "600", "800", "1000", "1200", "1600", "2000",
             "please", "ill", "take", "give", "me", "lets", "do", "try", "go", "with", "pick"
         ]
-        return normalized
-            .split(separator: " ")
-            .map(String.init)
-            .filter { !dropWords.contains($0) }
-            .joined(separator: " ")
+        let homophoneDrop: Set<String> = ["sex", "sicks", "sics", "secs", "sixes", "sax", "sexteen", "ate", "ait", "fore"]
+        let tokens = normalized.split(separator: " ").map(String.init)
+        var kept: [String] = []
+        for (i, tok) in tokens.enumerated() {
+            if dropWords.contains(tok) { continue }
+            let prev = i > 0 ? tokens[i - 1] : ""
+            let next = i + 1 < tokens.count ? tokens[i + 1] : ""
+            if homophoneDrop.contains(tok) && (prev == "for" || next == "hundred" || next == "thousand" || next == "dollars" || next == "dollar") {
+                continue
+            }
+            kept.append(tok)
+        }
+        return kept.joined(separator: " ")
     }
 }
