@@ -514,6 +514,8 @@ public enum WebAssets {
           let autoRecordedForWagerKey = null;
           let autoMicTimer = null;
           let myAnswerTurnStartedAt = 0;
+          let buzzNotifiedClueKey = null;
+          let lastBuzzWinSoundAt = 0;
           let buzzGuardTimer = null;
           let finalWagerDraft = null;
           let ddWagerDraft = null;
@@ -888,51 +890,69 @@ public enum WebAssets {
             if (isRetryBump) lastVoiceRetryNonce = retryNonce;
 
             if (isMyAnswerTurn) {
-              const key = `${nextState.activeClue.categoryTitle}-${nextState.activeClue.value}-${nextState.activeClue.answerDeadlineEpochMs}-${retryNonce}`;
-              if (autoRecordedForClueKey !== key) {
-                clearAutoMicTimer();
-                autoRecordedForClueKey = key;
-                myAnswerTurnStartedAt = Date.now();
-                if (buzzGuardTimer) { clearTimeout(buzzGuardTimer); buzzGuardTimer = null; }
-                buzzGuardTimer = setTimeout(() => {
-                  buzzGuardTimer = null;
-                  const btn = document.getElementById('answerMicBtn');
-                  if (btn && state && state.phase === 'playerAnswering') {
-                    btn.disabled = false;
-                    btn.style.opacity = '';
-                    btn.style.cursor = '';
-                    btn.textContent = recordingMode === 'answer'
-                      ? '⏹️ Mic Live — Tap Done to Send Now'
-                      : '🎙️ Tap to Speak Answer';
-                  }
-                }, 950);
+              const buzzKey = `${nextState.activeClue.categoryTitle}-${nextState.activeClue.value}-${retryNonce}`;
+              if (buzzNotifiedClueKey !== buzzKey) {
+                buzzNotifiedClueKey = buzzKey;
                 draftAnswerText = '';
-                if (!isRetryBump) playPhoneBeep('win_buzz');
+                if (!isRetryBump) {
+                  playPhoneBeep('win_buzz');
+                  lastBuzzWinSoundAt = Date.now();
+                }
                 if (navigator.vibrate) navigator.vibrate(isRetryBump ? [35, 35, 35] : 55);
-                if (autoMicEnabled && micAvailable && !recordingMode) {
-                  // On auto-reopen after cutoff there's no buzz chime, so reopen in 80ms; otherwise 200ms after the 75ms phone blip.
-                  const reopenDelayMs = isRetryBump ? 80 : 200;
-                  autoMicTimer = setTimeout(() => {
-                    autoMicTimer = null;
-                    if (state && state.phase === 'playerAnswering' && state.activeClue && state.activeClue.activeBuzzerPlayerId === myPlayerId && !recordingMode && autoMicEnabled) {
-                      const remMs = state.activeClue.answerDeadlineEpochMs
-                        ? Math.max(2500, state.activeClue.answerDeadlineEpochMs - (Date.now() + serverClockOffsetMs) - 150)
-                        : 8000;
-                      // Stays open across the full timeout while thinking, and auto-submits 1.35s after a complete answer (or 3.0s if mid-thought)!
-                      startRecording('answer', 1350, remMs);
-                      if (isRetryBump) {
-                        localStatusText = '🔄 Mic back on — go ahead, finish your answer!';
-                        const statusEl = document.getElementById('answerStatusSub');
-                        if (statusEl) statusEl.textContent = localStatusText;
-                      }
+              }
+
+              // Wait until the TV buzz-in chime has finished playing (micReady === true) before opening the mic!
+              const micReady = nextState.activeClue.micReady !== false;
+              if (micReady) {
+                const key = `${nextState.activeClue.categoryTitle}-${nextState.activeClue.value}-${nextState.activeClue.answerDeadlineEpochMs}-${retryNonce}`;
+                if (autoRecordedForClueKey !== key) {
+                  clearAutoMicTimer();
+                  autoRecordedForClueKey = key;
+                  myAnswerTurnStartedAt = Date.now();
+                  if (buzzGuardTimer) { clearTimeout(buzzGuardTimer); buzzGuardTimer = null; }
+                  buzzGuardTimer = setTimeout(() => {
+                    buzzGuardTimer = null;
+                    const btn = document.getElementById('answerMicBtn');
+                    if (btn && state && state.phase === 'playerAnswering') {
+                      btn.disabled = false;
+                      btn.style.opacity = '';
+                      btn.style.cursor = '';
+                      btn.textContent = recordingMode === 'answer'
+                        ? '⏹️ Mic Live — Tap Done to Send Now'
+                        : '🎙️ Tap to Speak Answer';
                     }
-                  }, reopenDelayMs);
+                  }, 750);
+                  if (autoMicEnabled && micAvailable && !recordingMode) {
+                    // Since the TV chime is already finished when micReady flips true, only wait if the 75ms phone ding just played!
+                    const sincePhoneDing = Date.now() - lastBuzzWinSoundAt;
+                    const reopenDelayMs = isRetryBump ? 0 : Math.max(0, 140 - sincePhoneDing);
+                    const openAnswerMic = () => {
+                      autoMicTimer = null;
+                      if (state && state.phase === 'playerAnswering' && state.activeClue && state.activeClue.activeBuzzerPlayerId === myPlayerId && state.activeClue.micReady !== false && !recordingMode && autoMicEnabled) {
+                        const remMs = state.activeClue.answerDeadlineEpochMs
+                          ? Math.max(2500, state.activeClue.answerDeadlineEpochMs - (Date.now() + serverClockOffsetMs) - 150)
+                          : 8000;
+                        // Stays open across the full timeout while thinking, and auto-submits 1.35s after a complete answer (or 3.0s if mid-thought)!
+                        startRecording('answer', 1350, remMs);
+                        if (isRetryBump) {
+                          localStatusText = '🔄 Mic back on — go ahead, finish your answer!';
+                          const statusEl = document.getElementById('answerStatusSub');
+                          if (statusEl) statusEl.textContent = localStatusText;
+                        }
+                      }
+                    };
+                    if (reopenDelayMs === 0) openAnswerMic();
+                    else autoMicTimer = setTimeout(openAnswerMic, reopenDelayMs);
+                  }
                 }
               }
-            } else if (recordingMode === 'answer' && nextState.phase !== 'playerAnswering') {
-              myAnswerTurnStartedAt = 0;
-              if (buzzGuardTimer) { clearTimeout(buzzGuardTimer); buzzGuardTimer = null; }
-              cancelRecording();
+            } else if (nextState.phase !== 'playerAnswering') {
+              buzzNotifiedClueKey = null;
+              if (recordingMode === 'answer') {
+                myAnswerTurnStartedAt = 0;
+                if (buzzGuardTimer) { clearTimeout(buzzGuardTimer); buzzGuardTimer = null; }
+                cancelRecording();
+              }
             }
 
             // Auto-enable mic for YOUR BOARD PICK right after the host stops speaking
@@ -1098,13 +1118,10 @@ public enum WebAssets {
                   return;
                 }
 
-                // Immunity window for TV/soundbar buzz-in chime + room echo:
-                // We STILL record audio during this window so fast speakers aren't clipped,
-                // but we NEVER allow a living-room buzz-in chime to arm auto-submit!
-                const vadArmDelayMs = (mode === 'answer') ? 800 : 350;
+                // Brief mic-open settling window (the TV buzz-in chime has already finished before micReady flips true!)
+                const vadArmDelayMs = (mode === 'answer') ? 260 : 300;
                 if (elapsed < vadArmDelayMs) {
-                  if (elapsed >= 350 && floorSamples < 5) {
-                    // Gently observe ambient floor without letting loud chime spikes set heardSpeech
+                  if (elapsed >= 120 && floorSamples < 5) {
                     ambientNoiseFloor = Math.min(0.03, ambientNoiseFloor * 0.9 + Math.min(rms, 0.03) * 0.1);
                   }
                   return;
@@ -1365,7 +1382,7 @@ public enum WebAssets {
             const fs = state.finalState || {};
             return [
               state.phase, state.round, state.selectingPlayerId, state.hostIsSpeaking ? 'S' : 'Q', state.isProcessingVoice ? 'P' : 'I', state.voiceRetryNonce || 0,
-              ac.activeBuzzerPlayerId, ac.buzzedAtMs, ac.categoryTitle, ac.value, ac.effectiveWager, ac.verdict,
+              ac.activeBuzzerPlayerId, ac.buzzedAtMs, ac.micReady === false ? 'W' : 'R', ac.categoryTitle, ac.value, ac.effectiveWager, ac.verdict,
               ac.mediaKind, ac.mediaURL, ac.isPlayingClueAudio ? 'A' : 'N',
               (state.phase === 'playerAnswering' ? '' : ac.liveTranscript),
               (fs.wagerLockedPlayerIds || []).includes(player.id),
@@ -1672,13 +1689,19 @@ public enum WebAssets {
 
             if (isMeAnswering) {
               const isRec = recordingMode === 'answer';
-              const buzzGuardActive = (Date.now() - myAnswerTurnStartedAt) < 920;
+              const micReady = ac.micReady !== false;
+              const buzzGuardActive = !micReady || (Date.now() - myAnswerTurnStartedAt) < 750;
               const speedTag = (typeof ac.buzzedAtMs === 'number')
                 ? `<div class="speed-pill">⚡ ${ac.buzzedAtMs} ms — FASTEST ON THE COUCH!</div>`
                 : '';
-              const micBtnLabel = buzzGuardActive
-                ? (isRec ? '🎙️ Listening... Speak Now!' : '🎙️ Buzz Won — Opening Mic...')
-                : (isRec ? '⏹️ Mic Live — Tap Done to Send Now' : '🎙️ Tap to Speak Answer');
+              const micBtnLabel = !micReady
+                ? '🔔 Buzzed In — Waiting for Chime...'
+                : (buzzGuardActive
+                    ? (isRec ? '🎙️ Listening... Speak Now!' : '🎙️ Buzz Won — Opening Mic...')
+                    : (isRec ? '⏹️ Mic Live — Tap Done to Send Now' : '🎙️ Tap to Speak Answer'));
+              const pillLabel = !micReady
+                ? '🔔 YOU BUZZED IN — GET READY TO SPEAK...'
+                : (isRec ? 'MIC LIVE — SPEAK YOUR QUESTION!' : 'YOU BUZZED IN — MIC OPENING...');
               const liveShown = currentDisplayCaption();
               container.innerHTML = `
                 <div class="buzzer-stage">
@@ -1689,8 +1712,8 @@ public enum WebAssets {
                     ${ac.mediaKind === 'audio' ? `<div style="margin:6px 0;font-size:12px;font-weight:900;color:${ac.isPlayingClueAudio ? '#78F7BA' : '#FFCC00'};">🎵 ${ac.isPlayingClueAudio ? 'PLAYING MUSICAL CLUE...' : 'MUSICAL CLUE'}</div>` : ''}
                     <div class="clue-text">${escapeHtml(ac.prompt || '')}</div>
                   </div>
-                  <div class="voice-hero ${isRec || buzzGuardActive ? 'is-live' : ''}" style="width:100%;">
-                    <div class="live-onair-pill"><span class="live-dot"></span>${isRec ? 'MIC LIVE — SPEAK YOUR QUESTION!' : 'YOU BUZZED IN — MIC OPENING...'}</div>
+                  <div class="voice-hero ${isRec ? 'is-live' : ''}" style="width:100%;">
+                    <div class="live-onair-pill" style="${!micReady ? 'border-color:rgba(255,204,0,0.75);color:#FFE066;background:rgba(255,204,0,0.14);' : ''}"><span class="live-dot" style="${!micReady ? 'background:#FFCC00;box-shadow:0 0 10px #FFCC00;' : ''}"></span>${pillLabel}</div>
                     <div class="eq-bars" id="eqBars">${'<div class="eq-bar"></div>'.repeat(7)}</div>
                     <div class="meter-bar"><div class="meter-fill" id="meterFill"></div></div>
                     <div id="liveCaptionBox" class="live-caption ${liveShown ? '' : 'empty'}" data-placeholder="Listening — live transcription appears here as you speak...">${liveShown ? '&quot;' + escapeHtml(liveShown) + '&quot;' : 'Listening — live transcription appears here as you speak...'}</div>
@@ -2359,7 +2382,9 @@ public enum WebAssets {
                 ? 'verdict-live'
                 : (ac.verdict === 'correct' || ac.verdict === 'phrasing_warning' ? 'verdict-correct' : ac.verdict === 'incorrect' ? 'verdict-wrong' : '');
               const answeringBadge = (state.phase === 'playerAnswering' && bp)
-                ? `<div style="margin-top:20px;display:inline-flex;align-items:center;gap:12px;background:rgba(0,0,0,0.55);border:2.5px solid var(--green);border-radius:999px;padding:10px 26px;font-size:22px;font-weight:900;box-shadow:0 0 24px rgba(22,214,125,0.45);"><span class="tv-dot"></span><span>MIC LIVE • ${esc(bp.name.toUpperCase())} IS SPEAKING</span></div>`
+                ? (ac.micReady === false
+                  ? `<div style="margin-top:20px;display:inline-flex;align-items:center;gap:12px;background:rgba(0,0,0,0.55);border:2.5px solid var(--gold);border-radius:999px;padding:10px 26px;font-size:22px;font-weight:900;color:var(--gold);box-shadow:0 0 24px rgba(255,204,0,0.4);"><span>🔔 ${esc(bp.name.toUpperCase())} BUZZED IN!</span></div>`
+                  : `<div style="margin-top:20px;display:inline-flex;align-items:center;gap:12px;background:rgba(0,0,0,0.55);border:2.5px solid var(--green);border-radius:999px;padding:10px 26px;font-size:22px;font-weight:900;box-shadow:0 0 24px rgba(22,214,125,0.45);"><span class="tv-dot"></span><span>MIC LIVE • ${esc(bp.name.toUpperCase())} IS SPEAKING</span></div>`)
                 : (state.phase === 'judging'
                   ? `<div style="margin-top:20px;display:inline-flex;align-items:center;gap:12px;background:rgba(0,0,0,0.58);border:2.5px solid var(--gold);border-radius:999px;padding:10px 26px;font-size:22px;font-weight:900;color:var(--gold);box-shadow:0 0 24px rgba(255,204,0,0.4);"><span class="tv-spin"></span><span>JUDGING ${esc(bp ? bp.name.toUpperCase() + "'S RESPONSE" : 'RESPONSE')}...</span></div>`
                   : '');

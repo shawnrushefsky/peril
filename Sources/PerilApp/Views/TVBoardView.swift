@@ -511,53 +511,71 @@ public struct TVBoardView: View {
                         .background(Color.black.opacity(0.5), in: Capsule())
                         .overlay(Capsule().stroke(gold, lineWidth: 2))
                     } else if engine.phase == .playerAnswering, let bp = buzzedPlayer {
+                        let micIsReady = ctx?.micReady ?? true
                         VStack(spacing: 10 * scale) {
-                            TimelineView(.animation(minimumInterval: 0.12)) { tl in
-                                let t = tl.date.timeIntervalSinceReferenceDate
+                            if !micIsReady {
                                 HStack(spacing: 12 * scale) {
-                                    Circle()
-                                        .fill(emerald)
-                                        .frame(width: 12 * scale, height: 12 * scale)
-                                        .opacity(0.45 + 0.55 * abs(sin(t * 4.5)))
-                                        .shadow(color: emerald, radius: 6 * scale)
-                                    Text("MIC LIVE • \(bp.name.uppercased()) IS SPEAKING")
-                                        .font(.system(size: 22 * scale, weight: .black))
-                                        .tracking(1.4 * scale)
-                                        .foregroundStyle(.white)
-                                    HStack(spacing: 3.5 * scale) {
-                                        ForEach(0..<5, id: \.self) { idx in
-                                            let h = 8.0 + 14.0 * abs(sin(t * 6.5 + Double(idx) * 0.9))
-                                            Capsule()
-                                                .fill(emerald)
-                                                .frame(width: 4 * scale, height: h * scale)
-                                        }
-                                    }
-                                    .frame(height: 24 * scale)
+                                    Image(systemName: "bell.fill")
+                                        .font(.system(size: 22 * scale, weight: .bold))
+                                        .foregroundStyle(gold)
+                                    Text("\(bp.name.uppercased()) BUZZED IN!")
+                                        .font(.system(size: 24 * scale, weight: .black))
+                                        .tracking(1.6 * scale)
+                                        .foregroundStyle(gold)
                                 }
-                                .padding(.horizontal, 26 * scale)
+                                .padding(.horizontal, 28 * scale)
                                 .padding(.vertical, 10 * scale)
                                 .background(Color.black.opacity(0.55), in: Capsule())
-                                .overlay(Capsule().stroke(emerald, lineWidth: 2.5))
-                                .shadow(color: emerald.opacity(0.45), radius: 14 * scale)
-                            }
+                                .overlay(Capsule().stroke(gold, lineWidth: 2.5))
+                                .shadow(color: gold.opacity(0.45), radius: 14 * scale)
+                            } else {
+                                TimelineView(.animation(minimumInterval: 0.12)) { tl in
+                                    let t = tl.date.timeIntervalSinceReferenceDate
+                                    HStack(spacing: 12 * scale) {
+                                        Circle()
+                                            .fill(emerald)
+                                            .frame(width: 12 * scale, height: 12 * scale)
+                                            .opacity(0.45 + 0.55 * abs(sin(t * 4.5)))
+                                            .shadow(color: emerald, radius: 6 * scale)
+                                        Text("MIC LIVE • \(bp.name.uppercased()) IS SPEAKING")
+                                            .font(.system(size: 22 * scale, weight: .black))
+                                            .tracking(1.4 * scale)
+                                            .foregroundStyle(.white)
+                                        HStack(spacing: 3.5 * scale) {
+                                            ForEach(0..<5, id: \.self) { idx in
+                                                let h = 8.0 + 14.0 * abs(sin(t * 6.5 + Double(idx) * 0.9))
+                                                Capsule()
+                                                    .fill(emerald)
+                                                    .frame(width: 4 * scale, height: h * scale)
+                                            }
+                                        }
+                                        .frame(height: 24 * scale)
+                                    }
+                                    .padding(.horizontal, 26 * scale)
+                                    .padding(.vertical, 10 * scale)
+                                    .background(Color.black.opacity(0.55), in: Capsule())
+                                    .overlay(Capsule().stroke(emerald, lineWidth: 2.5))
+                                    .shadow(color: emerald.opacity(0.45), radius: 14 * scale)
+                                }
 
-                            let liveText = ctx?.liveTranscript?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                            HStack(spacing: 10 * scale) {
-                                Image(systemName: "waveform")
-                                    .font(.system(size: 22 * scale, weight: .bold))
-                                    .foregroundStyle(liveText.isEmpty ? emerald.opacity(0.75) : emerald)
-                                Text(liveText.isEmpty ? "Listening for your question..." : "\"\(liveText)\"")
-                                    .font(.system(size: (liveText.isEmpty ? 24 : 30) * scale, weight: liveText.isEmpty ? .semibold : .bold))
-                                    .foregroundStyle(liveText.isEmpty ? .white.opacity(0.8) : .white)
-                                    .multilineTextAlignment(.center)
-                                    .lineLimit(2)
-                                    .minimumScaleFactor(0.7)
+                                let liveText = ctx?.liveTranscript?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                                HStack(spacing: 10 * scale) {
+                                    Image(systemName: "waveform")
+                                        .font(.system(size: 22 * scale, weight: .bold))
+                                        .foregroundStyle(liveText.isEmpty ? emerald.opacity(0.75) : emerald)
+                                    Text(liveText.isEmpty ? "Listening for your question..." : "\"\(liveText)\"")
+                                        .font(.system(size: (liveText.isEmpty ? 24 : 30) * scale, weight: liveText.isEmpty ? .semibold : .bold))
+                                        .foregroundStyle(liveText.isEmpty ? .white.opacity(0.8) : .white)
+                                        .multilineTextAlignment(.center)
+                                        .lineLimit(2)
+                                        .minimumScaleFactor(0.7)
+                                }
+                                .padding(.horizontal, 30 * scale)
+                                .padding(.vertical, 12 * scale)
+                                .background(Color.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 16 * scale))
+                                .overlay(RoundedRectangle(cornerRadius: 16 * scale).stroke(emerald.opacity(liveText.isEmpty ? 0.5 : 0.95), lineWidth: 2.5))
+                                .shadow(color: emerald.opacity(0.35), radius: 14 * scale)
                             }
-                            .padding(.horizontal, 30 * scale)
-                            .padding(.vertical, 12 * scale)
-                            .background(Color.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 16 * scale))
-                            .overlay(RoundedRectangle(cornerRadius: 16 * scale).stroke(emerald.opacity(liveText.isEmpty ? 0.5 : 0.95), lineWidth: 2.5))
-                            .shadow(color: emerald.opacity(0.35), radius: 14 * scale)
                         }
                     } else if engine.phase == .judging {
                         VStack(spacing: 12 * scale) {

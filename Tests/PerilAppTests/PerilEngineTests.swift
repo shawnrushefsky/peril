@@ -149,7 +149,11 @@ final class PerilEngineTests: XCTestCase {
         settings.hostVoiceEnabled = false
         settings.soundEffectsEnabled = false
 
-        let engine = GameEngine(settings: settings, initialBoard: BundledBoards.openingNightBoard())
+        let engine = GameEngine(
+            settings: settings,
+            initialBoard: BundledBoards.openingNightBoard(),
+            sfx: SoundEffectsEngine(customSoundsDirectory: nil)
+        )
         var roomCodeChangedCalls = 0
         engine.onRoomCodeChanged = { roomCodeChangedCalls += 1 }
 
@@ -213,7 +217,11 @@ final class PerilEngineTests: XCTestCase {
         let settings = SettingsStore()
         settings.hostVoiceEnabled = false
         settings.soundEffectsEnabled = false
-        let engine = GameEngine(settings: settings, initialBoard: BundledBoards.openingNightBoard())
+        let engine = GameEngine(
+            settings: settings,
+            initialBoard: BundledBoards.openingNightBoard(),
+            sfx: SoundEffectsEngine(customSoundsDirectory: nil)
+        )
         engine.joinURL = "https://192.168.1.42:8443/?code=\(engine.roomCode)"
 
         let hosting = NSHostingController(rootView: TVBoardView(engine: engine))
@@ -776,7 +784,11 @@ final class PerilEngineTests: XCTestCase {
         settings.soundEffectsEnabled = false
         settings.llmProvider = .gemini
         settings.geminiAPIKey = "" // use instant local judge for deterministic test
-        let engine = GameEngine(settings: settings, initialBoard: BundledBoards.openingNightBoard())
+        let engine = GameEngine(
+            settings: settings,
+            initialBoard: BundledBoards.openingNightBoard(),
+            sfx: SoundEffectsEngine(customSoundsDirectory: nil)
+        )
         let p1 = try engine.registerOrReconnectPlayer(existingId: nil, name: "Alice", colorHex: nil, signatureDataURL: nil).get()
         let p2 = try engine.registerOrReconnectPlayer(existingId: nil, name: "Bob", colorHex: nil, signatureDataURL: nil).get()
         engine.hostAdjustScore(playerId: p1.id, delta: 1000)
@@ -886,7 +898,11 @@ final class PerilEngineTests: XCTestCase {
         settings.soundEffectsEnabled = false
         settings.llmProvider = .gemini
         settings.geminiAPIKey = ""
-        let engine = GameEngine(settings: settings, initialBoard: BundledBoards.openingNightBoard())
+        let engine = GameEngine(
+            settings: settings,
+            initialBoard: BundledBoards.openingNightBoard(),
+            sfx: SoundEffectsEngine(customSoundsDirectory: nil)
+        )
         let p1 = try engine.registerOrReconnectPlayer(existingId: nil, name: "Mom", colorHex: nil, signatureDataURL: nil).get()
 
         engine.startGame()
@@ -1118,6 +1134,39 @@ final class PerilEngineTests: XCTestCase {
     }
 
     @MainActor
+    func testBuzzInWaitsForChimeBeforeArmingMicAndTimer() async throws {
+        let settings = SettingsStore(persistToDisk: false)
+        settings.hostVoiceEnabled = false
+        settings.soundEffectsEnabled = true
+        settings.sfxVolume = 0.0 // silent during test, still runs full AVAudioPlayer duration
+        settings.answerTimeSeconds = 8
+
+        let engine = GameEngine(
+            settings: settings,
+            initialBoard: BundledBoards.openingNightBoard(),
+            sfx: SoundEffectsEngine(customSoundsDirectory: nil)
+        )
+        let p1 = try engine.registerOrReconnectPlayer(existingId: nil, name: "Mom", colorHex: nil, signatureDataURL: nil).get()
+
+        engine.startGame()
+        engine.skipRoundIntro()
+        engine.selectClue(categoryIndex: 0, clueIndex: 0, byPlayerId: p1.id)
+        engine.hostForceOpenBuzzers()
+        engine.handleBuzz(playerId: p1.id)
+
+        // Immediately upon buzz-in: player owns the turn, but mic is NOT open yet & timer has NOT started!
+        XCTAssertEqual(engine.phase, .playerAnswering)
+        XCTAssertEqual(engine.activeClue?.activeBuzzerPlayerId, p1.id)
+        XCTAssertEqual(engine.activeClue?.micReady, false)
+        XCTAssertNil(engine.activeClue?.answerDeadlineEpochMs)
+
+        // After the buzz-in chime + room tail (~570ms for built-in 320ms chime + 250ms buffer), mic arms & full 8s timer starts!
+        try await Task.sleep(for: .milliseconds(750))
+        XCTAssertEqual(engine.activeClue?.micReady, true)
+        XCTAssertNotNil(engine.activeClue?.answerDeadlineEpochMs)
+    }
+
+    @MainActor
     func testCaptureReadmeScreenshotsIfRequested() async throws {
         guard ProcessInfo.processInfo.environment["PERIL_CAPTURE_SCREENSHOTS"] == "1" else { return }
 
@@ -1164,7 +1213,11 @@ final class PerilEngineTests: XCTestCase {
         settings.hostPersonaPreset = .classic
 
         let boardStore = BoardStore(settings: settings)
-        let engine = GameEngine(settings: settings, initialBoard: BundledBoards.openingNightBoard())
+        let engine = GameEngine(
+            settings: settings,
+            initialBoard: BundledBoards.openingNightBoard(),
+            sfx: SoundEffectsEngine(customSoundsDirectory: nil)
+        )
         engine.joinURL = "https://192.168.1.42:8443/?code=PRL7"
         engine.tvWebURL = "http://192.168.1.42:8080/tv"
         let server = LocalGameServer(engine: engine, settings: settings)

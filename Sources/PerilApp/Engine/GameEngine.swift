@@ -1028,7 +1028,7 @@ public final class GameEngine: ObservableObject {
             }
 
             if let current = self.activeClue, current.isDailyDouble, let ddPlayer = current.dailyDoublePlayerId {
-                self.beginPlayerAnswering(playerId: ddPlayer, buzzMs: nil)
+                self.beginPlayerAnswering(playerId: ddPlayer, buzzMs: nil, playBuzzChime: false)
             } else {
                 self.openBuzzers()
             }
@@ -1061,7 +1061,7 @@ public final class GameEngine: ObservableObject {
         guard (phase == .clueReading || phase == .reboundPause), let ctx = activeClue else { return }
         cancelTimersAndSpeech()
         if ctx.isDailyDouble, let ddPlayer = ctx.dailyDoublePlayerId {
-            beginPlayerAnswering(playerId: ddPlayer, buzzMs: nil)
+            beginPlayerAnswering(playerId: ddPlayer, buzzMs: nil, playBuzzChime: false)
         } else {
             openBuzzers()
         }
@@ -1157,13 +1157,9 @@ public final class GameEngine: ObservableObject {
         guard var ctx = activeClue else { return }
         cancelTimersAndSpeech()
 
-        let now = Self.nowEpochMs()
         ctx.activeBuzzerPlayerId = playerId
         ctx.buzzedAtMs = buzzMs
         ctx.liveTranscript = nil
-        ctx.answerDeadlineEpochMs = now + Int64(settings.answerTimeSeconds * 1000)
-        activeClue = ctx
-        phase = .playerAnswering
 
         if playBuzzChime, let idx = players.firstIndex(where: { $0.id == playerId }) {
             players[idx].stats.buzzWins += 1
@@ -1177,23 +1173,56 @@ public final class GameEngine: ObservableObject {
         }
 
         let pName = player(id: playerId)?.name ?? "Player"
-        hostBannerText = playBuzzChime
-            ? "\(pName) buzzed in! Listening for your question..."
-            : "Try again, \(pName) — your mic is live!"
-        log(playBuzzChime
-            ? "\(pName) buzzed in" + (buzzMs.map { " (\($0)ms)" } ?? "") + "."
-            : "Host reopened mic for \(pName) to try again.")
-        if playBuzzChime {
-            playSFX(.buzzIn)
-        }
-        broadcast()
-
+        let chimeDuration: TimeInterval = playBuzzChime ? playSFX(.buzzIn) : 0
+        let shouldWaitForChime = playBuzzChime && settings.soundEffectsEnabled && chimeDuration > 0
         let answerSecs = settings.answerTimeSeconds
-        timerTask = Task { @MainActor [weak self] in
-            // Give a 1.5s grace buffer for audio upload after countdown hits 0
-            try? await Task.sleep(for: .milliseconds(answerSecs * 1000 + 1500))
-            guard let self, !Task.isCancelled, self.phase == .playerAnswering else { return }
-            self.evaluatePlayerResponse(playerId: playerId, audioData: nil, mimeType: nil, textAnswer: "")
+
+        phase = .playerAnswering
+
+        if shouldWaitForChime {
+            // Hold the mic closed and keep the answer timer paused until the TV buzz-in chime
+            // (+ brief AirPlay/room echo tail) finishes completely so the chime never enters the mic!
+            ctx.micReady = false
+            ctx.answerDeadlineEpochMs = nil
+            activeClue = ctx
+            hostBannerText = "🔔 \(pName) buzzed in!"
+            log("\(pName) buzzed in" + (buzzMs.map { " (\($0)ms)" } ?? "") + " — waiting for chime (\(Int(chimeDuration * 1000))ms).")
+            broadcast()
+
+            let chimeWaitMs = min(2200, max(250, Int((chimeDuration + 0.25) * 1000)))
+            timerTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(chimeWaitMs))
+                guard let self, !Task.isCancelled, self.phase == .playerAnswering else { return }
+                if var armedCtx = self.activeClue, armedCtx.activeBuzzerPlayerId == playerId {
+                    armedCtx.micReady = true
+                    armedCtx.answerDeadlineEpochMs = Self.nowEpochMs() + Int64(answerSecs * 1000)
+                    self.activeClue = armedCtx
+                    self.hostBannerText = "\(pName) buzzed in! Listening for your question..."
+                    self.broadcast()
+                }
+                // Give a 1.5s grace buffer for audio upload after countdown hits 0
+                try? await Task.sleep(for: .milliseconds(answerSecs * 1000 + 1500))
+                guard !Task.isCancelled, self.phase == .playerAnswering else { return }
+                self.evaluatePlayerResponse(playerId: playerId, audioData: nil, mimeType: nil, textAnswer: "")
+            }
+        } else {
+            ctx.micReady = true
+            ctx.answerDeadlineEpochMs = Self.nowEpochMs() + Int64(answerSecs * 1000)
+            activeClue = ctx
+            hostBannerText = playBuzzChime
+                ? "\(pName) buzzed in! Listening for your question..."
+                : "Try again, \(pName) — your mic is live!"
+            log(playBuzzChime
+                ? "\(pName) buzzed in" + (buzzMs.map { " (\($0)ms)" } ?? "") + "."
+                : "Host reopened mic for \(pName) to try again.")
+            broadcast()
+
+            timerTask = Task { @MainActor [weak self] in
+                // Give a 1.5s grace buffer for audio upload after countdown hits 0
+                try? await Task.sleep(for: .milliseconds(answerSecs * 1000 + 1500))
+                guard let self, !Task.isCancelled, self.phase == .playerAnswering else { return }
+                self.evaluatePlayerResponse(playerId: playerId, audioData: nil, mimeType: nil, textAnswer: "")
+            }
         }
     }
 
@@ -1428,6 +1457,7 @@ public final class GameEngine: ObservableObject {
         let now = Self.nowEpochMs()
         voiceRetryNonce += 1
         liveCtx.activeBuzzerPlayerId = playerId
+        liveCtx.micReady = true
         liveCtx.liveTranscript = cleanPartial.isEmpty ? nil : cleanPartial
         liveCtx.answerDeadlineEpochMs = now + Int64(rescueSecs * 1000)
         activeClue = liveCtx
@@ -1540,6 +1570,7 @@ public final class GameEngine: ObservableObject {
         let followUpSecs = 5
         let now = Self.nowEpochMs()
         ctx.activeBuzzerPlayerId = playerId
+        ctx.micReady = true
         ctx.liveTranscript = nil
         ctx.answerDeadlineEpochMs = now + Int64(followUpSecs * 1000)
         activeClue = ctx
@@ -2121,6 +2152,7 @@ public final class GameEngine: ObservableObject {
                 buzzedAtMs: ctx.buzzedAtMs,
                 attemptedPlayerIds: ctx.attemptedPlayerIds,
                 answerDeadlineEpochMs: ctx.answerDeadlineEpochMs,
+                micReady: ctx.micReady,
                 liveTranscript: ctx.liveTranscript,
                 verdict: ctx.lastJudgeResult?.verdict,
                 hostResponse: ctx.lastJudgeResult?.hostResponse,
@@ -2198,10 +2230,12 @@ public final class GameEngine: ObservableObject {
         }
     }
 
-    private func playSFX(_ cue: SoundCue) {
+    @discardableResult
+    private func playSFX(_ cue: SoundCue) -> TimeInterval {
         syncAudioSettings()
-        sfx.play(cue)
+        let dur = sfx.play(cue)
         broadcast(sfx: cue.rawValue)
+        return dur
     }
 
     public func broadcast(sfx: String? = nil, audioURL: String? = nil) {

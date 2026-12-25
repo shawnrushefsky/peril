@@ -50,20 +50,27 @@ public final class SoundEffectsEngine {
         self.customSoundsDirectory = customSoundsDirectory
     }
 
-    public func play(_ cue: SoundCue) {
-        guard isEnabled else { return }
+    @discardableResult
+    public func play(_ cue: SoundCue) -> TimeInterval {
+        guard isEnabled else { return 0 }
         if cue == .finalThink {
             startThinkingMusic()
-            return
+            return 0
         }
         if cue == .lobbyTheme {
             startLobbyMusic()
-            return
+            return 0
         }
-        guard let player = player(for: cue) else { return }
+        guard let player = player(for: cue) else { return 0 }
         player.volume = sfxVolume
         player.currentTime = 0
         player.play()
+        return player.duration
+    }
+
+    public func duration(of cue: SoundCue) -> TimeInterval {
+        guard isEnabled else { return 0 }
+        return player(for: cue)?.duration ?? 0
     }
 
     public func startLobbyMusic() {

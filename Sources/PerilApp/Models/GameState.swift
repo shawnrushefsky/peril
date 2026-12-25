@@ -36,6 +36,7 @@ public struct ActiveClueContext: Codable, Sendable, Equatable {
     public var buzzedAtMs: Int?
     public var buzzersOpenedAtEpochMs: Int64?
     public var answerDeadlineEpochMs: Int64?
+    public var micReady: Bool = true
     public var liveTranscript: String?
     public var lastJudgeResult: JudgeResult?
     public var lastAwardedDelta: Int?
@@ -120,6 +121,7 @@ public struct PublicActiveClue: Codable, Sendable, Equatable {
     public let buzzedAtMs: Int?
     public let attemptedPlayerIds: [String]
     public let answerDeadlineEpochMs: Int64?
+    public let micReady: Bool
     public let liveTranscript: String?
     public let verdict: JudgeVerdict?
     public let hostResponse: String?
