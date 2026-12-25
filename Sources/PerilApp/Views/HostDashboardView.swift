@@ -973,7 +973,30 @@ public struct HostDashboardView: View {
                 Spacer()
 
                 if engine.phase == .roundIntro {
-                    if engine.isWarmingUpShow {
+                    if engine.isPaused {
+                StudioCard("Game Paused", icon: "pause.circle.fill", accent: gold) {
+                    HStack(spacing: 14) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("All clocks, audio, and phone buzzers are frozen.")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(.white)
+                            Text("The TV display is shielded so nobody can peek at an active clue while paused.")
+                                .font(.caption)
+                                .foregroundStyle(softText.opacity(0.82))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer()
+                        Button {
+                            engine.resumeGame()
+                        } label: {
+                            Label("Resume Game", systemImage: "play.fill")
+                        }
+                        .buttonStyle(StudioGoldButtonStyle())
+                    }
+                }
+            }
+
+            if engine.isWarmingUpShow {
                         Button("Go Live Now") { engine.skipStudioWarmUp() }
                             .buttonStyle(StudioGoldButtonStyle())
                     } else {
@@ -1001,6 +1024,16 @@ public struct HostDashboardView: View {
                     Button("Reveal Next Player") { engine.revealNextFinalPlayer() }
                         .buttonStyle(StudioGoldButtonStyle())
                         .keyboardShortcut(.space, modifiers: [])
+                }
+
+                if engine.canPause {
+                    Button {
+                        engine.togglePause()
+                    } label: {
+                        Label(engine.isPaused ? "Resume" : "Pause", systemImage: engine.isPaused ? "play.circle.fill" : "pause.circle.fill")
+                    }
+                    .buttonStyle(StudioGlassButtonStyle(accent: engine.isPaused ? emerald : gold))
+                    .help(engine.isPaused ? "Resume gameplay (⌘P)" : "Pause timers, audio, and buzzers (⌘P)")
                 }
 
                 Menu("Jump Round") {
@@ -1043,6 +1076,29 @@ public struct HostDashboardView: View {
                         Button("Cancel", role: .cancel) {}
                     } message: {
                         Text("You can declare a winner now, return to the lobby with everyone still connected, or clear all players for a new group.")
+                    }
+                }
+            }
+
+            if engine.isPaused {
+                StudioCard("Game Paused", icon: "pause.circle.fill", accent: gold) {
+                    HStack(spacing: 14) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("All clocks, audio, and phone buzzers are frozen.")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(.white)
+                            Text("The TV display is shielded so nobody can peek at an active clue while paused.")
+                                .font(.caption)
+                                .foregroundStyle(softText.opacity(0.82))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer()
+                        Button {
+                            engine.resumeGame()
+                        } label: {
+                            Label("Resume Game", systemImage: "play.fill")
+                        }
+                        .buttonStyle(StudioGoldButtonStyle())
                     }
                 }
             }

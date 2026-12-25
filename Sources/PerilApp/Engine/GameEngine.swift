@@ -28,6 +28,7 @@ public final class GameEngine: ObservableObject {
     @Published public private(set) var isWarmingUpShow: Bool = false
     @Published public private(set) var warmUpStatus: String = ""
     @Published public private(set) var warmUpProgress: Double = 0.0
+    @Published public private(set) var isPaused: Bool = false
     @Published public private(set) var eventLog: [String] = []
 
     // Network URLs populated by LocalGameServer
@@ -59,6 +60,9 @@ public final class GameEngine: ObservableObject {
     private var lobbyWarmUpTask: Task<Void, Never>?
     private var preShowWarmUpTask: Task<Void, Never>?
     private var warmedLocalModelKey: String?
+    private var pausedRemainingMs: Int64?
+    private var prePauseBannerText: String?
+    private var pausedDuringFinalClueRead: Bool = false
     private var prefetchedDoubleAhead = false
     private var prefetchedFinalAhead = false
     private var latestClipIdForWeb: String?
@@ -414,6 +418,7 @@ public final class GameEngine: ObservableObject {
 
     public func resetToLobby(keepPlayers: Bool = true) {
         cancelTimersAndSpeech()
+        clearPauseState()
         hostAudio.cancelPrefetch()
         prefetchedDoubleAhead = false
         prefetchedFinalAhead = false
@@ -459,6 +464,7 @@ public final class GameEngine: ObservableObject {
             return
         }
         cancelTimersAndSpeech()
+        clearPauseState()
         sfx.stopLobbyMusic()
         syncAudioSettings()
         activeSingleCategories = resetUsage(selectedBoard.singleRound)
@@ -509,6 +515,7 @@ public final class GameEngine: ObservableObject {
         }
 
         cancelTimersAndSpeech()
+        clearPauseState()
         hostAudio.cancelPrefetch()
         sfx.stopLobbyMusic()
         sfx.stopThinkingMusic()
@@ -785,8 +792,189 @@ public final class GameEngine: ObservableObject {
         }
     }
 
+    public var canPause: Bool {
+        phase != .lobby && phase != .gameOver && !isWarmingUpShow
+    }
+
+    private func clearPauseState() {
+        isPaused = false
+        pausedRemainingMs = nil
+        prePauseBannerText = nil
+        pausedDuringFinalClueRead = false
+    }
+
+    public func togglePause() {
+        if isPaused {
+            resumeGame()
+        } else {
+            pauseGame()
+        }
+    }
+
+    /// Pauses live gameplay cleanly: freezes any active countdown clock, stops host/clue audio & music,
+    /// shields the active clue on the TV to prevent peeking, and disables phone buzzers/mics until resumed.
+    public func pauseGame() {
+        guard !isPaused, canPause else { return }
+        let now = Self.nowEpochMs()
+
+        if phase == .buzzersOpen || phase == .playerAnswering {
+            if let deadline = activeClue?.answerDeadlineEpochMs {
+                pausedRemainingMs = max(1500, deadline - now)
+            } else {
+                pausedRemainingMs = nil
+            }
+            activeClue?.answerDeadlineEpochMs = nil
+            if phase == .playerAnswering {
+                activeClue?.micReady = false
+            }
+        } else if phase == .finalClueAnswering {
+            if let deadline = finalContext?.answerDeadlineEpochMs {
+                pausedRemainingMs = max(2000, deadline - now)
+                pausedDuringFinalClueRead = false
+            } else {
+                pausedRemainingMs = nil
+                pausedDuringFinalClueRead = true
+            }
+            finalContext?.answerDeadlineEpochMs = nil
+        } else {
+            pausedRemainingMs = nil
+            pausedDuringFinalClueRead = false
+        }
+
+        prePauseBannerText = hostBannerText
+        cancelTimersAndSpeech()
+        sfx.stopThinkingMusic()
+        if var ctx = activeClue, ctx.isPlayingClueAudio {
+            ctx.isPlayingClueAudio = false
+            activeClue = ctx
+        }
+
+        isPaused = true
+        hostBannerText = "⏸ Game Paused — waiting for host to resume."
+        log("Game paused.")
+        broadcast()
+    }
+
+    /// Resumes a paused game, restoring remaining timer clocks and audio/mic state for the current phase.
+    public func resumeGame() {
+        guard isPaused else { return }
+        isPaused = false
+        let restoredBanner = prePauseBannerText
+        prePauseBannerText = nil
+        let remainingMs = pausedRemainingMs
+        pausedRemainingMs = nil
+        let wasReadingFinal = pausedDuringFinalClueRead
+        pausedDuringFinalClueRead = false
+
+        hostBannerText = restoredBanner
+        log("Game resumed.")
+
+        switch phase {
+        case .roundIntro:
+            let categories = currentCategories
+            let startIdx = max(0, roundIntroCategoryIndex)
+            broadcast()
+            speechFlowTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                for idx in startIdx..<categories.count {
+                    let cat = categories[idx]
+                    self.roundIntroCategoryIndex = idx
+                    self.hostBannerText = cat.spokenIntroduction
+                    self.broadcast()
+                    await self.speakHost(cat.spokenIntroduction)
+                    if Task.isCancelled || self.phase != .roundIntro || self.isPaused { return }
+                    try? await Task.sleep(for: .milliseconds(120))
+                }
+                guard !Task.isCancelled, self.phase == .roundIntro, !self.isPaused else { return }
+                self.enterBoardPhase(announceSelector: true)
+            }
+
+        case .dailyDoubleIntro:
+            phase = .dailyDoubleWager
+            broadcast()
+
+        case .clueReading:
+            beginReadingActiveClue()
+
+        case .reboundPause:
+            openBuzzers()
+
+        case .buzzersOpen:
+            guard var ctx = activeClue else { broadcast(); return }
+            let ms = max(3000, Int(remainingMs ?? Int64(settings.buzzWindowSeconds * 1000)))
+            ctx.answerDeadlineEpochMs = Self.nowEpochMs() + Int64(ms)
+            activeClue = ctx
+            hostBannerText = "Buzzers are OPEN!"
+            broadcast()
+            timerTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(ms))
+                guard let self, !Task.isCancelled, !self.isPaused, self.phase == .buzzersOpen else { return }
+                self.finishClueNoWinner()
+            }
+
+        case .playerAnswering:
+            guard var ctx = activeClue, let pid = ctx.activeBuzzerPlayerId else { broadcast(); return }
+            let ms = max(4000, Int(remainingMs ?? Int64(settings.answerTimeSeconds * 1000)))
+            ctx.micReady = true
+            ctx.answerDeadlineEpochMs = Self.nowEpochMs() + Int64(ms)
+            activeClue = ctx
+            voiceRetryNonce += 1
+            let pName = player(id: pid)?.name ?? "Player"
+            hostBannerText = "\(pName) — back live! Your mic is open."
+            broadcast()
+            timerTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(ms + 1500))
+                guard let self, !Task.isCancelled, !self.isPaused, self.phase == .playerAnswering else { return }
+                self.evaluatePlayerResponse(playerId: pid, audioData: nil, mimeType: nil, textAnswer: "")
+            }
+
+        case .clueResult:
+            enterBoardPhase(announceSelector: false)
+
+        case .finalClueAnswering:
+            guard var fc = finalContext else { broadcast(); return }
+            if wasReadingFinal {
+                let secs = settings.finalPerilSeconds
+                hostBannerText = "FINAL PERIL — Listen to the clue..."
+                broadcast()
+                speechFlowTask = Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    await self.speakHost("Here is your Final Peril clue: \(fc.prompt). Good luck—\(secs) seconds.")
+                    guard !Task.isCancelled, !self.isPaused, self.phase == .finalClueAnswering else { return }
+                    if var liveFC = self.finalContext {
+                        liveFC.answerDeadlineEpochMs = Self.nowEpochMs() + Int64(secs * 1000)
+                        self.finalContext = liveFC
+                    }
+                    self.hostBannerText = "FINAL PERIL — \(secs) seconds on the clock! Submit your response."
+                    self.playSFX(.finalThink)
+                    self.timerTask?.cancel()
+                    self.timerTask = Task { @MainActor [weak self] in
+                        try? await Task.sleep(for: .seconds(secs + 1))
+                        guard let self, !Task.isCancelled, !self.isPaused, self.phase == .finalClueAnswering else { return }
+                        self.finishFinalPerilAnswering()
+                    }
+                }
+            } else {
+                let ms = max(5000, Int(remainingMs ?? Int64(settings.finalPerilSeconds * 1000)))
+                fc.answerDeadlineEpochMs = Self.nowEpochMs() + Int64(ms)
+                finalContext = fc
+                hostBannerText = "FINAL PERIL — Back on the clock! Submit your response."
+                playSFX(.finalThink)
+                timerTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(ms + 1000))
+                    guard let self, !Task.isCancelled, !self.isPaused, self.phase == .finalClueAnswering else { return }
+                    self.finishFinalPerilAnswering()
+                }
+            }
+
+        case .board, .dailyDoubleWager, .finalCategoryWager, .finalReveal, .judging, .lobby, .gameOver:
+            broadcast()
+        }
+    }
+
     public func skipRoundIntro() {
         guard phase == .roundIntro else { return }
+        clearPauseState()
         cancelTimersAndSpeech()
         enterBoardPhase(announceSelector: true)
     }
@@ -1012,7 +1200,7 @@ public final class GameEngine: ObservableObject {
         textFallback: String?,
         liveTranscriptFallback: String? = nil
     ) {
-        guard phase == .board else { return }
+        guard phase == .board, !isPaused else { return }
         // Ignore voice picks when only 1 clue remains (the host auto-introduces & starts it)
         let remainingCount = currentCategories.flatMap(\.clues).filter { !$0.isUsed }.count
         guard remainingCount > 1 else { return }
@@ -1129,7 +1317,7 @@ public final class GameEngine: ObservableObject {
     }
 
     public func selectClue(categoryIndex: Int, clueIndex: Int, byPlayerId: String? = nil) {
-        guard phase == .board else { return }
+        guard phase == .board, !isPaused else { return }
         if let pid = byPlayerId, let selector = selectingPlayerId, pid != selector {
             return
         }
@@ -1212,6 +1400,7 @@ public final class GameEngine: ObservableObject {
         textFallback: String?,
         liveTranscriptFallback: String? = nil
     ) {
+        guard !isPaused else { return }
         if phase == .dailyDoubleIntro || phase == .dailyDoubleWager {
             guard activeClue?.dailyDoublePlayerId == playerId else { return }
             let maxWager = currentMaxDailyDoubleWager ?? round.maxDailyDoubleMinimum
@@ -1511,7 +1700,7 @@ public final class GameEngine: ObservableObject {
     }
 
     public func handleBuzz(playerId: String) {
-        guard let ctx = activeClue else { return }
+        guard !isPaused, let ctx = activeClue else { return }
         let now = Self.nowEpochMs()
 
         // Early buzz during clue reading -> Authentic 250ms lockout penalty!
@@ -2511,6 +2700,7 @@ public final class GameEngine: ObservableObject {
     }
 
     public func finishGame() {
+        clearPauseState()
         cancelTimersAndSpeech()
         sfx.stopThinkingMusic()
         phase = .gameOver
@@ -2641,6 +2831,7 @@ public final class GameEngine: ObservableObject {
             buzzerLockoutUntilEpochMs: buzzerLockoutUntilEpochMs,
             maxDailyDoubleWager: currentMaxDailyDoubleWager,
             hostIsSpeaking: hostAudio.isSpeaking,
+            isPaused: isPaused,
             hostSpeechSpeed: settings.voiceSpeed,
             isProcessingVoice: isProcessingVoiceCommand,
             voiceRetryNonce: voiceRetryNonce,

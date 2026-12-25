@@ -2350,4 +2350,54 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertTrue(mobileHTML.contains("test_name_pronunciation"))
         XCTAssertTrue(mobileHTML.contains("peril_player_spoken_name"))
     }
+
+    @MainActor
+    func testGamePauseFreezesTimersBlocksBuzzAndResumesCleanly() throws {
+        let settings = SettingsStore(persistToDisk: false)
+        settings.hostVoiceEnabled = false
+        settings.soundEffectsEnabled = false
+        let engine = GameEngine(
+            settings: settings,
+            initialBoard: BundledBoards.openingNightBoard(),
+            sfx: SoundEffectsEngine(customSoundsDirectory: nil)
+        )
+        let p1 = try engine.registerOrReconnectPlayer(existingId: nil, name: "Alice", colorHex: nil, signatureDataURL: nil).get()
+        XCTAssertFalse(engine.canPause, "Cannot pause in lobby")
+
+        engine.startGame()
+        engine.skipRoundIntro()
+        XCTAssertTrue(engine.canPause)
+
+        // Open a clue and open buzzers
+        engine.selectClue(categoryIndex: 0, clueIndex: 0, byPlayerId: p1.id)
+        if engine.phase == .dailyDoubleIntro || engine.phase == .dailyDoubleWager {
+            engine.submitDailyDoubleWager(playerId: p1.id, wager: 200)
+        }
+        engine.hostForceOpenBuzzers()
+        XCTAssertEqual(engine.phase, .buzzersOpen)
+        XCTAssertNotNil(engine.activeClue?.answerDeadlineEpochMs)
+
+        // Pause freezes deadline & blocks buzz-ins
+        engine.pauseGame()
+        XCTAssertTrue(engine.isPaused)
+        XCTAssertNil(engine.activeClue?.answerDeadlineEpochMs)
+        XCTAssertTrue(engine.makePublicSnapshot().isPaused)
+
+        engine.handleBuzz(playerId: p1.id)
+        XCTAssertEqual(engine.phase, .buzzersOpen, "Buzz-in must be ignored while paused")
+
+        // Resume restores countdown & allows buzzing again
+        engine.resumeGame()
+        XCTAssertFalse(engine.isPaused)
+        XCTAssertNotNil(engine.activeClue?.answerDeadlineEpochMs)
+        XCTAssertFalse(engine.makePublicSnapshot().isPaused)
+
+        engine.handleBuzz(playerId: p1.id)
+        XCTAssertEqual(engine.phase, .playerAnswering)
+
+        // Web surfaces include pause UI and Host Remote toggle_pause
+        XCTAssertTrue(WebAssets.phoneControllerHTML().contains("state.isPaused"))
+        XCTAssertTrue(WebAssets.tvBoardHTML().contains("state.isPaused"))
+        XCTAssertTrue(WebAssets.hostRemoteHTML().contains("toggle_pause"))
+    }
 }

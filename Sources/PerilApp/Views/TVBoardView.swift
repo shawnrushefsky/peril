@@ -53,13 +53,37 @@ public struct TVBoardView: View {
                 .frame(width: w, height: h)
 
                 // Studio Edge Buzzer-Open Indicator Lights (authentic Jeopardy stage cue!)
-                if engine.phase == .buzzersOpen {
+                if engine.phase == .buzzersOpen && !engine.isPaused {
                     Rectangle()
                         .stroke(Color.white.opacity(0.95), lineWidth: max(12, 16 * scale))
                         .shadow(color: gold.opacity(0.9), radius: 24 * scale)
                         .frame(width: w, height: h)
                         .allowsHitTesting(false)
                         .transition(.opacity)
+                }
+
+                // Full-Stage Pause Shield (hides any active clue so contestants can't peek while paused!)
+                if engine.isPaused {
+                    ZStack {
+                        Color(red: 0.015, green: 0.025, blue: 0.14).opacity(0.94)
+                        VStack(spacing: 22 * scale) {
+                            Image(systemName: "pause.circle.fill")
+                                .font(.system(size: 86 * scale))
+                                .foregroundStyle(gold)
+                                .shadow(color: gold.opacity(0.45), radius: 18 * scale)
+                            Text("GAME PAUSED")
+                                .font(.system(size: 72 * scale, weight: .black, design: .rounded))
+                                .tracking(6 * scale)
+                                .foregroundStyle(.white)
+                                .shadow(color: .black.opacity(0.85), radius: 10, y: 4)
+                            Text("Stand by — we'll be right back!")
+                                .font(.system(size: 28 * scale, weight: .semibold))
+                                .foregroundStyle(gold.opacity(0.92))
+                        }
+                        .padding(48 * scale)
+                    }
+                    .frame(width: w, height: h)
+                    .transition(.opacity)
                 }
             }
             .frame(width: w, height: h)

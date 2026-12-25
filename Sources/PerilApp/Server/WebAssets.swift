@@ -1588,7 +1588,7 @@ public enum WebAssets {
             const ac = state.activeClue || {};
             const fs = state.finalState || {};
             return [
-              state.phase, state.round, state.selectingPlayerId, state.hostIsSpeaking ? 'S' : 'Q', state.isProcessingVoice ? 'P' : 'I', state.voiceRetryNonce || 0,
+              state.phase, state.round, state.isPaused ? 'PAUSED' : 'LIVE', state.selectingPlayerId, state.hostIsSpeaking ? 'S' : 'Q', state.isProcessingVoice ? 'P' : 'I', state.voiceRetryNonce || 0,
               ac.activeBuzzerPlayerId, ac.buzzedAtMs, ac.micReady === false ? 'W' : 'R', ac.categoryTitle, ac.value, ac.effectiveWager, ac.verdict,
               ac.mediaKind, ac.mediaURL, ac.isPlayingClueAudio ? 'A' : 'N',
               (state.phase === 'playerAnswering' ? '' : ac.liveTranscript),
@@ -1652,6 +1652,11 @@ public enum WebAssets {
 
             if (!joined || !player) { renderJoinScreen(main); return; }
             if (!state) { main.innerHTML = '<div class="card"><p class="subtle">Syncing with Peril studio...</p></div>'; return; }
+            if (state.isPaused) {
+              if (recordingMode && recordingMode !== 'teach_name') cancelRecording();
+              renderWaitingCard(main, '⏸ GAME PAUSED', 'Stand by — all clocks and buzzers are frozen until the host resumes.');
+              return;
+            }
 
             switch (state.phase) {
               case 'lobby': renderLobby(main, player); break;
@@ -2653,7 +2658,11 @@ public enum WebAssets {
               if (msg.snapshot) {
                 if (msg.snapshot.serverEpochMs) clockOffsetMs = msg.snapshot.serverEpochMs - Date.now();
                 state = msg.snapshot;
-                if (state.phase !== 'finalClueAnswering') stopThinkingLoop();
+                if (state.phase !== 'finalClueAnswering' || state.isPaused) stopThinkingLoop();
+                if (state.isPaused) {
+                  if (!audioEl.paused) audioEl.pause();
+                  if (!clueAudioEl.paused) clueAudioEl.pause();
+                }
                 syncTimer(state);
                 render();
               }
@@ -2728,10 +2737,18 @@ public enum WebAssets {
             const baseTitle = state.round === 'double' ? 'DOUBLE PERIL!' : state.round === 'final' ? 'FINAL PERIL!' : 'PERIL!';
             document.getElementById('brandTitle').textContent = baseTitle + (t ? ` • 🏆 G${t.currentGameNumber}/${t.totalGames}` : '');
             document.getElementById('hostStrip').textContent = state.hostBannerText || '';
-            document.getElementById('edgeLights').className = 'edge-lights' + (state.phase === 'buzzersOpen' ? ' open' : '');
+            document.getElementById('edgeLights').className = 'edge-lights' + (state.phase === 'buzzersOpen' && !state.isPaused ? ' open' : '');
 
             const stage = document.getElementById('stage');
-            if (state.phase === 'lobby') {
+            if (state.isPaused) {
+              stage.innerHTML = `
+                <div class="clue-stage" style="text-align:center;">
+                  <div style="font-size:74px;margin-bottom:14px;">⏸</div>
+                  <div style="font-size:64px;font-weight:900;color:var(--gold);letter-spacing:5px;">GAME PAUSED</div>
+                  <div style="font-size:26px;font-weight:700;color:#DCE4FF;margin-top:14px;">Stand by — we'll be right back!</div>
+                </div>
+              `;
+            } else if (state.phase === 'lobby') {
               stage.innerHTML = `
                 <div class="lobby-wrap">
                   <div>
@@ -3564,6 +3581,10 @@ public enum WebAssets {
               `
               : `<button class="btn btn-glass btn-sm" id="toggleStudioBtn">🎙️ Voice Board Studio &amp; Switcher</button>`;
 
+            const pauseBtnHTML = (phase !== 'lobby' && phase !== 'gameOver')
+              ? `<button class="btn ${state.isPaused ? 'btn-gold' : 'btn-glass'} btn-sm" data-act="toggle_pause" style="margin-top:8px;">${state.isPaused ? '▶ Resume Game' : '⏸ Pause Game'}</button>`
+              : '';
+
             const endGameHTML = (phase !== 'lobby' && phase !== 'gameOver')
               ? (confirmEndGame
                 ? `
@@ -3588,6 +3609,7 @@ public enum WebAssets {
                     <div class="sec-title">Live Director Controls</div>
                     ${heroHTML}
                     ${peekHTML}
+                    ${pauseBtnHTML}
                     ${endGameHTML}
                   </div>
                   ${voiceStudioCardHTML}

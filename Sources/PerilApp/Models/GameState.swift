@@ -218,6 +218,7 @@ public struct PublicGameSnapshot: Codable, Sendable, Equatable {
     public let buzzerLockoutUntilEpochMs: [String: Int64]
     public let maxDailyDoubleWager: Int?
     public let hostIsSpeaking: Bool
+    public let isPaused: Bool
     public let hostSpeechSpeed: Double
     public let isProcessingVoice: Bool
     public let voiceRetryNonce: Int

@@ -88,6 +88,12 @@ struct PerilApp: App {
                 }
                 .keyboardShortcut("t", modifiers: [.command, .shift])
 
+                Button("Pause / Resume Game") {
+                    coordinator.engine.togglePause()
+                }
+                .keyboardShortcut("p", modifiers: [.command])
+                .disabled(!coordinator.engine.canPause)
+
                 Button("End Game & Return to Lobby") {
                     coordinator.engine.resetToLobby(keepPlayers: true)
                 }

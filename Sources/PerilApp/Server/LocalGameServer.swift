@@ -442,6 +442,8 @@ public final class LocalGameServer: ObservableObject {
                     self.hostBoardGenRunning = false
                     self.hostBoardGenStatus = "Board generation cancelled."
                     self.broadcastHostBoardsState()
+                case "toggle_pause":
+                    self.engine.togglePause()
                 case "skip_intro":
                     self.engine.skipRoundIntro()
                 case "open_buzzers":
