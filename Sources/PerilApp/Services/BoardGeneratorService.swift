@@ -45,6 +45,8 @@ public final class BoardGeneratorService: Sendable {
             let acceptableAnswers: [String]?
             let media: ClueMedia?
         }
+        let boardTitle: String?
+        let boardDescription: String?
         let categories: [GenCategory]
     }
 
@@ -258,6 +260,8 @@ public final class BoardGeneratorService: Sendable {
             }
 
         let finalClue: FinalClue
+        var finalMetaTitle: String?
+        var finalMetaDescription: String?
         var bankCount = singleResult.bankClueCount + doubleResult.bankClueCount
         var aiCount = singleResult.aiClueCount + doubleResult.aiClueCount
 
@@ -280,18 +284,35 @@ public final class BoardGeneratorService: Sendable {
             )
             aiCount += 1
             finalClue = finalMeta.finalClue
+            finalMetaTitle = finalMeta.title
+            finalMetaDescription = finalMeta.description
         }
 
         placeDailyDoubles(in: &singleCats, count: 1)
         placeDailyDoubles(in: &doubleCats, count: 2)
 
-        let provenance = aiCount == 0
-            ? "100% pre-validated (\(bankCount) open-bank clues curated by \(config.provider.displayName))."
-            : "Hybrid board: \(bankCount) pre-validated bank clues + \(aiCount) AI-authored clues (\(config.provider.displayName))."
+        _ = (bankCount, aiCount)
+        let sampleCats = (singleCats.prefix(2) + doubleCats.prefix(2)).map {
+            $0.title.capitalized
+        }
+        let fallbackTitle = trulyRandom
+            ? "Wildcard Showdown"
+            : "\(theme) Edition"
+        let fallbackDesc = sampleCats.isEmpty
+            ? "A 61-clue trivia episode crafted for Peril!"
+            : "A 61-clue primetime show spanning \(sampleCats.joined(separator: ", ")), and more."
+
+        let resolvedTitle = [doubleResult.boardTitle, singleResult.boardTitle, finalMetaTitle]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first(where: { !$0.isEmpty }) ?? fallbackTitle
+
+        let resolvedDescription = [doubleResult.boardDescription, singleResult.boardDescription, finalMetaDescription]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first(where: { !$0.isEmpty }) ?? fallbackDesc
 
         return GameBoard(
-            title: "\(theme) Peril",
-            description: provenance,
+            title: resolvedTitle,
+            description: resolvedDescription,
             difficulty: difficulty,
             isBundled: false,
             createdAt: Date(),
@@ -307,6 +328,8 @@ public final class BoardGeneratorService: Sendable {
         let usedAnswerKeys: Set<String>
         let bankClueCount: Int
         let aiClueCount: Int
+        let boardTitle: String?
+        let boardDescription: String?
     }
 
     private func curateRound(
@@ -354,6 +377,13 @@ public final class BoardGeneratorService: Sendable {
             uniquenessRule = "- Make all 6 categories clearly distinct from one another with zero topic overlap."
         }
 
+        let titleMetaFields = round == .double
+            ? """
+              "boardTitle": "Catchy 2-5 word episode title for the whole show (NOT generic like 'Truly Random Peril')",
+              "boardDescription": "Crisp, playful 1-sentence TV-guide preview mentioning a few of tonight's Single & Double Peril categories (no clue counts or AI clichés)",
+            """
+            : ""
+
         let systemPrompt = """
         You are the head producer of "Peril!", a classic Jeopardy-style quiz show.
         Build 6 punchy ALL-CAPS categories with 5 escalating clues each (\(valuesList)) for \(round.displayTitle).
@@ -372,6 +402,7 @@ public final class BoardGeneratorService: Sendable {
         - If a category is wordplay or letter-constrained (e.g. "\"PER\"-FECT WORDS", "BEFORE & AFTER", "4-LETTER WORDS"), include a crisp "subtitle" explaining the rule for the host to announce during category intros (e.g. "Each correct response contains the letters P, E, R."). Otherwise omit "subtitle" or set it to null.
         Return ONLY valid JSON:
         {
+        \(titleMetaFields)
           "categories": [
             {
               "title": "CLEVER CATEGORY TITLE",
@@ -507,7 +538,15 @@ public final class BoardGeneratorService: Sendable {
             }
         }
 
-        return CuratedRoundOutcome(categories: categories, usedBankIds: usedIds, usedAnswerKeys: usedAnswers, bankClueCount: bankCount, aiClueCount: aiCount)
+        return CuratedRoundOutcome(
+            categories: categories,
+            usedBankIds: usedIds,
+            usedAnswerKeys: usedAnswers,
+            bankClueCount: bankCount,
+            aiClueCount: aiCount,
+            boardTitle: payload.boardTitle,
+            boardDescription: payload.boardDescription
+        )
     }
 
     // MARK: - Local Zero-API-Key Curated Bank Board
@@ -722,12 +761,12 @@ public final class BoardGeneratorService: Sendable {
         config: LLMConfig
     ) async throws -> (title: String?, description: String?, finalClue: FinalClue) {
         let systemPrompt = """
-        Write a memorable Final Peril clue plus a catchy show title and 1-sentence description for a Jeopardy-style game.
+        Write a memorable Final Peril clue plus a catchy 2-5 word show title and crisp, playful 1-sentence TV-guide episode description (highlighting a few of tonight's categories—no clue counts or AI clichés).
         The Final Peril clue should be challenging, clever, and have an unmistakable, iconic single answer that was NOT already used earlier in the game.
         Return ONLY valid JSON:
         {
-          "title": "Show Title",
-          "description": "One-sentence description",
+          "title": "Catchy Episode Title",
+          "description": "Playful 1-sentence episode preview",
           "finalClue": {
             "category": "ALL CAPS CATEGORY",
             "prompt": "Clue statement...",
@@ -737,7 +776,7 @@ public final class BoardGeneratorService: Sendable {
         }
         """
 
-        let avoidLine = avoidCategoryTitles.isEmpty ? "" : "\nUse a fresh Final Peril category distinct from: \(avoidCategoryTitles.joined(separator: ", "))"
+        let avoidLine = avoidCategoryTitles.isEmpty ? "" : "\nTonight's 12 Single & Double Peril Categories (use a fresh Final Peril category distinct from these, and reference a few in the show title/description): \(avoidCategoryTitles.joined(separator: ", "))"
         let avoidAnsLine = avoidAnswers.isEmpty ? "" : "\nDo NOT reuse any of these earlier answers: \(avoidAnswers.joined(separator: ", "))"
         let userPrompt = "Theme: \(theme)\nDifficulty: \(difficulty)\n\(extraInstructions)\(avoidLine)\(avoidAnsLine)"
         let jsonStr = try await llmClient.completeJSON(
