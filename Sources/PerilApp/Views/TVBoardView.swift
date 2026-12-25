@@ -422,47 +422,46 @@ public struct TVBoardView: View {
                 if let ctx, ctx.resolvedMediaKind == .photo,
                    let filename = ctx.resolvedMediaFilename,
                    let img = NSImage(contentsOf: engine.clueMedia.fileURL(for: filename)) {
-                    // Big widescreen side-by-side TV monitor layout so everyone on the couch can see every detail!
-                    HStack(alignment: .center, spacing: 44 * scale) {
+                    // Balanced widescreen side-by-side TV monitor layout: crisp & clear without crowding header/timer/captions
+                    HStack(alignment: .center, spacing: 36 * scale) {
                         Image(nsImage: img)
                             .resizable()
                             .scaledToFit()
-                            .clipShape(RoundedRectangle(cornerRadius: 16 * scale))
+                            .clipShape(RoundedRectangle(cornerRadius: 14 * scale))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 16 * scale)
-                                    .stroke(gold.opacity(0.9), lineWidth: 4 * scale)
+                                RoundedRectangle(cornerRadius: 14 * scale)
+                                    .stroke(gold.opacity(0.9), lineWidth: 3.5 * scale)
                             )
-                            .shadow(color: .black.opacity(0.8), radius: 22 * scale, y: 10 * scale)
-                            .frame(maxWidth: 860 * scale, maxHeight: 540 * scale)
-                            .frame(height: 500 * scale)
+                            .shadow(color: .black.opacity(0.75), radius: 18 * scale, y: 8 * scale)
+                            .frame(maxWidth: 580 * scale, maxHeight: 360 * scale)
                             .layoutPriority(2)
 
-                        VStack(spacing: 18 * scale) {
+                        VStack(spacing: 16 * scale) {
                             HStack(spacing: 8 * scale) {
                                 Image(systemName: "photo.tv")
                                     .foregroundStyle(gold)
                                 Text((ctx.clue.media?.caption ?? "LOOK AT THE MONITOR").uppercased())
-                                    .font(.system(size: 18 * scale, weight: .black))
+                                    .font(.system(size: 17 * scale, weight: .black))
                                     .tracking(2.0 * scale)
                                     .foregroundStyle(gold)
                             }
-                            .padding(.horizontal, 20 * scale)
-                            .padding(.vertical, 7 * scale)
+                            .padding(.horizontal, 18 * scale)
+                            .padding(.vertical, 6 * scale)
                             .background(Color.black.opacity(0.48), in: Capsule())
                             .overlay(Capsule().stroke(gold.opacity(0.75), lineWidth: 1.8))
 
                             Text(ctx.clue.prompt.uppercased())
-                                .font(.custom("Georgia-Bold", size: 36 * scale))
+                                .font(.custom("Georgia-Bold", size: 34 * scale))
                                 .minimumScaleFactor(0.45)
                                 .multilineTextAlignment(.center)
-                                .lineSpacing(7 * scale)
+                                .lineSpacing(6 * scale)
                                 .foregroundStyle(.white)
                                 .shadow(color: .black.opacity(0.9), radius: 3, x: 3, y: 3)
                         }
-                        .frame(maxWidth: 740 * scale)
+                        .frame(maxWidth: 760 * scale)
                         .layoutPriority(1)
                     }
-                    .padding(.horizontal, 52 * scale)
+                    .padding(.horizontal, 56 * scale)
                 } else {
                     if let ctx, ctx.resolvedMediaKind == .audio {
                         HStack(spacing: 12 * scale) {

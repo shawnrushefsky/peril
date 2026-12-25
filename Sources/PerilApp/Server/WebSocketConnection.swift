@@ -128,10 +128,13 @@ public final class ClientConnection: @unchecked Sendable {
         body: Data,
         extraHeaders: [String: String] = [:]
     ) {
+        let hasCustomCacheControl = extraHeaders.keys.contains { $0.caseInsensitiveCompare("Cache-Control") == .orderedSame }
         var header = "HTTP/1.1 \(status)\r\n"
         header += "Content-Type: \(contentType)\r\n"
         header += "Content-Length: \(body.count)\r\n"
-        header += "Cache-Control: no-store\r\n"
+        if !hasCustomCacheControl {
+            header += "Cache-Control: no-store\r\n"
+        }
         header += "Access-Control-Allow-Origin: *\r\n"
         header += "Connection: close\r\n"
         for (k, v) in extraHeaders {
@@ -141,8 +144,17 @@ public final class ClientConnection: @unchecked Sendable {
         var response = Data(header.utf8)
         response.append(body)
 
-        connection.send(content: response, completion: .contentProcessed { [weak self] _ in
-            self?.connection.cancel()
+        // Use .finalMessage so NWConnection flushes the entire TLS/TCP stream and sends a graceful FIN
+        // instead of aborting large binary image/audio responses mid-flight with TCP RST!
+        connection.send(content: response, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { [weak self] error in
+            guard let self else { return }
+            if error != nil {
+                self.connection.cancel()
+            } else {
+                self.queue.asyncAfter(deadline: .now() + 4.0) { [weak self] in
+                    self?.connection.cancel()
+                }
+            }
         })
     }
 

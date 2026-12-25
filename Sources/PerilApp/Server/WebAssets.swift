@@ -1785,7 +1785,7 @@ public enum WebAssets {
                   ${speedTag}
                   <div class="clue-preview">
                     <div class="clue-cat">${escapeHtml(ac.categoryTitle || '')} • ${formatMoney(ac.effectiveWager || 0)}</div>
-                    ${ac.mediaKind === 'photo' && ac.mediaURL ? `<img src="${escapeHtml(ac.mediaURL)}" alt="Clue photo" style="width:100%;max-height:240px;border-radius:12px;border:2px solid rgba(255,204,0,0.85);margin:8px auto;display:block;object-fit:contain;background:rgba(0,0,0,0.35);">` : ''}
+                    ${ac.mediaKind === 'photo' && ac.mediaURL ? `<img src="${escapeHtml(ac.mediaURL)}" alt="Clue photo" onerror="if(!this.dataset.r){this.dataset.r='1';setTimeout(()=>{this.src=this.src.split('?')[0]+'?r='+Date.now();},350);}" style="width:100%;max-height:200px;border-radius:12px;border:2px solid rgba(255,204,0,0.85);margin:8px auto;display:block;object-fit:contain;background:rgba(0,0,0,0.35);">` : ''}
                     ${ac.mediaKind === 'audio' ? `<div style="margin:6px 0;font-size:12px;font-weight:900;color:${ac.isPlayingClueAudio ? '#78F7BA' : '#FFCC00'};">🎵 ${ac.isPlayingClueAudio ? 'PLAYING MUSICAL CLUE...' : 'MUSICAL CLUE'}</div>` : ''}
                     <div class="clue-text">${escapeHtml(ac.prompt || '')}</div>
                   </div>
@@ -1837,6 +1837,7 @@ public enum WebAssets {
                 <div class="buzzer-stage">
                   <div class="clue-preview">
                     <div class="clue-cat">${escapeHtml(ac.categoryTitle || '')} • ${formatMoney(ac.effectiveWager || 0)}</div>
+                    ${ac.mediaKind === 'photo' && ac.mediaURL ? `<img src="${escapeHtml(ac.mediaURL)}" alt="Clue photo" onerror="if(!this.dataset.r){this.dataset.r='1';setTimeout(()=>{this.src=this.src.split('?')[0]+'?r='+Date.now();},350);}" style="width:100%;max-height:200px;border-radius:12px;border:2px solid rgba(255,204,0,0.85);margin:8px auto;display:block;object-fit:contain;background:rgba(0,0,0,0.35);">` : ''}
                     <div class="clue-text">${escapeHtml(ac.prompt || '')}</div>
                   </div>
                   <div class="thinking-card">
@@ -1897,7 +1898,7 @@ public enum WebAssets {
               <div class="buzzer-stage">
                 <div class="clue-preview">
                   <div class="clue-cat">${escapeHtml(ac.categoryTitle || '')} • ${formatMoney(ac.effectiveWager || 0)}</div>
-                  ${ac.mediaKind === 'photo' && ac.mediaURL ? `<img src="${escapeHtml(ac.mediaURL)}" alt="Clue photo" style="width:100%;max-height:240px;border-radius:12px;border:2px solid rgba(255,204,0,0.85);margin:8px auto;display:block;object-fit:contain;background:rgba(0,0,0,0.35);">` : ''}
+                  ${ac.mediaKind === 'photo' && ac.mediaURL ? `<img src="${escapeHtml(ac.mediaURL)}" alt="Clue photo" onerror="if(!this.dataset.r){this.dataset.r='1';setTimeout(()=>{this.src=this.src.split('?')[0]+'?r='+Date.now();},350);}" style="width:100%;max-height:200px;border-radius:12px;border:2px solid rgba(255,204,0,0.85);margin:8px auto;display:block;object-fit:contain;background:rgba(0,0,0,0.35);">` : ''}
                   ${ac.mediaKind === 'audio' ? `<div style="margin:6px 0;font-size:12px;font-weight:900;color:${ac.isPlayingClueAudio ? '#78F7BA' : '#FFCC00'};">🎵 ${ac.isPlayingClueAudio ? 'PLAYING MUSICAL CLUE...' : 'MUSICAL CLUE'}</div>` : ''}
                   <div class="clue-text">${escapeHtml(ac.prompt || '')}</div>
                 </div>
@@ -2470,11 +2471,11 @@ public enum WebAssets {
                 ? `<div style="margin-bottom:18px;padding:10px 26px;border-radius:999px;background:rgba(0,0,0,0.5);border:2px solid ${ac.isPlayingClueAudio ? 'var(--green)' : 'var(--gold)'};color:${ac.isPlayingClueAudio ? '#8CFFC8' : 'var(--gold)'};font-size:20px;font-weight:900;letter-spacing:2px;">🎵 ${ac.isPlayingClueAudio ? 'PLAYING MUSICAL CLUE...' : 'LISTEN TO THIS'}</div>`
                 : '';
               const mainClueBody = isPhoto
-                ? `<div style="display:flex;align-items:center;justify-content:center;gap:42px;width:100%;max-width:1620px;margin:12px 0;">
-                     <img src="${esc(ac.mediaURL)}" alt="Clue" style="flex:0 1 auto;max-width:50vw;max-height:52vh;min-height:36vh;border-radius:16px;border:4px solid var(--gold);box-shadow:0 14px 36px rgba(0,0,0,0.75);object-fit:contain;background:rgba(0,0,0,0.3);">
-                     <div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:16px;max-width:44vw;">
+                ? `<div style="display:flex;align-items:center;justify-content:center;gap:36px;width:100%;max-width:1540px;margin:10px 0;">
+                     <img src="${esc(ac.mediaURL)}" alt="Clue" style="flex:0 1 auto;max-width:40vw;max-height:40vh;border-radius:14px;border:3.5px solid var(--gold);box-shadow:0 12px 30px rgba(0,0,0,0.75);object-fit:contain;background:rgba(0,0,0,0.3);">
+                     <div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:14px;max-width:48vw;">
                        <div style="padding:6px 18px;border-radius:999px;background:rgba(0,0,0,0.48);border:1.5px solid var(--gold);color:var(--gold);font-size:17px;font-weight:900;letter-spacing:2px;">📺 LOOK AT THE MONITOR</div>
-                       <div class="clue-prompt" style="font-size:clamp(24px,2.7vw,40px);">${esc(ac.prompt)}</div>
+                       <div class="clue-prompt" style="font-size:clamp(24px,2.7vw,38px);">${esc(ac.prompt)}</div>
                      </div>
                    </div>`
                 : `${audioBadge}<div class="clue-prompt">${esc(ac.prompt)}</div>`;
