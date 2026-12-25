@@ -39,6 +39,7 @@ final class AppCoordinator: ObservableObject {
         if settings.ttsProvider == .kokoro && settings.hostVoiceEnabled {
             KokoroRuntimeManager.shared.ensureReady(for: settings)
         }
+        engine.warmUpStudioInBackground()
     }
 }
 

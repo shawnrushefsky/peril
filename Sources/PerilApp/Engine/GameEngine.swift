@@ -25,6 +25,9 @@ public final class GameEngine: ObservableObject {
     @Published public private(set) var highlightedClueIndex: Int?
     @Published public private(set) var buzzerLockoutUntilEpochMs: [String: Int64] = [:]
     @Published public private(set) var isProcessingVoiceCommand: Bool = false
+    @Published public private(set) var isWarmingUpShow: Bool = false
+    @Published public private(set) var warmUpStatus: String = ""
+    @Published public private(set) var warmUpProgress: Double = 0.0
     @Published public private(set) var eventLog: [String] = []
 
     // Network URLs populated by LocalGameServer
@@ -53,6 +56,9 @@ public final class GameEngine: ObservableObject {
     private var voiceCommandTask: Task<Void, Never>?
     private var noWinnerPrefetchTask: Task<Void, Never>?
     private var livePreviewSTTTask: Task<Void, Never>?
+    private var lobbyWarmUpTask: Task<Void, Never>?
+    private var preShowWarmUpTask: Task<Void, Never>?
+    private var warmedLocalModelKey: String?
     private var prefetchedDoubleAhead = false
     private var prefetchedFinalAhead = false
     private var latestClipIdForWeb: String?
@@ -255,6 +261,61 @@ public final class GameEngine: ObservableObject {
             activeSingleCategories = resetUsage(board.singleRound)
             activeDoubleCategories = resetUsage(board.doubleRound)
             broadcast()
+            if phase == .lobby {
+                warmUpStudioInBackground()
+            }
+        }
+    }
+
+    private func localModelWarmKey(for config: LLMConfig?) -> String? {
+        guard let config, config.provider.isLocal, config.isConfigured else { return nil }
+        return "\(config.provider.rawValue)|\(config.customBaseURL ?? "")|\(config.model)"
+    }
+
+    /// Quietly warms local LLM weights into GPU memory and pre-generates the opening host monologue,
+    /// Single Peril category intros, and common player rulings while contestants scan the lobby QR code.
+    public func warmUpStudioInBackground() {
+        let llmCfg = currentLLMConfig()
+        let ttsCfg = currentTTSConfig()
+        let isLocalLLM = (llmCfg?.provider.isLocal == true && llmCfg?.isConfigured == true)
+        let isLocalKokoro = (settings.hostVoiceEnabled && ttsCfg.provider == .kokoro && ttsCfg.isConfigured)
+        guard isLocalLLM || isLocalKokoro else { return }
+
+        let hostProfile = settings.activeHostProfile
+        let boardTitle = selectedBoard.title
+        let categories = selectedBoard.singleRound
+        let playerNames = players.map(\.name)
+        let modelKey = localModelWarmKey(for: llmCfg)
+
+        lobbyWarmUpTask?.cancel()
+        lobbyWarmUpTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+
+            if let llmCfg, isLocalLLM, self.warmedLocalModelKey != modelKey {
+                let ok = await self.judgeService.warmUpLocalModel(config: llmCfg)
+                guard !Task.isCancelled else { return }
+                if ok {
+                    self.warmedLocalModelKey = modelKey
+                }
+            }
+
+            // Pre-generate & cache opening host monologue text while sitting in the lobby
+            let introLine = await self.judgeService.generateHostIntro(
+                hostProfile: hostProfile,
+                boardTitle: boardTitle,
+                llmConfig: llmCfg,
+                maxWaitSeconds: isLocalLLM ? 12.0 : nil
+            )
+            guard !Task.isCancelled, self.phase == .lobby else { return }
+
+            // Pre-synthesize opening monologue, Single Peril category intros, and common player rulings
+            if self.settings.hostVoiceEnabled && ttsCfg.isConfigured {
+                var warmQueue: [String] = [introLine]
+                warmQueue.append(contentsOf: categories.map(\.spokenIntroduction))
+                warmQueue.append(contentsOf: hostProfile.prewarmableStudioLines(playerNames: playerNames))
+                self.hostAudio.prefetch(texts: warmQueue, config: ttsCfg, maxConcurrent: 1, replaceExisting: true)
+            }
+            self.clueMedia.prefetch(categories: categories, elevenLabsAPIKey: self.settings.elevenLabsAPIKey)
         }
     }
 
@@ -434,20 +495,174 @@ public final class GameEngine: ObservableObject {
         let selectorName = player(id: selectingPlayerId)?.name ?? "Player 1"
         let hostProfile = settings.activeHostProfile
         let llmCfg = currentLLMConfig()
+        let ttsCfg = currentTTSConfig()
         let boardTitle = selectedBoard.title
 
+        let modelKey = localModelWarmKey(for: llmCfg)
+        let needsModelWarmUp = (targetRound == .single && modelKey != nil && warmedLocalModelKey != modelKey)
+        let isLocalKokoro = (settings.hostVoiceEnabled && ttsCfg.provider == .kokoro && ttsCfg.isConfigured)
+        let firstCatIntro = categories.first?.spokenIntroduction ?? ""
+        let needsKokoroWarmUp = (
+            targetRound == .single
+            && isLocalKokoro
+            && (!KokoroRuntimeManager.shared.state.isReady
+                || (!firstCatIntro.isEmpty && !ElevenLabsService.hasCachedAudio(for: firstCatIntro, config: ttsCfg)))
+        )
+
+        if needsModelWarmUp || needsKokoroWarmUp {
+            lobbyWarmUpTask?.cancel()
+            isWarmingUpShow = true
+            warmUpProgress = 0.12
+            warmUpStatus = needsModelWarmUp
+                ? "Loading \(llmCfg?.model ?? "local AI") into GPU memory…"
+                : "Warming up Kokoro local voice studio…"
+            hostBannerText = "Stand by — preparing studio stage…"
+            broadcast()
+
+            let playerNames = players.map(\.name)
+            preShowWarmUpTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+
+                // 1. Warm local LLM weights into GPU VRAM (bounded at 24s so we never stall indefinitely)
+                if let llmCfg, needsModelWarmUp {
+                    self.warmUpStatus = "Loading \(llmCfg.model) into GPU memory…"
+                    self.warmUpProgress = 0.24
+                    self.broadcast()
+                    let warmed = await withTaskGroup(of: Bool.self) { group in
+                        group.addTask { await self.judgeService.warmUpLocalModel(config: llmCfg) }
+                        group.addTask {
+                            try? await Task.sleep(for: .seconds(24))
+                            return false
+                        }
+                        let first = await group.next() ?? false
+                        group.cancelAll()
+                        return first
+                    }
+                    guard !Task.isCancelled, self.phase == .roundIntro, self.isWarmingUpShow else { return }
+                    if warmed {
+                        self.warmedLocalModelKey = modelKey
+                    }
+                }
+
+                // 2. Ensure local Kokoro server is live if selected
+                if isLocalKokoro && !KokoroRuntimeManager.shared.state.isReady {
+                    self.warmUpStatus = "Starting Kokoro local voice server…"
+                    self.warmUpProgress = 0.44
+                    self.broadcast()
+                    KokoroRuntimeManager.shared.ensureReady(for: self.settings)
+                    let deadline = Date().addingTimeInterval(15)
+                    while !KokoroRuntimeManager.shared.state.isReady && Date() < deadline {
+                        if Task.isCancelled || !self.isWarmingUpShow { return }
+                        try? await Task.sleep(for: .milliseconds(250))
+                    }
+                    guard !Task.isCancelled, self.phase == .roundIntro, self.isWarmingUpShow else { return }
+                }
+
+                // 3. Pre-generate opening host monologue text
+                self.warmUpStatus = "Preparing host opening monologue…"
+                self.warmUpProgress = 0.60
+                self.broadcast()
+                let preparedIntro = await self.judgeService.generateHostIntro(
+                    hostProfile: hostProfile,
+                    boardTitle: boardTitle,
+                    llmConfig: llmCfg,
+                    maxWaitSeconds: (llmCfg?.provider.isLocal == true) ? 6.0 : nil
+                )
+                guard !Task.isCancelled, self.phase == .roundIntro, self.isWarmingUpShow else { return }
+
+                // 4. Pre-synthesize opening monologue + first 2 category intros so airtime begins with 0ms latency
+                let refreshedTTS = self.currentTTSConfig()
+                if self.settings.hostVoiceEnabled && refreshedTTS.isConfigured && refreshedTTS.provider == .kokoro {
+                    var priorityClips: [String] = [preparedIntro]
+                    priorityClips.append(contentsOf: categories.prefix(2).map(\.spokenIntroduction))
+                    for (idx, clipText) in priorityClips.enumerated() {
+                        guard !Task.isCancelled, self.phase == .roundIntro, self.isWarmingUpShow else { return }
+                        self.warmUpStatus = idx == 0
+                            ? "Pre-generating host opening voice…"
+                            : "Pre-generating category \(idx) of \(categories.count)…"
+                        self.warmUpProgress = 0.68 + 0.28 * (Double(idx) / Double(max(1, priorityClips.count)))
+                        self.broadcast()
+                        await self.hostAudio.warmClip(clipText, config: refreshedTTS)
+                    }
+                }
+
+                // Also kick off photo/music media prefetch ahead of airtime
+                self.clueMedia.prefetch(categories: categories, elevenLabsAPIKey: self.settings.elevenLabsAPIKey)
+
+                guard !Task.isCancelled, self.phase == .roundIntro, self.isWarmingUpShow else { return }
+                self.warmUpProgress = 1.0
+                self.isWarmingUpShow = false
+                self.warmUpStatus = ""
+                self.launchRoundIntroPlayback(
+                    targetRound: targetRound,
+                    categories: categories,
+                    selectorName: selectorName,
+                    hostProfile: hostProfile,
+                    llmCfg: llmCfg,
+                    boardTitle: boardTitle,
+                    pregeneratedIntro: preparedIntro,
+                    playerNames: playerNames
+                )
+            }
+            return
+        }
+
+        launchRoundIntroPlayback(
+            targetRound: targetRound,
+            categories: categories,
+            selectorName: selectorName,
+            hostProfile: hostProfile,
+            llmCfg: llmCfg,
+            boardTitle: boardTitle,
+            pregeneratedIntro: nil,
+            playerNames: players.map(\.name)
+        )
+    }
+
+    /// Cancels any active pre-show studio warm-up and immediately rolls into Single Peril live.
+    public func skipStudioWarmUp() {
+        guard phase == .roundIntro, isWarmingUpShow else { return }
+        preShowWarmUpTask?.cancel()
+        preShowWarmUpTask = nil
+        isWarmingUpShow = false
+        warmUpStatus = ""
+        warmUpProgress = 0.0
+        let selectorName = player(id: selectingPlayerId)?.name ?? "Player 1"
+        launchRoundIntroPlayback(
+            targetRound: round,
+            categories: currentCategories,
+            selectorName: selectorName,
+            hostProfile: settings.activeHostProfile,
+            llmCfg: currentLLMConfig(),
+            boardTitle: selectedBoard.title,
+            pregeneratedIntro: nil,
+            playerNames: players.map(\.name)
+        )
+    }
+
+    private func launchRoundIntroPlayback(
+        targetRound: RoundKind,
+        categories: [TriviaCategory],
+        selectorName: String,
+        hostProfile: HostProfile,
+        llmCfg: LLMConfig?,
+        boardTitle: String,
+        pregeneratedIntro: String?,
+        playerNames: [String]
+    ) {
         let initialBanner = targetRound == .single
-            ? hostProfile.fallbackIntro(boardTitle: boardTitle)
+            ? (pregeneratedIntro ?? hostProfile.fallbackIntro(boardTitle: boardTitle))
             : "It's time for Double Peril! Values are doubled, and \(selectorName) selects first."
         hostBannerText = initialBanner
         playSFX(.boardFill)
         broadcast()
 
-        // Pre-generate the entire round's category intros + clues (ordered top-to-bottom) concurrently in background
-        // AND prefetch any Photo / Musical clues into local MediaCache so they pop open instantaneously!
+        // Pre-generate remaining category intros + player-personalized rulings + round clues in background
         let ttsCfg = currentTTSConfig()
         if settings.hostVoiceEnabled {
-            let roundQueue = buildRoundPrefetchQueue(includeCategoryIntros: true, categories: categories)
+            var roundQueue = categories.map(\.spokenIntroduction)
+            roundQueue.append(contentsOf: hostProfile.prewarmableStudioLines(playerNames: playerNames))
+            roundQueue.append(contentsOf: buildRoundPrefetchQueue(includeCategoryIntros: false, categories: categories))
             hostAudio.prefetch(texts: roundQueue, config: ttsCfg, maxConcurrent: 3, replaceExisting: true)
         }
         clueMedia.prefetch(categories: categories, elevenLabsAPIKey: settings.elevenLabsAPIKey)
@@ -455,11 +670,14 @@ public final class GameEngine: ObservableObject {
         speechFlowTask = Task { @MainActor [weak self] in
             guard let self else { return }
             let introLine: String
-            if targetRound == .single {
+            if let pregeneratedIntro {
+                introLine = pregeneratedIntro
+            } else if targetRound == .single {
                 introLine = await self.judgeService.generateHostIntro(
                     hostProfile: hostProfile,
                     boardTitle: boardTitle,
-                    llmConfig: llmCfg
+                    llmConfig: llmCfg,
+                    maxWaitSeconds: (llmCfg?.provider.isLocal == true) ? 2.5 : nil
                 )
             } else {
                 introLine = initialBanner
@@ -2376,6 +2594,11 @@ public final class GameEngine: ObservableObject {
         timerTask = nil
         speechFlowTask?.cancel()
         speechFlowTask = nil
+        preShowWarmUpTask?.cancel()
+        preShowWarmUpTask = nil
+        isWarmingUpShow = false
+        warmUpStatus = ""
+        warmUpProgress = 0.0
         voiceCommandTask?.cancel()
         voiceCommandTask = nil
         noWinnerPrefetchTask?.cancel()

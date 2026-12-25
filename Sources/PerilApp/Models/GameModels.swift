@@ -867,42 +867,68 @@ public struct HostProfile: Codable, Sendable, Equatable {
         }
     }
 
-    public func fallbackCorrectLine(playerName: String) -> String {
+    public func fallbackCorrectLines(playerName: String) -> [String] {
         switch preset {
         case .classic:
-            return ["That's it, \(playerName). Your board.", "Right you are, \(playerName).", "Yes—well played, \(playerName)."].randomElement()!
+            return ["That's it, \(playerName). Your board.", "Right you are, \(playerName).", "Yes—well played, \(playerName)."]
         case .ghost:
-            return ["Spookily accurate, \(playerName). Your board.", "Spirited answer, \(playerName)—the board is yours.", "Right from beyond the veil, \(playerName)."].randomElement()!
+            return ["Spookily accurate, \(playerName). Your board.", "Spirited answer, \(playerName)—the board is yours.", "Right from beyond the veil, \(playerName)."]
         case .pirate:
-            return ["Aye, dead on the mark, \(playerName). Your helm.", "Fair winds and fine trivia, \(playerName)—claim the board.", "Right you are, \(playerName)—the treasure is yours."].randomElement()!
+            return ["Aye, dead on the mark, \(playerName). Your helm.", "Fair winds and fine trivia, \(playerName)—claim the board.", "Right you are, \(playerName)—the treasure is yours."]
         case .rhyming:
-            return ["Right on the mark, \(playerName) brings the spark—pick your next clue!", "Clean and true, \(playerName), the points go to you!"].randomElement()!
+            return ["Right on the mark, \(playerName) brings the spark—pick your next clue!", "Clean and true, \(playerName), the points go to you!"]
         case .noir:
-            return ["Case closed, \(playerName). The board's yours.", "Sharp eye, \(playerName)—that checks out."].randomElement()!
+            return ["Case closed, \(playerName). The board's yours.", "Sharp eye, \(playerName)—that checks out."]
         case .shakespeare:
-            return ["Well struck, \(playerName)! The board is thine.", "True indeed, \(playerName)—choose thy next clue."].randomElement()!
+            return ["Well struck, \(playerName)! The board is thine.", "True indeed, \(playerName)—choose thy next clue."]
         case .custom:
-            return ["That's it, \(playerName). Your board.", "Right you are, \(playerName)."].randomElement()!
+            return ["That's it, \(playerName). Your board.", "Right you are, \(playerName)."]
+        }
+    }
+
+    public func fallbackCorrectLine(playerName: String) -> String {
+        fallbackCorrectLines(playerName: playerName).randomElement()!
+    }
+
+    public func fallbackIncorrectLines(playerName: String) -> [String] {
+        switch preset {
+        case .classic:
+            return ["Ooh, no—sorry, \(playerName).", "Not quite, \(playerName).", "Afraid not, \(playerName)."]
+        case .ghost:
+            return ["Alas, \(playerName)—that answer vanishes into thin air.", "Ooh, a ghostly miss, \(playerName)."]
+        case .pirate:
+            return ["Blast—off course, \(playerName).", "Nay, \(playerName), that one missed the harbor."]
+        case .rhyming:
+            return ["Oh, sorry \(playerName), that missed the beat—let's see who else can take the seat.", "Not quite right, \(playerName), tonight—who wants a shot?"]
+        case .noir:
+            return ["Cold trail, \(playerName). Sorry.", "Wrong suspect, \(playerName)."]
+        case .shakespeare:
+            return ["Alas, \(playerName), 'tis not the answer we seek.", "Nay, \(playerName)—fortune frowns upon that guess."]
+        case .custom:
+            return ["Ooh, no—sorry, \(playerName).", "Not quite, \(playerName)."]
         }
     }
 
     public func fallbackIncorrectLine(playerName: String) -> String {
-        switch preset {
-        case .classic:
-            return ["Ooh, no—sorry, \(playerName).", "Not quite, \(playerName).", "Afraid not, \(playerName)."].randomElement()!
-        case .ghost:
-            return ["Alas, \(playerName)—that answer vanishes into thin air.", "Ooh, a ghostly miss, \(playerName)."].randomElement()!
-        case .pirate:
-            return ["Blast—off course, \(playerName).", "Nay, \(playerName), that one missed the harbor."].randomElement()!
-        case .rhyming:
-            return ["Oh, sorry \(playerName), that missed the beat—let's see who else can take the seat.", "Not quite right, \(playerName), tonight—who wants a shot?"].randomElement()!
-        case .noir:
-            return ["Cold trail, \(playerName). Sorry.", "Wrong suspect, \(playerName)."].randomElement()!
-        case .shakespeare:
-            return ["Alas, \(playerName), 'tis not the answer we seek.", "Nay, \(playerName)—fortune frowns upon that guess."].randomElement()!
-        case .custom:
-            return ["Ooh, no—sorry, \(playerName).", "Not quite, \(playerName)."].randomElement()!
+        fallbackIncorrectLines(playerName: playerName).randomElement()!
+    }
+
+    /// Common studio rulings & player-personalized reactions to pre-generate into the disk audio cache
+    /// so exact-match rulings and studio moments play in ~0 ms even on local Kokoro TTS.
+    public func prewarmableStudioLines(playerNames: [String]) -> [String] {
+        var lines: [String] = [
+            "Daily Double!",
+            "How much would you like to wager?",
+            "Be more specific.",
+            "Please remember to phrase your answer in the form of a question."
+        ]
+        for rawName in playerNames.prefix(4) {
+            let clean = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else { continue }
+            lines.append(contentsOf: fallbackCorrectLines(playerName: clean))
+            lines.append(contentsOf: fallbackIncorrectLines(playerName: clean).prefix(2))
         }
+        return lines
     }
 }
 

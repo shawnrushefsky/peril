@@ -56,12 +56,40 @@ public final class JudgeService: Sendable {
         let line: String
     }
 
+    // MARK: - Local Model Pre-Warming & Latency Budget Helper
+
+    @discardableResult
+    public func warmUpLocalModel(config: LLMConfig) async -> Bool {
+        await llmClient.warmUpLocalModel(config: config)
+    }
+
+    /// Runs `operation` with a hard wall-clock budget, returning `fallback` immediately if the budget expires.
+    private static func withLatencyBudget<T: Sendable>(
+        seconds: Double,
+        fallback: T,
+        operation: @escaping @Sendable () async -> T
+    ) async -> T {
+        await withTaskGroup(of: T.self) { group in
+            group.addTask {
+                await operation()
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(max(0.1, seconds) * 1_000_000_000))
+                return fallback
+            }
+            let first = await group.next() ?? fallback
+            group.cancelAll()
+            return first
+        }
+    }
+
     // MARK: - Host Persona Self-Introduction & No-Winner Tidbit Reveals (Lazily Cached!)
 
     public func generateHostIntro(
         hostProfile: HostProfile,
         boardTitle: String,
-        llmConfig: LLMConfig?
+        llmConfig: LLMConfig?,
+        maxWaitSeconds: Double? = nil
     ) async -> String {
         guard hostProfile.introEnabled else {
             return "Welcome to Peril! Here are our categories."
@@ -85,22 +113,28 @@ public final class JudgeService: Sendable {
         Return ONLY valid JSON: {"line": "..."}
         """
 
-        if let jsonStr = try? await llmClient.completeJSON(
-            systemPrompt: systemPrompt,
-            userPrompt: "Introduce yourself and kick off Single Peril.",
-            config: config,
-            temperature: 0.65,
-            maxTokens: 160
-        ),
-           let data = jsonStr.data(using: .utf8),
-           let parsed = try? JSONDecoder().decode(HostLinePayload.self, from: data),
-           !parsed.line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let clean = parsed.line.trimmingCharacters(in: .whitespacesAndNewlines)
-            cache.storeHostLine(rawKey: cacheKey, line: clean)
-            return clean
+        let work: @Sendable () async -> String = { [llmClient, cache] in
+            if let jsonStr = try? await llmClient.completeJSON(
+                systemPrompt: systemPrompt,
+                userPrompt: "Introduce yourself and kick off Single Peril.",
+                config: config,
+                temperature: 0.65,
+                maxTokens: 160
+            ),
+               let data = jsonStr.data(using: .utf8),
+               let parsed = try? JSONDecoder().decode(HostLinePayload.self, from: data),
+               !parsed.line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let clean = parsed.line.trimmingCharacters(in: .whitespacesAndNewlines)
+                cache.storeHostLine(rawKey: cacheKey, line: clean)
+                return clean
+            }
+            return fallback
         }
 
-        return fallback
+        if let budget = maxWaitSeconds {
+            return await Self.withLatencyBudget(seconds: budget, fallback: fallback, operation: work)
+        }
+        return await work()
     }
 
     /// Generates an authentic Jeopardy-style reveal when nobody rings in, adding a crisp 1-phrase trivia tidbit!
@@ -141,21 +175,28 @@ public final class JudgeService: Sendable {
         """
 
         let userPrompt = "Category: \(category)\nClue: \(cluePrompt)\nAnswer: \(expectedAnswer)"
-        if let jsonStr = try? await llmClient.completeJSON(
-            systemPrompt: systemPrompt,
-            userPrompt: userPrompt,
-            config: config,
-            temperature: 0.45,
-            maxTokens: 150
-        ),
-           let data = jsonStr.data(using: .utf8),
-           let parsed = try? JSONDecoder().decode(HostLinePayload.self, from: data),
-           !parsed.line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let clean = parsed.line.trimmingCharacters(in: .whitespacesAndNewlines)
-            cache.storeHostLine(rawKey: cacheKey, line: clean)
-            return clean
+        let work: @Sendable () async -> String = { [llmClient, cache] in
+            if let jsonStr = try? await llmClient.completeJSON(
+                systemPrompt: systemPrompt,
+                userPrompt: userPrompt,
+                config: config,
+                temperature: 0.45,
+                maxTokens: 150
+            ),
+               let data = jsonStr.data(using: .utf8),
+               let parsed = try? JSONDecoder().decode(HostLinePayload.self, from: data),
+               !parsed.line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let clean = parsed.line.trimmingCharacters(in: .whitespacesAndNewlines)
+                cache.storeHostLine(rawKey: cacheKey, line: clean)
+                return clean
+            }
+            return fallback
         }
-        return fallback
+        // Keep local no-winner reveals snappy so a cold/busy local LLM never introduces awkward dead air
+        if config.provider.isLocal {
+            return await Self.withLatencyBudget(seconds: 2.0, fallback: fallback, operation: work)
+        }
+        return await work()
     }
 
     // MARK: - Single-Shot Multimodal Audio Judging (Gemini Ultra-Fast Path!)
@@ -268,8 +309,10 @@ public final class JudgeService: Sendable {
             )
         }
 
-        // Only short-circuit locally when NO LLM is configured (so LLM hosts always deliver authentic Jeopardy tidbits & banter!)
-        if (llmConfig == nil || llmConfig?.isConfigured == false),
+        // Tier-1 <1ms exact fast-path for offline mode AND local LLMs (Ollama / LM Studio) so unambiguous
+        // exact matches resolve instantaneously with pre-cached host audio, reserving local LLM inference
+        // for fuzzy, partial, ambiguous, or wrong answers!
+        if (llmConfig == nil || llmConfig?.isConfigured == false || llmConfig?.provider.isLocal == true),
            fastExactMatchEnabled,
            let instant = tryInstantExactMatch(
                 expectedAnswer: expectedAnswer,
@@ -348,9 +391,19 @@ public final class JudgeService: Sendable {
 
         let hasQ = Self.isInFormOfQuestion(playerTranscript)
         if hasQ || strictness == .relaxed {
-            let line = matchContext.exitsNegativesIfCorrect
-                ? hostProfile.fallbackOutOfNegativesLine(playerName: playerName, newScore: matchContext.projectedScoreIfCorrect)
-                : hostProfile.fallbackCorrectLine(playerName: playerName)
+            var line: String
+            if matchContext.exitsNegativesIfCorrect {
+                line = hostProfile.fallbackOutOfNegativesLine(playerName: playerName, newScore: matchContext.projectedScoreIfCorrect)
+            } else {
+                line = hostProfile.fallbackCorrectLine(playerName: playerName)
+                if matchContext.takesLeadIfCorrect {
+                    line += " That puts \(playerName) in the lead!"
+                } else if matchContext.currentStreak >= 2 {
+                    line += " That's \(matchContext.currentStreak + 1) in a row!"
+                } else if matchContext.completesCategory {
+                    line += " That finishes off the category."
+                }
+            }
             return JudgeResult(
                 verdict: .correct,
                 confidence: 1.0,

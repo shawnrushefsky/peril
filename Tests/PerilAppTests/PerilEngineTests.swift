@@ -2158,4 +2158,60 @@ final class PerilEngineTests: XCTestCase {
             XCTAssertFalse(dev.symbolName.isEmpty)
         }
     }
+
+    @MainActor
+    func testLocalInferenceSpeedupsOllamaChatURLInstantJudgeAndPrewarmLines() async throws {
+        // 1. Ollama native /api/chat URL normalization (supports think: false & keep_alive)
+        XCTAssertEqual(
+            try LLMClient.resolveOllamaChatURL(from: "http://127.0.0.1:11434").absoluteString,
+            "http://127.0.0.1:11434/api/chat"
+        )
+        XCTAssertEqual(
+            try LLMClient.resolveOllamaChatURL(from: "http://127.0.0.1:11434/v1").absoluteString,
+            "http://127.0.0.1:11434/api/chat"
+        )
+
+        // 2. Local LLM exact-match Tier-1 fast path resolves instantaneously without touching the network
+        let judge = JudgeService()
+        let deadLocalCfg = LLMConfig(
+            provider: .ollama,
+            apiKey: "",
+            model: "qwen4:35b-a3b",
+            customBaseURL: "http://127.0.0.1:1" // guaranteed unreachable
+        )
+        let start = Date()
+        let res = await judge.evaluateAnswer(
+            category: "WORLD CAPITALS",
+            cluePrompt: "The Eiffel Tower overlooks this European capital.",
+            expectedAnswer: "Paris",
+            acceptableAnswers: [],
+            playerName: "Alice",
+            playerTranscript: "What is Paris?",
+            round: .single,
+            strictness: .authentic,
+            playerAlreadyUsedWarning: false,
+            hostProfile: HostProfile(),
+            matchContext: JudgeMatchContext(takesLeadIfCorrect: true),
+            fastExactMatchEnabled: true,
+            llmConfig: deadLocalCfg
+        )
+        let elapsed = Date().timeIntervalSince(start)
+        XCTAssertEqual(res.verdict, .correct)
+        XCTAssertFalse(res.usedFallback)
+        XCTAssertTrue(res.hostResponse.contains("Alice"))
+        XCTAssertTrue(res.hostResponse.lowercased().contains("lead"))
+        XCTAssertLessThan(elapsed, 0.25, "Local exact-match Tier-1 fast path should resolve instantaneously")
+
+        // 3. Prewarmable studio lines include player-personalized rulings & common studio cues
+        let warmLines = HostProfile().prewarmableStudioLines(playerNames: ["Alice", "Bob"])
+        XCTAssertTrue(warmLines.contains("Daily Double!"))
+        XCTAssertTrue(warmLines.contains(where: { $0.contains("Alice") }))
+        XCTAssertTrue(warmLines.contains(where: { $0.contains("Bob") }))
+
+        // 4. Kokoro server script uses PrioritySynthLock so live speech always cuts ahead of prefetch
+        let script = KokoroRuntimeManager.embeddedServerScript
+        XCTAssertTrue(script.contains("PrioritySynthLock"))
+        XCTAssertTrue(script.contains("acquire_live"))
+        XCTAssertTrue(script.contains("acquire_background"))
+    }
 }

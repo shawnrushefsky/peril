@@ -230,10 +230,8 @@ public final class LLMClient: Sendable {
             }
         case .ollama:
             let base = (config.customBaseURL?.isEmpty == false) ? config.customBaseURL! : (LLMProviderKind.ollama.defaultBaseURL ?? "http://127.0.0.1:11434")
-            let endpoint = try Self.resolveChatCompletionsURL(from: base)
-            raw = try await callOpenAICompatible(
-                endpointURL: endpoint,
-                authStyle: .bearer,
+            raw = try await callOllamaNativeChat(
+                baseURL: base,
                 systemPrompt: systemPrompt,
                 userPrompt: userPrompt,
                 config: config,
@@ -544,6 +542,15 @@ public final class LLMClient: Sendable {
         let root = try resolveLocalServerRootURL(from: raw)
         guard let url = URL(string: "\(root)/api/tags") else {
             throw LLMError.invalidResponse("Invalid Ollama URL: \(root)")
+        }
+        return url
+    }
+
+    /// Normalizes an Ollama host URL into `POST /api/chat`.
+    public static func resolveOllamaChatURL(from raw: String) throws -> URL {
+        let root = try resolveLocalServerRootURL(from: raw)
+        guard let url = URL(string: "\(root)/api/chat") else {
+            throw LLMError.invalidResponse("Invalid Ollama chat URL: \(root)/api/chat")
         }
         return url
     }
@@ -1075,6 +1082,173 @@ public final class LLMClient: Sendable {
         return text
     }
 
+    /// Pre-loads a local Ollama or LM Studio model into GPU memory ahead of gameplay
+    /// and pins Ollama weights via `keep_alive: "30m"` so live turns never hit a cold load.
+    @discardableResult
+    public func warmUpLocalModel(config: LLMConfig) async -> Bool {
+        guard config.provider.isLocal, config.isConfigured else { return false }
+        let base = (config.customBaseURL?.isEmpty == false)
+            ? config.customBaseURL!
+            : (config.provider.defaultBaseURL ?? "")
+        guard !base.isEmpty else { return false }
+
+        switch config.provider {
+        case .ollama:
+            guard let chatURL = try? Self.resolveOllamaChatURL(from: base) else { return false }
+            let payload: [String: Any] = [
+                "model": config.model,
+                "messages": [],
+                "keep_alive": "30m"
+            ]
+            var req = URLRequest(url: chatURL)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+            req.timeoutInterval = 45
+            if let (_, resp) = try? await session.data(for: req),
+               let http = resp as? HTTPURLResponse,
+               (200..<300).contains(http.statusCode) {
+                return true
+            }
+            return false
+
+        case .lmStudio:
+            var targetModel = config.model
+            if targetModel.isEmpty || targetModel == "local-model" {
+                if let discovered = try? await fetchAvailableModels(config: config),
+                   let best = LocalModelRecommender.selectBestInstalled(from: discovered) {
+                    targetModel = best
+                }
+            }
+            if let loadURL = try? Self.resolveLMStudioLoadURL(from: base), !targetModel.isEmpty {
+                var loadReq = URLRequest(url: loadURL)
+                loadReq.httpMethod = "POST"
+                loadReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                loadReq.httpBody = try? JSONSerialization.data(withJSONObject: ["model": targetModel])
+                loadReq.timeoutInterval = 45
+                if let (_, resp) = try? await session.data(for: loadReq),
+                   let http = resp as? HTTPURLResponse,
+                   (200..<300).contains(http.statusCode) {
+                    return true
+                }
+            }
+            // Fallback for older LM Studio builds: 1-token chat ping with thinking disabled
+            guard let chatURL = try? Self.resolveChatCompletionsURL(from: base) else { return false }
+            let pingPayload: [String: Any] = [
+                "model": targetModel,
+                "max_tokens": 1,
+                "temperature": 0.0,
+                "reasoning_effort": "none",
+                "chat_template_kwargs": ["enable_thinking": false],
+                "messages": [["role": "user", "content": "hi"]]
+            ]
+            var pingReq = URLRequest(url: chatURL)
+            pingReq.httpMethod = "POST"
+            pingReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            pingReq.httpBody = try? JSONSerialization.data(withJSONObject: pingPayload)
+            pingReq.timeoutInterval = 45
+            if let (_, resp) = try? await session.data(for: pingReq),
+               let http = resp as? HTTPURLResponse,
+               (200..<300).contains(http.statusCode) {
+                return true
+            }
+            return false
+
+        default:
+            return false
+        }
+    }
+
+    /// Calls Ollama's native `/api/chat` endpoint directly so we can explicitly pass
+    /// `"think": false` (disabling slow Qwen 3/3.5/4 chain-of-thought loops!) and `"keep_alive": "30m"`.
+    private func callOllamaNativeChat(
+        baseURL: String,
+        systemPrompt: String,
+        userPrompt: String,
+        config: LLMConfig,
+        temperature: Double,
+        maxTokens: Int,
+        expectJSON: Bool
+    ) async throws -> String {
+        let endpointURL = try Self.resolveOllamaChatURL(from: baseURL)
+
+        func execute(disableThinking: Bool, useJSONFormat: Bool) async throws -> (Data, HTTPURLResponse) {
+            var payload: [String: Any] = [
+                "model": config.model,
+                "stream": false,
+                "keep_alive": "30m",
+                "options": [
+                    "temperature": temperature,
+                    "num_predict": maxTokens
+                ],
+                "messages": [
+                    ["role": "system", "content": systemPrompt],
+                    ["role": "user", "content": userPrompt]
+                ]
+            ]
+            if disableThinking {
+                payload["think"] = false
+            }
+            if useJSONFormat {
+                payload["format"] = "json"
+            }
+
+            var request = URLRequest(url: endpointURL)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+            request.timeoutInterval = maxTokens > 1000 ? 95 : 22
+
+            let (data, response) = try await performLocalAwareRequest(
+                request,
+                provider: .ollama,
+                baseURL: baseURL
+            )
+            guard let http = response as? HTTPURLResponse else {
+                throw LLMError.invalidResponse("No HTTP response from Ollama")
+            }
+            return (data, http)
+        }
+
+        var (data, http) = try await execute(disableThinking: true, useJSONFormat: expectJSON)
+
+        // If Ollama reports model not found, automatically pull it and retry once
+        if http.statusCode == 404 {
+            let errLower = (String(data: data, encoding: .utf8) ?? "").lowercased()
+            if errLower.contains("not found") || errLower.contains("pull") {
+                try? await pullLocalModel(provider: .ollama, baseURL: baseURL, model: config.model) { _ in }
+                (data, http) = try await execute(disableThinking: true, useJSONFormat: expectJSON)
+            }
+        }
+        // Older Ollama versions (<0.9) may reject `"think": false` with 400; retry cleanly without it
+        if http.statusCode == 400 || http.statusCode == 422 {
+            (data, http) = try await execute(disableThinking: false, useJSONFormat: expectJSON)
+        }
+        if expectJSON && (http.statusCode == 400 || http.statusCode == 422) {
+            (data, http) = try await execute(disableThinking: false, useJSONFormat: false)
+        }
+
+        guard (200..<300).contains(http.statusCode) else {
+            throw LLMError.httpError(http.statusCode, String(data: data, encoding: .utf8) ?? "")
+        }
+
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw LLMError.invalidResponse("Non-JSON response from Ollama /api/chat")
+        }
+        if let err = root["error"] as? String, !err.isEmpty {
+            throw LLMError.invalidResponse(err)
+        }
+        if let message = root["message"] as? [String: Any],
+           let content = message["content"] as? String,
+           !content.isEmpty {
+            return content
+        }
+        if let responseText = root["response"] as? String, !responseText.isEmpty {
+            return responseText
+        }
+        throw LLMError.invalidResponse("Missing message.content in Ollama /api/chat response")
+    }
+
     private func callOpenAICompatible(
         endpointURL: URL,
         authStyle: CustomAuthHeaderStyle,
@@ -1085,18 +1259,28 @@ public final class LLMClient: Sendable {
         maxTokens: Int,
         expectJSON: Bool
     ) async throws -> String {
-        func execute(withResponseFormat: Bool) async throws -> (Data, HTTPURLResponse) {
+        let isFastLocalTurn = config.provider.isLocal && maxTokens <= 512
+        let isLocalQwen = config.provider.isLocal && config.model.lowercased().contains("qwen")
+        let effectiveSystemPrompt = (isFastLocalTurn && isLocalQwen && !systemPrompt.contains("/no_think"))
+            ? "\(systemPrompt)\n/no_think"
+            : systemPrompt
+
+        func execute(withResponseFormat: Bool, withNoThinkHints: Bool) async throws -> (Data, HTTPURLResponse) {
             var payload: [String: Any] = [
                 "model": config.model,
                 "temperature": temperature,
                 "max_tokens": maxTokens,
                 "messages": [
-                    ["role": "system", "content": systemPrompt],
+                    ["role": "system", "content": effectiveSystemPrompt],
                     ["role": "user", "content": userPrompt]
                 ]
             ]
             if withResponseFormat {
                 payload["response_format"] = ["type": "json_object"]
+            }
+            if withNoThinkHints && config.provider.isLocal {
+                payload["reasoning_effort"] = "none"
+                payload["chat_template_kwargs"] = ["enable_thinking": false]
             }
 
             var request = URLRequest(url: endpointURL)
@@ -1104,8 +1288,12 @@ public final class LLMClient: Sendable {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             authStyle.apply(key: config.apiKey, to: &request)
             request.httpBody = try JSONSerialization.data(withJSONObject: payload)
-            // Local Apple Silicon models (Ollama / LM Studio) may take extra seconds on cold weight load
-            request.timeoutInterval = config.provider.isLocal ? 95 : 45
+            // Keep live local turns snappy (22s) while allowing generous time (95s) for 61-clue board generation
+            if config.provider.isLocal {
+                request.timeoutInterval = maxTokens > 1000 ? 95 : 22
+            } else {
+                request.timeoutInterval = 45
+            }
 
             let (data, response) = try await performLocalAwareRequest(
                 request,
@@ -1118,7 +1306,7 @@ public final class LLMClient: Sendable {
             return (data, http)
         }
 
-        var (data, http) = try await execute(withResponseFormat: expectJSON)
+        var (data, http) = try await execute(withResponseFormat: expectJSON, withNoThinkHints: config.provider.isLocal)
         // If Ollama or LM Studio says the requested model isn't downloaded/loaded yet, automatically pull it and retry!
         if config.provider.isLocal && (http.statusCode == 404 || http.statusCode == 400) {
             let errLower = (String(data: data, encoding: .utf8) ?? "").lowercased()
@@ -1129,12 +1317,15 @@ public final class LLMClient: Sendable {
             if missingModel {
                 let localBase = config.customBaseURL ?? endpointURL.absoluteString
                 try? await pullLocalModel(provider: config.provider, baseURL: localBase, model: config.model) { _ in }
-                (data, http) = try await execute(withResponseFormat: expectJSON)
+                (data, http) = try await execute(withResponseFormat: expectJSON, withNoThinkHints: config.provider.isLocal)
             }
         }
-        // Some local/custom endpoints (Ollama, LM Studio, vLLM, Baseten Truss) reject `response_format` with 400/422; auto-retry cleanly!
+        // Some local/custom endpoints reject `chat_template_kwargs` / `reasoning_effort` or `response_format` with 400/422; auto-retry cleanly!
+        if (http.statusCode == 400 || http.statusCode == 422) && config.provider.isLocal {
+            (data, http) = try await execute(withResponseFormat: expectJSON, withNoThinkHints: false)
+        }
         if expectJSON && (http.statusCode == 400 || http.statusCode == 422) && (config.provider == .custom || config.provider.isLocal) {
-            (data, http) = try await execute(withResponseFormat: false)
+            (data, http) = try await execute(withResponseFormat: false, withNoThinkHints: false)
         }
 
         guard (200..<300).contains(http.statusCode) else {

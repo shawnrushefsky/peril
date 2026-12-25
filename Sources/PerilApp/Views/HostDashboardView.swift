@@ -972,9 +972,14 @@ public struct HostDashboardView: View {
                 Spacer()
 
                 if engine.phase == .roundIntro {
-                    Button("Skip Intro → Board") { engine.skipRoundIntro() }
-                        .buttonStyle(StudioGoldButtonStyle())
-                        .keyboardShortcut(.space, modifiers: [])
+                    if engine.isWarmingUpShow {
+                        Button("Go Live Now") { engine.skipStudioWarmUp() }
+                            .buttonStyle(StudioGoldButtonStyle())
+                    } else {
+                        Button("Skip Intro → Board") { engine.skipRoundIntro() }
+                            .buttonStyle(StudioGoldButtonStyle())
+                            .keyboardShortcut(.space, modifiers: [])
+                    }
                 }
                 if engine.phase == .clueReading || engine.phase == .reboundPause {
                     Button("Open Buzzers Now (Space)") { engine.hostForceOpenBuzzers() }
@@ -1006,6 +1011,28 @@ public struct HostDashboardView: View {
                     Button("Reset to Lobby", role: .destructive) { engine.resetToLobby(keepPlayers: true) }
                 }
                 .menuStyle(.borderedButton)
+            }
+
+            if engine.isWarmingUpShow {
+                StudioCard("Standby for Air — Warming Up Local Studio", icon: "sparkles", accent: gold) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text(engine.warmUpStatus.isEmpty ? "Pre-loading local AI & host audio…" : engine.warmUpStatus)
+                                .font(.subheadline.bold())
+                                .foregroundStyle(.white)
+                            Spacer()
+                            Text("\(Int(engine.warmUpProgress * 100))%")
+                                .font(.caption.monospacedDigit().bold())
+                                .foregroundStyle(gold)
+                        }
+                        ProgressView(value: max(0.05, min(1.0, engine.warmUpProgress)))
+                            .tint(gold)
+                        Text("Warming local GPU weights and pre-generating opening audio so categories and rulings roll smoothly with minimal lag.")
+                            .font(.caption)
+                            .foregroundStyle(softText.opacity(0.82))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
 
             // Secret Host Teleprompter (Shows Canonical Answer ONLY on Mac!)

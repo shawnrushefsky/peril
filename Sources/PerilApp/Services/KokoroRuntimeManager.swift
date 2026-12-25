@@ -1026,6 +1026,7 @@ public final class KokoroRuntimeManager: ObservableObject {
 #!/usr/bin/env python3
 import argparse
 import asyncio
+from contextlib import contextmanager
 import io
 import json
 import os
@@ -1199,7 +1200,46 @@ def start_parent_watchdog(parent_pid: int, server: ThreadingHTTPServer):
     t.start()
 
 
-def make_handler(kokoro: Kokoro, voices: list[str], synth_lock: threading.Lock):
+class PrioritySynthLock:
+    """Thread-safe lock that lets live streaming speech cut ahead of background prefetch requests."""
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._busy = False
+        self._live_waiters = 0
+
+    @contextmanager
+    def acquire_live(self):
+        with self._cond:
+            self._live_waiters += 1
+            try:
+                while self._busy:
+                    self._cond.wait()
+                self._busy = True
+            finally:
+                self._live_waiters -= 1
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._busy = False
+                self._cond.notify_all()
+
+    @contextmanager
+    def acquire_background(self):
+        with self._cond:
+            while self._busy or self._live_waiters > 0:
+                self._cond.wait()
+            self._busy = True
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._busy = False
+                self._cond.notify_all()
+
+
+def make_handler(kokoro: Kokoro, voices: list[str], synth_lock: PrioritySynthLock):
     class KokoroHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -1286,7 +1326,7 @@ def make_handler(kokoro: Kokoro, voices: list[str], synth_lock: threading.Lock):
                             samples, sr = kokoro.create(seg, voice=voice_val, speed=speed, lang=lang)
                             write_chunk(samples_to_pcm16_bytes(samples), int(sr))
 
-                with synth_lock:
+                with synth_lock.acquire_live():
                     loop = asyncio.new_event_loop()
                     try:
                         loop.run_until_complete(_stream_all())
@@ -1322,7 +1362,7 @@ def make_handler(kokoro: Kokoro, voices: list[str], synth_lock: threading.Lock):
 
             try:
                 voice_val = resolve_voice(kokoro, voice_spec, voices)
-                with synth_lock:
+                with synth_lock.acquire_background():
                     samples, sample_rate = kokoro.create(text, voice=voice_val, speed=speed, lang=lang)
                 buf = io.BytesIO()
                 sf.write(buf, samples, sample_rate, format="WAV", subtype="PCM_16")
@@ -1353,7 +1393,7 @@ def main():
     print(f"Loading Kokoro-ONNX model from {args.model}...", flush=True)
     kokoro = Kokoro(args.model, args.voices)
     voices = sorted(list(kokoro.get_voices()))
-    synth_lock = threading.Lock()
+    synth_lock = PrioritySynthLock()
 
     server = ThreadingHTTPServer((args.host, args.port), make_handler(kokoro, voices, synth_lock))
     start_parent_watchdog(args.parent_pid, server)

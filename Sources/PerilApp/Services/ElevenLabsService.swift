@@ -541,6 +541,8 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
         private var playerNode: AVAudioPlayerNode?
         private var timePitch: AVAudioUnitTimePitch?
         private var audioFormat: AVAudioFormat?
+        private var configChangeObserver: NSObjectProtocol?
+        private var drainWatchdog: DispatchSourceTimer?
 
         private var sampleRate: Int = 24000
         private var channels: Int = 1
@@ -608,45 +610,54 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
         }
 
         func stop() {
-            let resources = lock.withLock { () -> (URLSessionDataTask?, URLSession?, AVAudioPlayerNode?, AVAudioEngine?, CheckedContinuation<Outcome, Never>?) in
-                guard !finished else { return (nil, nil, nil, nil, nil) }
-                finished = true
-                let t = task
-                let s = session
-                let p = playerNode
-                let e = engine
-                let c = continuation
-                task = nil
-                session = nil
-                playerNode = nil
-                engine = nil
-                timePitch = nil
-                continuation = nil
-                return (t, s, p, e, c)
+            complete(with: .cancelled, cancelNetwork: true)
+        }
+
+        private final class AudioTeardownBox: @unchecked Sendable {
+            let player: AVAudioPlayerNode?
+            let engine: AVAudioEngine?
+            init(player: AVAudioPlayerNode?, engine: AVAudioEngine?) {
+                self.player = player
+                self.engine = engine
             }
-            resources.0?.cancel()
-            resources.1?.invalidateAndCancel()
-            resources.2?.stop()
-            resources.3?.stop()
-            resources.4?.resume(returning: .cancelled)
+            func stopAll() {
+                player?.stop()
+                engine?.stop()
+            }
         }
 
         private func complete(with outcome: Outcome, cancelNetwork: Bool) {
-            let resources = lock.withLock { () -> (URLSessionDataTask?, URLSession?, AVAudioPlayerNode?, AVAudioEngine?, CheckedContinuation<Outcome, Never>?) in
-                guard !finished else { return (nil, nil, nil, nil, nil) }
+            let resources = lock.withLock { () -> (
+                URLSessionDataTask?,
+                URLSession?,
+                AudioTeardownBox?,
+                DispatchSourceTimer?,
+                NSObjectProtocol?,
+                CheckedContinuation<Outcome, Never>?
+            ) in
+                guard !finished else { return (nil, nil, nil, nil, nil, nil) }
                 finished = true
                 let t = task
                 let s = session
-                let p = playerNode
-                let e = engine
+                let teardown = (playerNode != nil || engine != nil)
+                    ? AudioTeardownBox(player: playerNode, engine: engine)
+                    : nil
+                let w = drainWatchdog
+                let obs = configChangeObserver
                 let c = continuation
                 task = nil
                 session = nil
                 playerNode = nil
                 engine = nil
                 timePitch = nil
+                drainWatchdog = nil
+                configChangeObserver = nil
                 continuation = nil
-                return (t, s, p, e, c)
+                return (t, s, teardown, w, obs, c)
+            }
+            resources.3?.cancel()
+            if let obs = resources.4 {
+                NotificationCenter.default.removeObserver(obs)
             }
             if cancelNetwork {
                 resources.0?.cancel()
@@ -654,12 +665,16 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
             } else {
                 resources.1?.finishTasksAndInvalidate()
             }
-            resources.2?.stop()
-            resources.3?.stop()
-            resources.4?.resume(returning: outcome)
+            // Resume caller BEFORE tearing down CoreAudio so playback progression can never block on audio teardown.
+            resources.5?.resume(returning: outcome)
+            if let teardown = resources.2 {
+                DispatchQueue.global(qos: .userInitiated).async {
+                    teardown.stopAll()
+                }
+            }
         }
 
-        private func handleBufferPlayedBack() {
+        private func handleBufferRendered() {
             let shouldComplete = lock.withLock { () -> Bool in
                 guard !finished else { return false }
                 pendingBuffers = max(0, pendingBuffers - 1)
@@ -668,6 +683,21 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
             if shouldComplete {
                 complete(with: .played, cancelNetwork: false)
             }
+        }
+
+        private func armDrainWatchdogLocked(totalPCMBytes: Int) {
+            drainWatchdog?.cancel()
+            let bytesPerSecond = max(1, sampleRate * channels * 2)
+            let totalAudioSeconds = Double(totalPCMBytes) / Double(bytesPerSecond)
+            let rate = max(0.85, Double(currentRate))
+            let timeoutSeconds = max(2.5, (totalAudioSeconds / rate) + 2.5)
+            let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+            timer.schedule(deadline: .now() + timeoutSeconds)
+            timer.setEventHandler { [weak self] in
+                self?.complete(with: .played, cancelNetwork: false)
+            }
+            drainWatchdog = timer
+            timer.resume()
         }
 
         private func ensureAudioEngineLocked() throws -> (AVAudioPlayerNode, AVAudioFormat) {
@@ -694,6 +724,24 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
             eng.prepare()
             try eng.start()
             player.play()
+
+            // If macOS changes the audio route (e.g. AirPlay switch) mid-utterance, AVAudioEngine stops
+            // and pending render callbacks may never fire — finish cleanly instead of hanging!
+            configChangeObserver = NotificationCenter.default.addObserver(
+                forName: .AVAudioEngineConfigurationChange,
+                object: eng,
+                queue: nil
+            ) { [weak self] _ in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    guard let self else { return }
+                    let started = self.lock.withLock { self.startedAudio }
+                    if started {
+                        self.complete(with: .played, cancelNetwork: false)
+                    } else {
+                        self.complete(with: .fallbackNeeded("Audio route changed"), cancelNetwork: true)
+                    }
+                }
+            }
 
             self.engine = eng
             self.playerNode = player
@@ -807,8 +855,12 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
             }
 
             if let (player, buffer) = schedulePayload {
-                player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
-                    self?.handleBufferPlayedBack()
+                // Use `.dataRendered` (avoids AirPlay HAL acknowledgement hangs) and ALWAYS hop off
+                // CoreAudio's internal callback thread before touching locks or stopping the player!
+                player.scheduleBuffer(buffer, completionCallbackType: .dataRendered) { [weak self] _ in
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        self?.handleBufferRendered()
+                    }
                 }
             }
         }
@@ -822,6 +874,9 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
                 let state = lock.withLock { () -> (finished: Bool, started: Bool, pending: Int) in
                     if finished { return (true, startedAudio, pendingBuffers) }
                     streamFinished = true
+                    if startedAudio && pendingBuffers > 0 {
+                        armDrainWatchdogLocked(totalPCMBytes: pcmAccumulator.count)
+                    }
                     return (false, startedAudio, pendingBuffers)
                 }
                 guard !state.finished else { return }
@@ -839,6 +894,9 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
                 let wav: Data? = pcmAccumulator.isEmpty
                     ? nil
                     : ElevenLabsService.wrapPCM16AsWAV(pcmAccumulator, sampleRate: sampleRate, channels: channels)
+                if startedAudio && pendingBuffers > 0 {
+                    armDrainWatchdogLocked(totalPCMBytes: pcmAccumulator.count)
+                }
                 return (false, startedAudio, pendingBuffers, wav)
             }
             guard !completionInfo.finished else { return }
@@ -853,6 +911,16 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
             }
         }
     }
+
+    private final class LiveSpeechActivity: @unchecked Sendable {
+        private let lock = NSLock()
+        private var activeCount = 0
+        func begin() { lock.withLock { activeCount += 1 } }
+        func end() { lock.withLock { activeCount = max(0, activeCount - 1) } }
+        var isActive: Bool { lock.withLock { activeCount > 0 } }
+    }
+
+    private let liveSpeechActivity = LiveSpeechActivity()
 
     /// Thread-safe cache of recent MP3 clips served at `/audio/<clipId>.mp3` for Chromecast TV view.
     private final class ClipCache: @unchecked Sendable {
@@ -931,7 +999,11 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
     public func playPreviewMP3(_ data: Data, rate: Double = 1.0) async {
         stop()
         isSpeaking = true
-        defer { isSpeaking = false }
+        liveSpeechActivity.begin()
+        defer {
+            liveSpeechActivity.end()
+            isSpeaking = false
+        }
         await playMP3(data, rate: rate)
     }
 
@@ -948,7 +1020,11 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
 
         stop()
         isSpeaking = true
-        defer { isSpeaking = false }
+        liveSpeechActivity.begin()
+        defer {
+            liveSpeechActivity.end()
+            isSpeaking = false
+        }
 
         if config.isConfigured {
             // Low-latency chunked streaming path for uncached local Kokoro lines:
@@ -1034,6 +1110,15 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
         prefetchTask = nil
     }
 
+    /// Synchronously (async-awaitable) synthesizes a single line into the persistent disk cache ahead of airtime.
+    /// Used by the pre-show studio warm-up so the opening monologue & first category intros play with 0ms latency.
+    public func warmClip(_ text: String, config: TTSConfig) async {
+        guard config.isConfigured else { return }
+        let norm = ElevenLabsService.normalizedText(text)
+        guard !norm.isEmpty, !ElevenLabsService.hasCachedAudio(for: norm, config: config) else { return }
+        _ = try? await elevenLabs.synthesize(text: norm, config: config)
+    }
+
     /// Pre-generates TTS audio into the persistent disk cache using bounded concurrency (up to 3 parallel workers).
     /// Skips any clips already cached on disk so repeated lines cost zero latency and zero credits.
     public func prefetch(
@@ -1056,28 +1141,40 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
             prefetchTask?.cancel()
         }
         let service = elevenLabs
-        let concurrency = max(1, min(maxConcurrent, 4))
+        let speechGate = liveSpeechActivity
+        let isLocalKokoro = (config.provider == .kokoro)
+        // Local Kokoro shares a single ONNX synthesis lock — keep background prefetch gentle (1 worker)
+        // and yield whenever live host speech is actively speaking so intros/clues never queue behind prefetch.
+        let concurrency = isLocalKokoro ? 1 : max(1, min(maxConcurrent, 4))
         let task = Task.detached(priority: .utility) {
             await withTaskGroup(of: Void.self) { group in
                 var iterator = missing.makeIterator()
                 var active = 0
-                while active < concurrency, let next = iterator.next() {
-                    if Task.isCancelled { break }
+                func spawnNext() {
+                    guard !Task.isCancelled, let next = iterator.next() else { return }
                     active += 1
                     group.addTask {
+                        if isLocalKokoro {
+                            while speechGate.isActive && !Task.isCancelled {
+                                try? await Task.sleep(for: .milliseconds(150))
+                            }
+                            if Task.isCancelled { return }
+                        }
                         _ = try? await service.synthesize(text: next, config: config)
                     }
                 }
+                while active < concurrency {
+                    let before = active
+                    spawnNext()
+                    if active == before { break }
+                }
                 while await group.next() != nil {
+                    active = max(0, active - 1)
                     if Task.isCancelled {
                         group.cancelAll()
                         break
                     }
-                    if let next = iterator.next() {
-                        group.addTask {
-                            _ = try? await service.synthesize(text: next, config: config)
-                        }
-                    }
+                    spawnNext()
                 }
             }
         }

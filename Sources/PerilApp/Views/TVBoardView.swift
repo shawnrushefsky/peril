@@ -230,31 +230,67 @@ public struct TVBoardView: View {
 
         return ZStack {
             clueCardBackground
-            VStack(spacing: 24 * scale) {
-                Text(engine.round == .double ? "DOUBLE PERIL CATEGORIES" : "TONIGHT'S CATEGORIES")
-                    .font(.system(size: 28 * scale, weight: .black))
-                    .tracking(3.5 * scale)
-                    .foregroundStyle(gold)
+            if engine.isWarmingUpShow {
+                VStack(spacing: 24 * scale) {
+                    Text("STANDBY FOR AIR")
+                        .font(.system(size: 24 * scale, weight: .black, design: .rounded))
+                        .tracking(4.5 * scale)
+                        .foregroundStyle(gold)
 
-                Text(activeCat?.title ?? engine.round.displayTitle)
-                    .font(.system(size: 72 * scale, weight: .black))
-                    .multilineTextAlignment(.center)
-                    .minimumScaleFactor(0.55)
-                    .foregroundStyle(activeCat == nil ? gold : .white)
-                    .shadow(color: .black.opacity(0.85), radius: 8, y: 4)
-                    .padding(.horizontal, 48 * scale)
-                    .id(activeCat?.id ?? "intro")
-                    .transition(.scale(scale: 0.92).combined(with: .opacity))
-
-                if let ruleNote = activeCat?.resolvedRuleNote {
-                    Text(ruleNote)
-                        .font(.system(size: 30 * scale, weight: .semibold, design: .serif))
-                        .italic()
+                    Text("PREPARING STUDIO STAGE")
+                        .font(.system(size: 56 * scale, weight: .black, design: .rounded))
                         .multilineTextAlignment(.center)
-                        .foregroundStyle(gold.opacity(0.95))
-                        .shadow(color: .black.opacity(0.85), radius: 4, y: 2)
-                        .padding(.horizontal, 80 * scale)
-                        .transition(.opacity)
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.85), radius: 8, y: 4)
+
+                    Text(engine.selectedBoard.title)
+                        .font(.system(size: 26 * scale, weight: .bold))
+                        .foregroundStyle(Color.white.opacity(0.85))
+                        .multilineTextAlignment(.center)
+
+                    VStack(spacing: 12 * scale) {
+                        ProgressView(value: max(0.05, min(1.0, engine.warmUpProgress)))
+                            .progressViewStyle(.linear)
+                            .tint(gold)
+                            .frame(width: min(560 * scale, 640))
+                            .scaleEffect(y: 2.2, anchor: .center)
+
+                        Text(engine.warmUpStatus.isEmpty ? "Warming up local AI & host voice…" : engine.warmUpStatus)
+                            .font(.system(size: 22 * scale, weight: .semibold))
+                            .foregroundStyle(gold.opacity(0.95))
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(.top, 12 * scale)
+                }
+                .padding(.horizontal, 56 * scale)
+                .transition(.opacity)
+            } else {
+                VStack(spacing: 24 * scale) {
+                    Text(engine.round == .double ? "DOUBLE PERIL CATEGORIES" : "TONIGHT'S CATEGORIES")
+                        .font(.system(size: 28 * scale, weight: .black))
+                        .tracking(3.5 * scale)
+                        .foregroundStyle(gold)
+
+                    Text(activeCat?.title ?? engine.round.displayTitle)
+                        .font(.system(size: 72 * scale, weight: .black))
+                        .multilineTextAlignment(.center)
+                        .minimumScaleFactor(0.55)
+                        .foregroundStyle(activeCat == nil ? gold : .white)
+                        .shadow(color: .black.opacity(0.85), radius: 8, y: 4)
+                        .padding(.horizontal, 48 * scale)
+                        .id(activeCat?.id ?? "intro")
+                        .transition(.scale(scale: 0.92).combined(with: .opacity))
+
+                    if let ruleNote = activeCat?.resolvedRuleNote {
+                        Text(ruleNote)
+                            .font(.system(size: 30 * scale, weight: .semibold, design: .serif))
+                            .italic()
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(gold.opacity(0.95))
+                            .shadow(color: .black.opacity(0.85), radius: 4, y: 2)
+                            .padding(.horizontal, 80 * scale)
+                            .transition(.opacity)
+                    }
                 }
             }
         }
