@@ -8,6 +8,7 @@ final class AppCoordinator: ObservableObject {
     let engine: GameEngine
     let server: LocalGameServer
     let tvManager: TVWindowManager
+    let updater: AppUpdaterService
 
     init() {
         let settings = SettingsStore()
@@ -16,12 +17,14 @@ final class AppCoordinator: ObservableObject {
         let engine = GameEngine(settings: settings, initialBoard: initialBoard)
         let server = LocalGameServer(engine: engine, settings: settings, boardStore: boardStore)
         let tvManager = TVWindowManager()
+        let updater = AppUpdaterService()
 
         self.settings = settings
         self.boardStore = boardStore
         self.engine = engine
         self.server = server
         self.tvManager = tvManager
+        self.updater = updater
 
         server.start()
         boardStore.syncInitialOpenSetsIfNeeded()
@@ -58,6 +61,13 @@ struct PerilApp: App {
         }
         .defaultSize(width: 1120, height: 740)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") {
+                    coordinator.updater.checkForUpdates()
+                }
+                .disabled(!coordinator.updater.canCheckForUpdates)
+            }
+
             CommandGroup(after: .newItem) {
                 Button("Open TV Stage Window") {
                     coordinator.tvManager.openTVWindow(engine: coordinator.engine)

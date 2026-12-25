@@ -1975,4 +1975,21 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertTrue(prompt.contains("do NOT force a routine factoid"))
         XCTAssertTrue(prompt.contains("ONLY weave in a brief extra trivia tidbit"))
     }
+
+    @MainActor
+    func testSparkleUpdaterSafeDormantModeAndEdDSAKeyValidation() {
+        // 1. Valid 32-byte Ed25519 public key vs invalid/placeholder values
+        let validKey = Data(repeating: 0x42, count: 32).base64EncodedString()
+        XCTAssertTrue(AppUpdaterService.isValidEdDSAPublicKey(validKey))
+        XCTAssertFalse(AppUpdaterService.isValidEdDSAPublicKey(nil))
+        XCTAssertFalse(AppUpdaterService.isValidEdDSAPublicKey(""))
+        XCTAssertFalse(AppUpdaterService.isValidEdDSAPublicKey("not-base64!!!"))
+        XCTAssertFalse(AppUpdaterService.isValidEdDSAPublicKey(Data(repeating: 0x42, count: 16).base64EncodedString()))
+
+        // 2. Under `swift test` (not a signed .app bundle with SUPublicEDKey), Sparkle stays safely dormant
+        XCTAssertFalse(AppUpdaterService.isReadyForSparkle())
+        let updater = AppUpdaterService()
+        XCTAssertFalse(updater.isSparkleActive)
+        XCTAssertTrue(updater.canCheckForUpdates)
+    }
 }

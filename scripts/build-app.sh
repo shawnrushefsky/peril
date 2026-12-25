@@ -6,10 +6,16 @@ APP_DIR="$ROOT_DIR/dist/Peril.app"
 CONTENTS_DIR="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
+FRAMEWORKS_DIR="$CONTENTS_DIR/Frameworks"
+
+APP_VERSION="${APP_VERSION:-1.0.0}"
+APP_BUILD="${APP_BUILD:-1}"
+SPARKLE_FEED_URL="${SPARKLE_FEED_URL:-https://whatisperil.tv/appcast.xml}"
+SPARKLE_PUBLIC_ED_KEY="${SPARKLE_PUBLIC_ED_KEY:-}"
 
 echo "Building Peril (release)..."
 cd "$ROOT_DIR"
-swift build -c release ${SWIFT_BUILD_FLAGS:-}
+swift build -c release --disable-keychain ${SWIFT_BUILD_FLAGS:-}
 
 BIN_PATH="$ROOT_DIR/.build/release/Peril"
 if [[ ! -f "$BIN_PATH" ]]; then
@@ -19,7 +25,7 @@ fi
 
 echo "Packaging $APP_DIR..."
 rm -rf "$APP_DIR"
-mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
+mkdir -p "$MACOS_DIR" "$RESOURCES_DIR" "$FRAMEWORKS_DIR"
 cp "$BIN_PATH" "$MACOS_DIR/Peril"
 chmod +x "$MACOS_DIR/Peril"
 
@@ -39,7 +45,37 @@ for b in "$ROOT_DIR"/.build/release/*.bundle; do
   fi
 done
 
-cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
+# Embed Sparkle.framework (preserving symlinks via `ditto`) and ensure @executable_path/../Frameworks rpath
+SPARKLE_FW=""
+for candidate in \
+  "$ROOT_DIR/.build/release/Sparkle.framework" \
+  "$ROOT_DIR/.build/arm64-apple-macosx/release/Sparkle.framework" \
+  "$ROOT_DIR/.build/x86_64-apple-macosx/release/Sparkle.framework"
+do
+  if [[ -d "$candidate" ]]; then
+    SPARKLE_FW="$candidate"
+    break
+  fi
+done
+if [[ -z "$SPARKLE_FW" ]]; then
+  SPARKLE_FW="$(find "$ROOT_DIR/.build/artifacts" -type d -path "*/Sparkle.xcframework/macos-*/Sparkle.framework" 2>/dev/null | head -n 1 || true)"
+fi
+if [[ -n "$SPARKLE_FW" && -d "$SPARKLE_FW" ]]; then
+  ditto "$SPARKLE_FW" "$FRAMEWORKS_DIR/Sparkle.framework"
+  if ! otool -l "$MACOS_DIR/Peril" | grep -q "@executable_path/../Frameworks"; then
+    install_name_tool -add_rpath "@executable_path/../Frameworks" "$MACOS_DIR/Peril"
+  fi
+else
+  echo "Warning: Sparkle.framework not found under .build/ — Peril may fail to launch if linked dynamically." >&2
+fi
+
+SPARKLE_KEY_XML=""
+if [[ -n "$SPARKLE_PUBLIC_ED_KEY" ]]; then
+  SPARKLE_KEY_XML="    <key>SUPublicEDKey</key>
+    <string>${SPARKLE_PUBLIC_ED_KEY}</string>"
+fi
+
+cat > "$CONTENTS_DIR/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -61,9 +97,9 @@ cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>${APP_VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>${APP_BUILD}</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>
@@ -74,11 +110,24 @@ cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
     <string>Peril uses your Mac microphone when you speak a custom trivia board prompt directly in the host console.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>Peril can optionally use macOS on-device speech recognition to transcribe player voice answers locally.</string>
+    <key>SUFeedURL</key>
+    <string>${SPARKLE_FEED_URL}</string>
+    <key>SUEnableAutomaticChecks</key>
+    <true/>
+${SPARKLE_KEY_XML}
 </dict>
 </plist>
 EOF
 
-# Ad-hoc sign so macOS Gatekeeper / local network permissions behave cleanly
-codesign --force --deep --sign - "$APP_DIR" 2>/dev/null || true
+# Ad-hoc sign inside-out so Sparkle's nested XPC services & Updater.app verify cleanly
+if [[ -d "$FRAMEWORKS_DIR/Sparkle.framework" ]]; then
+  SPK="$FRAMEWORKS_DIR/Sparkle.framework/Versions/B"
+  [[ -d "$SPK/XPCServices/Installer.xpc" ]] && codesign --force --sign - "$SPK/XPCServices/Installer.xpc"
+  [[ -d "$SPK/XPCServices/Downloader.xpc" ]] && codesign --force --sign - "$SPK/XPCServices/Downloader.xpc"
+  [[ -d "$SPK/Updater.app" ]] && codesign --force --sign - "$SPK/Updater.app"
+  [[ -f "$SPK/Autoupdate" ]] && codesign --force --sign - "$SPK/Autoupdate"
+  codesign --force --sign - "$FRAMEWORKS_DIR/Sparkle.framework"
+fi
+codesign --force --sign - "$APP_DIR"
 
 echo "Done! Launch with: open \"$APP_DIR\""

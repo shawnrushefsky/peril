@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel>
+    <title>PERIL! Updates</title>
+    <link>https://whatisperil.tv/</link>
+    <description>Official macOS releases for PERIL! — Living-Room Quiz Show.</description>
+    <language>en</language>
+    <!-- Notarized release items with Sparkle EdDSA signatures are added here by scripts/release-dmg.sh -->
+  </channel>
+</rss>

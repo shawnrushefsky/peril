@@ -91,7 +91,7 @@ cd "$ROOT_DIR"
 
 if [[ "$RUN_TESTS" == "true" ]]; then
   echo "==> Running unit tests..."
-  swift test ${SWIFT_BUILD_FLAGS:-}
+  swift test --disable-keychain ${SWIFT_BUILD_FLAGS:-}
 fi
 
 echo "==> Building & ad-hoc self-signing Peril.app..."
@@ -126,7 +126,7 @@ fi
 
 echo "==> Installing to $DEST_APP..."
 rm -rf "$DEST_APP"
-cp -R "$BUILT_APP" "$DEST_APP"
+ditto "$BUILT_APP" "$DEST_APP"
 xattr -cr "$DEST_APP" 2>/dev/null || true
 
 echo ""

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build, Developer-ID sign (Hardened Runtime), notarize, staple, and pack a distributable Peril.dmg.
+# Build, Developer-ID sign (inside-out with Hardened Runtime for Sparkle 2), notarize, staple,
+# and pack a distributable Peril.dmg (plus optional Sparkle EdDSA signature for appcast.xml).
 #
 # Prerequisites (one-time after Apple Developer Program approval):
 #   1. Install a "Developer ID Application" certificate in Xcode -> Settings -> Accounts -> Manage Certificates.
@@ -10,11 +11,15 @@ set -euo pipefail
 #          --apple-id "you@example.com" \
 #          --team-id "YOUR_TEAM_ID" \
 #          --password "xxxx-xxxx-xxxx-xxxx"
+#   3. Generate your Sparkle EdDSA signing key once (stores private key in macOS Keychain, prints SUPublicEDKey):
+#        $(find .build/artifacts -name generate_keys | head -n 1)
 #
 # Usage:
+#   APP_VERSION="1.0.0" APP_BUILD="1" \
+#   SPARKLE_PUBLIC_ED_KEY="YOUR_BASE64_PUBLIC_KEY" \
 #   DEVELOPER_ID="Developer ID Application: Your Name (TEAMID)" \
 #   NOTARY_PROFILE="peril-notary" \
-#     ./scripts/release-dmg.sh
+#     ./scripts/release-dmg.sh --universal
 #
 # Optional flags:
 #   --universal   Build a Universal 2 (arm64 + x86_64) binary instead of native arch only
@@ -34,7 +39,7 @@ for arg in "$@"; do
     --universal) UNIVERSAL=true ;;
     --skip-notary) SKIP_NOTARY=true ;;
     -h|--help)
-      sed -n '3,22p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '3,26p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -68,14 +73,35 @@ if [[ "$UNIVERSAL" == true ]]; then
   if [[ -f "$UNI_BIN" ]]; then
     cp "$UNI_BIN" "$APP_DIR/Contents/MacOS/Peril"
     chmod +x "$APP_DIR/Contents/MacOS/Peril"
+    if ! otool -l "$APP_DIR/Contents/MacOS/Peril" | grep -q "@executable_path/../Frameworks"; then
+      install_name_tool -add_rpath "@executable_path/../Frameworks" "$APP_DIR/Contents/MacOS/Peril"
+    fi
   fi
 else
   echo "==> Building native release app bundle..."
   "$ROOT_DIR/scripts/build-app.sh"
 fi
 
-echo "==> Signing Peril.app with Developer ID + Hardened Runtime..."
-codesign --force --deep --options runtime --timestamp \
+echo "==> Signing Sparkle.framework and Peril.app inside-out (Hardened Runtime)..."
+SPK_FW="$APP_DIR/Contents/Frameworks/Sparkle.framework"
+if [[ -d "$SPK_FW" ]]; then
+  SPK="$SPK_FW/Versions/B"
+  if [[ -d "$SPK/XPCServices/Installer.xpc" ]]; then
+    codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID" "$SPK/XPCServices/Installer.xpc"
+  fi
+  if [[ -d "$SPK/XPCServices/Downloader.xpc" ]]; then
+    codesign --force --options runtime --timestamp --preserve-metadata=entitlements --sign "$DEVELOPER_ID" "$SPK/XPCServices/Downloader.xpc"
+  fi
+  if [[ -d "$SPK/Updater.app" ]]; then
+    codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID" "$SPK/Updater.app"
+  fi
+  if [[ -f "$SPK/Autoupdate" ]]; then
+    codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID" "$SPK/Autoupdate"
+  fi
+  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID" "$SPK_FW"
+fi
+
+codesign --force --options runtime --timestamp \
   --entitlements "$ENTITLEMENTS" \
   --sign "$DEVELOPER_ID" \
   "$APP_DIR"
@@ -86,7 +112,7 @@ codesign --verify --deep --strict --verbose=2 "$APP_DIR"
 echo "==> Creating $DMG_PATH..."
 rm -rf "$STAGE_DIR" "$DMG_PATH"
 mkdir -p "$STAGE_DIR"
-cp -R "$APP_DIR" "$STAGE_DIR/Peril.app"
+ditto "$APP_DIR" "$STAGE_DIR/Peril.app"
 ln -s /Applications "$STAGE_DIR/Applications"
 
 hdiutil create \
@@ -115,8 +141,14 @@ else
   echo "==> Skipped notarization (--skip-notary)."
 fi
 
+SIGN_UPDATE="$(find "$ROOT_DIR/.build/artifacts" -type f -name "sign_update" 2>/dev/null | head -n 1 || true)"
+if [[ -n "$SIGN_UPDATE" && -x "$SIGN_UPDATE" && -n "${SPARKLE_PUBLIC_ED_KEY:-}" ]]; then
+  echo "==> Sparkle EdDSA signature for site/public/appcast.xml:"
+  "$SIGN_UPDATE" "$DMG_PATH" || true
+fi
+
 echo ""
 echo "Release DMG ready: $DMG_PATH ($(du -h "$DMG_PATH" | awk '{print $1}'))"
 echo "Next steps:"
-echo "  - Upload to GitHub Releases: gh release create v1.0.0 \"$DMG_PATH\" --title \"PERIL! v1.0.0\""
-echo "  - Or host directly via Cloudflare R2 and link from https://whatisperil.tv/"
+echo "  1. Upload to GitHub Releases: gh release create v${APP_VERSION:-1.0.0} \"$DMG_PATH\" --title \"PERIL! v${APP_VERSION:-1.0.0}\""
+echo "  2. Update site/public/appcast.xml with the enclosure URL + Sparkle EdDSA signature above and run: (cd site && wrangler deploy)"
