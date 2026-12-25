@@ -419,9 +419,12 @@ public final class ChatGPTOAuthService: Sendable {
             let fullMessage: String
             let finalError: Error
             if case ChatGPTOAuthError.tokenExchangeFailed(let status, let detail) = error {
-                let merged = "\(detail) \(diag)"
-                fullMessage = "HTTP \(status): \(merged)"
-                finalError = ChatGPTOAuthError.tokenExchangeFailed(status, merged)
+                let isInvalidGrant = status == 400 && detail.lowercased().contains("invalid_grant")
+                let friendlyHint = isInvalidGrant
+                    ? "OpenAI rejected the token exchange (invalid_grant). Sign in with ChatGPT plan usage requires an eligible paid ChatGPT Plus or Pro plan — ChatGPT Free plans are not supported. Try Ollama/LM Studio (free & local), Baseten CLI, Gemini, or an API key instead."
+                    : "\(detail) \(diag)"
+                fullMessage = isInvalidGrant ? friendlyHint : "HTTP \(status): \(friendlyHint)"
+                finalError = ChatGPTOAuthError.tokenExchangeFailed(status, friendlyHint)
             } else {
                 let merged = "\(error.localizedDescription) \(diag)"
                 fullMessage = merged

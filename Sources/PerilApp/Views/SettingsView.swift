@@ -462,7 +462,7 @@ public struct SettingsView: View {
                                     }
                                 }
                             }
-                            Text("Opens your browser to connect your ChatGPT Plus, Pro, Go, or Business plan directly — zero API key setup. You can set a weekly app usage cap in ChatGPT Settings. (Powers LLM judging & board generation; use Apple Speech for STT and Kokoro, macOS, or ElevenLabs for host voice.)")
+                            Text("Opens your browser to connect an eligible paid ChatGPT Plus or Pro plan directly — zero API key setup (ChatGPT Free plans aren't supported by OpenAI's plan-usage OAuth). You can set a weekly app usage cap in ChatGPT Settings. (Powers LLM judging & board generation; use Apple Speech for STT and Kokoro, macOS, or ElevenLabs for host voice.)")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
