@@ -340,13 +340,63 @@ public enum WebAssets {
             text-shadow: 0 0 8px rgba(160, 215, 255, 0.7);
           }
 
-          /* Voice Hero & Meter */
+          /* Voice Hero & Live Reactive Meter */
           .voice-hero {
             background: linear-gradient(135deg, #1B30C7 0%, #0D197E 100%);
             border: 2px solid var(--gold);
             border-radius: 18px; padding: 16px;
             text-align: center; display: flex; flex-direction: column; align-items: center; gap: 10px;
+            transition: border-color 0.2s ease, box-shadow 0.2s ease;
           }
+          .voice-hero.is-live {
+            border-color: var(--green);
+            box-shadow: 0 0 28px rgba(22, 214, 125, 0.55), inset 0 0 24px rgba(22, 214, 125, 0.14);
+          }
+          .live-onair-pill {
+            display: inline-flex; align-items: center; gap: 8px;
+            padding: 6px 14px; border-radius: 999px;
+            background: rgba(22, 214, 125, 0.2);
+            border: 1.5px solid var(--green);
+            color: #9AFFCC; font-size: 13px; font-weight: 900; letter-spacing: 1px;
+          }
+          .live-dot {
+            width: 10px; height: 10px; border-radius: 50%;
+            background: #FF4757; box-shadow: 0 0 10px #FF4757;
+            animation: dotPulse 0.85s ease-in-out infinite alternate;
+          }
+          @keyframes dotPulse { from { opacity: 0.45; transform: scale(0.85); } to { opacity: 1; transform: scale(1.2); } }
+          .eq-bars {
+            display: flex; align-items: center; justify-content: center; gap: 5px;
+            height: 28px; width: 100%;
+          }
+          .eq-bar {
+            width: 7px; height: 8px; border-radius: 999px;
+            background: linear-gradient(180deg, #9AFFCC 0%, #16D67D 65%, #FFCC00 100%);
+            transition: height 0.06s linear;
+          }
+          .thinking-card {
+            width: 100%;
+            background: linear-gradient(135deg, rgba(14, 28, 122, 0.94), rgba(6, 12, 68, 0.96));
+            border: 2.5px solid var(--gold);
+            border-radius: 18px; padding: 20px 16px;
+            display: flex; flex-direction: column; align-items: center; gap: 12px;
+            box-shadow: 0 0 30px rgba(255, 204, 0, 0.35);
+          }
+          .spin-ring {
+            width: 36px; height: 36px; border-radius: 50%;
+            border: 4px solid rgba(255, 204, 0, 0.22);
+            border-top-color: var(--gold);
+            border-right-color: #00D2FF;
+            animation: spin360 0.75s linear infinite;
+          }
+          .spin-ring-sm {
+            width: 18px; height: 18px; border-radius: 50%;
+            border: 2.5px solid rgba(255, 204, 0, 0.25);
+            border-top-color: var(--gold);
+            animation: spin360 0.75s linear infinite;
+            flex-shrink: 0;
+          }
+          @keyframes spin360 { to { transform: rotate(360deg); } }
           .mic-btn {
             width: 100%; padding: 17px; border-radius: 14px; border: none;
             font-size: 18px; font-weight: 900; cursor: pointer;
@@ -354,7 +404,7 @@ public enum WebAssets {
           }
           .mic-idle { background: linear-gradient(180deg, #FFE055 0%, #E6A400 100%); color: #06093A; }
           .mic-recording { background: linear-gradient(180deg, #FF5566 0%, #C81D2E 100%); color: white; animation: haloPulse 0.65s infinite alternate; }
-          .meter-bar { width: 100%; height: 10px; border-radius: 999px; background: rgba(255,255,255,0.14); overflow: hidden; }
+          .meter-bar { width: 100%; height: 12px; border-radius: 999px; background: rgba(255,255,255,0.14); overflow: hidden; }
           .meter-fill { height: 100%; width: 4%; background: linear-gradient(90deg, #16D67D, #FFCC00, #FF4757); transition: width 0.06s linear; }
           .live-caption {
             width: 100%;
@@ -471,18 +521,36 @@ public enum WebAssets {
           let draftAnswerText = '';
 
           // Live Streaming Browser Speech Captions (runs alongside 16kHz WAV capture for 0ms visual feedback!)
-          const SpeechRecCtor = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+          // Note: On iOS/iPadOS Safari, starting webkitSpeechRecognition hijacks the single AVAudioSession
+          // and mutes getUserMedia/AudioContext WAV capture, so we keep WAV primary & skip dual SpeechRec on iOS.
+          const isIOSDevice = /iPad|iPhone|iPod/.test(navigator.userAgent)
+            || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+          const SpeechRecCtor = isIOSDevice ? null : (window.SpeechRecognition || window.webkitSpeechRecognition || null);
           let liveSpeechRec = null;
           let liveTranscriptText = '';
           let lastLiveSentText = '';
           let lastLiveSentAt = 0;
+          let lastAudioPreviewSentAt = 0;
+
+          function currentDisplayCaption() {
+            if (liveTranscriptText) return liveTranscriptText;
+            if (state && state.phase === 'playerAnswering' && state.activeClue && state.activeClue.liveTranscript) {
+              return state.activeClue.liveTranscript;
+            }
+            if (state && (state.phase === 'board' || state.phase === 'dailyDoubleWager') && state.hostBannerText) {
+              const m = state.hostBannerText.match(/"([^"]+)"/);
+              if (m && m[1]) return m[1];
+            }
+            return '';
+          }
 
           function updateLiveCaptionDOM() {
             const box = document.getElementById('liveCaptionBox');
             if (!box) return;
-            if (liveTranscriptText) {
+            const shown = currentDisplayCaption();
+            if (shown) {
               box.className = 'live-caption';
-              box.textContent = `"${liveTranscriptText}"`;
+              box.textContent = `"${shown}"`;
             } else {
               box.className = 'live-caption empty';
               box.textContent = box.dataset.placeholder || 'Live captions appear as you speak...';
@@ -766,9 +834,9 @@ public enum WebAssets {
               && nextState.activeClue.activeBuzzerPlayerId === myPlayerId;
 
             if (isMyAnswerTurn) {
-              clearAutoMicTimer();
               const key = `${nextState.activeClue.categoryTitle}-${nextState.activeClue.value}-${nextState.activeClue.answerDeadlineEpochMs}`;
               if (autoRecordedForClueKey !== key) {
+                clearAutoMicTimer();
                 autoRecordedForClueKey = key;
                 myAnswerTurnStartedAt = Date.now();
                 if (buzzGuardTimer) { clearTimeout(buzzGuardTimer); buzzGuardTimer = null; }
@@ -884,16 +952,25 @@ public enum WebAssets {
           // MARK: - Zero-Feedback 16kHz PCM WAV Mic Capture
           async function ensureMic() {
             if (!micAvailable) return false;
-            if (!micStream || !micStream.active) {
+            const hasLiveTrack = micStream && micStream.active && micStream.getAudioTracks().some(t => t.readyState === 'live');
+            if (!hasLiveTrack) {
               micStream = await navigator.mediaDevices.getUserMedia({
                 audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
               });
             }
-            if (!audioCtx) {
+            if (!audioCtx || audioCtx.state === 'closed') {
               const AC = window.AudioContext || window.webkitAudioContext;
               audioCtx = new AC();
+              audioCtx.onstatechange = () => {
+                if (audioCtx && (audioCtx.state === 'interrupted' || audioCtx.state === 'suspended') && recordingMode) {
+                  stopLiveSpeech();
+                  audioCtx.resume().catch(() => {});
+                }
+              };
             }
-            if (audioCtx.state === 'suspended') await audioCtx.resume();
+            if (audioCtx.state === 'suspended' || audioCtx.state === 'interrupted') {
+              await audioCtx.resume();
+            }
             return true;
           }
 
@@ -913,6 +990,7 @@ public enum WebAssets {
               heardSpeech = false;
               speechFrameCount = 0;
               ambientNoiseFloor = 0.008;
+              lastAudioPreviewSentAt = 0;
               let floorSamples = 0;
               let floorAccum = 0;
               localStatusText = 'Listening...';
@@ -931,9 +1009,20 @@ public enum WebAssets {
                 let sum = 0;
                 for (let i = 0; i < input.length; i++) sum += input[i] * input[i];
                 const rms = Math.sqrt(sum / input.length);
-                micVolume = Math.min(100, Math.round(rms * 460));
+                micVolume = Math.min(100, Math.round(rms * 520));
                 const fill = document.getElementById('meterFill');
                 if (fill) fill.style.width = Math.max(4, micVolume) + '%';
+                const eqWrap = document.getElementById('eqBars');
+                if (eqWrap) {
+                  const bars = eqWrap.children;
+                  const weights = [0.45, 0.72, 0.95, 1.0, 0.92, 0.70, 0.45];
+                  const t = performance.now() * 0.015;
+                  for (let b = 0; b < bars.length; b++) {
+                    const jitter = 0.65 + 0.35 * Math.abs(Math.sin(t + b * 1.1));
+                    const h = Math.max(6, Math.min(28, 6 + (micVolume / 100) * 24 * weights[b % weights.length] * jitter));
+                    bars[b].style.height = h.toFixed(0) + 'px';
+                  }
+                }
 
                 const now = Date.now();
                 const elapsed = now - recordingStartedAt;
@@ -966,6 +1055,16 @@ public enum WebAssets {
                   // Decay stray 1-frame noise spikes and gently track quiet room floor
                   speechFrameCount = Math.max(0, speechFrameCount - 1);
                   ambientNoiseFloor = ambientNoiseFloor * 0.96 + Math.min(rms, 0.03) * 0.04;
+                }
+
+                // On iOS Safari (where browser SpeechRecognition conflicts with getUserMedia), stream a quick
+                // 1s audio preview to the Mac's $0 on-device Apple Speech recognizer so live captions still stream!
+                if (!SpeechRecCtor && heardSpeech && recordingMode !== 'final_answer' && (now - lastAudioPreviewSentAt) > 1050 && recordedChunks.length >= 6) {
+                  lastAudioPreviewSentAt = now;
+                  try {
+                    const previewWav = encodeWAVBase64(recordedChunks.slice(), audioCtx.sampleRate, 16000);
+                    send({ type: 'live_audio_preview', playerId: myPlayerId, audioBase64: previewWav, audioMimeType: 'audio/wav', mode: recordingMode });
+                  } catch (_) {}
                 }
 
                 if (autoSilenceMs > 0 && heardSpeech && (now - lastSpeechAt) > autoSilenceMs && elapsed > 900) {
@@ -1165,7 +1264,7 @@ public enum WebAssets {
             const ac = state.activeClue || {};
             const fs = state.finalState || {};
             return [
-              state.phase, state.round, state.selectingPlayerId, state.hostIsSpeaking ? 'S' : 'Q',
+              state.phase, state.round, state.selectingPlayerId, state.hostIsSpeaking ? 'S' : 'Q', state.isProcessingVoice ? 'P' : 'I',
               ac.activeBuzzerPlayerId, ac.buzzedAtMs, ac.categoryTitle, ac.value, ac.effectiveWager, ac.verdict,
               ac.mediaKind, ac.mediaURL, ac.isPlayingClueAudio ? 'A' : 'N',
               (state.phase === 'playerAnswering' ? '' : ac.liveTranscript),
@@ -1349,13 +1448,18 @@ public enum WebAssets {
               return;
             }
             const isRec = recordingMode === 'board_pick';
+            const isThinking = !!state.isProcessingVoice;
+            const liveShown = currentDisplayCaption();
             container.innerHTML = `
-              <div class="voice-hero">
-                <div style="font-size:13px;font-weight:900;letter-spacing:1.2px;color:var(--gold-bright);">🎙️ YOU HAVE CONTROL OF THE BOARD</div>
-                <button class="mic-btn ${isRec ? 'mic-recording' : 'mic-idle'}" id="voicePickBtn">
-                  ${isRec ? '⏹️ Listening... Tap When Done' : '🎙️ Speak Category & Amount'}
+              <div class="voice-hero ${isRec ? 'is-live' : ''}">
+                ${isRec
+                  ? `<div class="live-onair-pill"><span class="live-dot"></span>MIC LIVE — SPEAK CATEGORY &amp; AMOUNT</div>`
+                  : `<div style="font-size:13px;font-weight:900;letter-spacing:1.2px;color:var(--gold-bright);">🎙️ YOU HAVE CONTROL OF THE BOARD</div>`}
+                <button class="mic-btn ${isRec ? 'mic-recording' : 'mic-idle'}" id="voicePickBtn" ${isThinking ? 'disabled' : ''}>
+                  ${isThinking ? '✨ Matching your selection...' : (isRec ? '⏹️ Listening... Tap When Done' : '🎙️ Speak Category & Amount')}
                 </button>
-                ${isRec ? `<div class="meter-bar"><div class="meter-fill" id="meterFill"></div></div><div id="liveCaptionBox" class="live-caption ${liveTranscriptText ? '' : 'empty'}" data-placeholder="Speak category &amp; amount...">${liveTranscriptText ? '&quot;' + escapeHtml(liveTranscriptText) + '&quot;' : 'Speak category &amp; amount...'}</div>` : ''}
+                ${isRec ? `<div class="eq-bars" id="eqBars">${'<div class="eq-bar"></div>'.repeat(7)}</div><div class="meter-bar"><div class="meter-fill" id="meterFill"></div></div><div id="liveCaptionBox" class="live-caption ${liveShown ? '' : 'empty'}" data-placeholder="Speak category &amp; amount...">${liveShown ? '&quot;' + escapeHtml(liveShown) + '&quot;' : 'Speak category &amp; amount...'}</div>` : ''}
+                ${isThinking ? `<div style="display:flex;align-items:center;gap:10px;color:#FFE066;font-weight:800;font-size:14px;"><div class="spin-ring-sm"></div><span>Matching your voice pick...</span></div>` : ''}
                 <div class="subtle">${escapeHtml(localStatusText || 'Say "World Capitals for 600" or "Same category for 1000"')}</div>
                 ${!isRec && state.hostBannerText ? `<div class="banner" style="width:100%;">${escapeHtml(state.hostBannerText)}</div>` : ''}
               </div>
@@ -1409,11 +1513,12 @@ public enum WebAssets {
                   <div style="font-size:16px;font-weight:800;margin-top:4px;">${escapeHtml(ac.categoryTitle)}</div>
                   <div class="subtle">Risk $5 up to ${formatMoney(maxW)}</div>
                 </div>
-                <div class="voice-hero" style="margin-bottom:14px;">
+                <div class="voice-hero ${isRec ? 'is-live' : ''}" style="margin-bottom:14px;">
+                  ${isRec ? `<div class="live-onair-pill"><span class="live-dot"></span>MIC LIVE — SPEAK YOUR WAGER</div>` : ''}
                   <button class="mic-btn ${isRec ? 'mic-recording' : 'mic-idle'}" id="voiceWagerBtn">
                     ${isRec ? '⏹️ Listening... Tap to Lock' : '🎙️ Speak Your Wager'}
                   </button>
-                  ${isRec ? `<div class="meter-bar"><div class="meter-fill" id="meterFill"></div></div><div id="liveCaptionBox" class="live-caption ${liveTranscriptText ? '' : 'empty'}" data-placeholder="Speak your wager...">${liveTranscriptText ? '&quot;' + escapeHtml(liveTranscriptText) + '&quot;' : 'Speak your wager...'}</div>` : ''}
+                  ${isRec ? `<div class="eq-bars" id="eqBars">${'<div class="eq-bar"></div>'.repeat(7)}</div><div class="meter-bar"><div class="meter-fill" id="meterFill"></div></div><div id="liveCaptionBox" class="live-caption ${currentDisplayCaption() ? '' : 'empty'}" data-placeholder="Speak your wager...">${currentDisplayCaption() ? '&quot;' + escapeHtml(currentDisplayCaption()) + '&quot;' : 'Speak your wager...'}</div>` : ''}
                   <div class="subtle">${escapeHtml(localStatusText || 'Say "Make it a true Daily Double!" or "Eight hundred"')}</div>
                 </div>
                 <label>Or Dial Amount: <span id="ddValLabel" style="color:var(--gold);font-size:18px;">${formatMoney(ddWagerDraft)}</span></label>
@@ -1462,6 +1567,7 @@ public enum WebAssets {
               const micBtnLabel = buzzGuardActive
                 ? (isRec ? '🎙️ Listening... Speak Now!' : '🎙️ Buzz Won — Opening Mic...')
                 : (isRec ? '⏹️ Mic Live — Tap Done to Send Now' : '🎙️ Tap to Speak Answer');
+              const liveShown = currentDisplayCaption();
               container.innerHTML = `
                 <div class="buzzer-stage">
                   ${speedTag}
@@ -1471,14 +1577,15 @@ public enum WebAssets {
                     ${ac.mediaKind === 'audio' ? `<div style="margin:6px 0;font-size:12px;font-weight:900;color:${ac.isPlayingClueAudio ? '#78F7BA' : '#FFCC00'};">🎵 ${ac.isPlayingClueAudio ? 'PLAYING MUSICAL CLUE...' : 'MUSICAL CLUE'}</div>` : ''}
                     <div class="clue-text">${escapeHtml(ac.prompt || '')}</div>
                   </div>
-                  <div class="voice-hero" style="width:100%;">
-                    <div style="color:var(--green);font-weight:900;font-size:17px;">YOU'RE LIVE — ANSWER IN THE FORM OF A QUESTION!</div>
+                  <div class="voice-hero ${isRec || buzzGuardActive ? 'is-live' : ''}" style="width:100%;">
+                    <div class="live-onair-pill"><span class="live-dot"></span>${isRec ? 'MIC LIVE — SPEAK YOUR QUESTION!' : 'YOU BUZZED IN — MIC OPENING...'}</div>
+                    <div class="eq-bars" id="eqBars">${'<div class="eq-bar"></div>'.repeat(7)}</div>
+                    <div class="meter-bar"><div class="meter-fill" id="meterFill"></div></div>
+                    <div id="liveCaptionBox" class="live-caption ${liveShown ? '' : 'empty'}" data-placeholder="Listening — live transcription appears here as you speak...">${liveShown ? '&quot;' + escapeHtml(liveShown) + '&quot;' : 'Listening — live transcription appears here as you speak...'}</div>
                     <button class="mic-btn ${isRec ? 'mic-recording' : 'mic-idle'}" id="answerMicBtn" ${buzzGuardActive ? 'disabled style="opacity:0.92;cursor:default;"' : ''}>
                       ${micBtnLabel}
                     </button>
-                    <div class="meter-bar"><div class="meter-fill" id="meterFill"></div></div>
-                    <div id="liveCaptionBox" class="live-caption ${liveTranscriptText ? '' : 'empty'}" data-placeholder="Live captions appear here as you speak...">${liveTranscriptText ? '&quot;' + escapeHtml(liveTranscriptText) + '&quot;' : 'Live captions appear here as you speak...'}</div>
-                    <div id="answerStatusSub" class="subtle">${escapeHtml(localStatusText || 'Say "What is..." — auto-submits when you finish speaking (or stays open for the full timer)')}</div>
+                    <div id="answerStatusSub" class="subtle">${escapeHtml(localStatusText || 'Say "What is..." — auto-submits when you finish speaking')}</div>
                   </div>
                   <div class="card" style="width:100%;padding:12px;">
                     <div class="subtle" style="margin-bottom:6px;">Or type / use keyboard dictation:</div>
@@ -1510,6 +1617,23 @@ public enum WebAssets {
               };
               document.getElementById('sendTextAns').onclick = sendTyped;
               inp.onkeydown = (e) => { if (e.key === 'Enter') sendTyped(); };
+              return;
+            }
+
+            if (state.phase === 'judging') {
+              container.innerHTML = `
+                <div class="buzzer-stage">
+                  <div class="clue-preview">
+                    <div class="clue-cat">${escapeHtml(ac.categoryTitle || '')} • ${formatMoney(ac.effectiveWager || 0)}</div>
+                    <div class="clue-text">${escapeHtml(ac.prompt || '')}</div>
+                  </div>
+                  <div class="thinking-card">
+                    <div class="spin-ring"></div>
+                    <div style="color:var(--gold);font-weight:900;font-size:18px;letter-spacing:1.2px;">✨ JUDGING ${escapeHtml((buzzedPlayer ? buzzedPlayer.name : 'RESPONSE').toUpperCase())}...</div>
+                    ${ac.liveTranscript ? `<div class="live-caption">"${escapeHtml(ac.liveTranscript)}"</div>` : '<div class="subtle">Transcribing &amp; checking response...</div>'}
+                  </div>
+                </div>
+              `;
               return;
             }
 
@@ -1581,8 +1705,8 @@ public enum WebAssets {
                 e.preventDefault();
                 playPhoneBeep('click');
                 if (navigator.vibrate) navigator.vibrate(25);
-                // Pre-warm mic inside the user gesture so auto-mic opens seamlessly the moment you win the buzz!
-                if (autoMicEnabled && micAvailable && (!micStream || !micStream.active)) {
+                // Pre-warm mic & resume AudioContext inside the user tap gesture so auto-mic opens seamlessly the moment you win the buzz!
+                if (autoMicEnabled && micAvailable) {
                   ensureMic().catch(() => {});
                 }
                 send({ type: 'buzz', playerId: myPlayerId });
@@ -1791,6 +1915,10 @@ public enum WebAssets {
           .verdict-live { border-color: var(--green); color: #FFFFFF; box-shadow: 0 0 24px rgba(22, 214, 125, 0.45); }
           .verdict-correct { border-color: var(--green); color: #8CFFC8; }
           .verdict-wrong { border-color: var(--red); color: #FFB3BA; }
+          .tv-spin { width: 22px; height: 22px; border-radius: 50%; border: 3px solid rgba(255,204,0,0.25); border-top-color: var(--gold); border-right-color: #00D2FF; animation: tvSpin 0.75s linear infinite; display: inline-block; }
+          .tv-dot { width: 12px; height: 12px; border-radius: 50%; background: #FF4757; box-shadow: 0 0 10px #FF4757; animation: tvPulse 0.8s ease-in-out infinite alternate; display: inline-block; }
+          @keyframes tvSpin { to { transform: rotate(360deg); } }
+          @keyframes tvPulse { from { opacity: 0.4; transform: scale(0.85); } to { opacity: 1; transform: scale(1.2); } }
           .answer-reveal { margin-top: 18px; color: var(--gold); font-size: 36px; font-weight: 900; text-shadow: 2px 2px 0 rgba(0,0,0,0.8); }
           .final-card { margin-top: 24px; padding: 26px 40px; background: rgba(0,0,0,0.48); border-radius: 18px; border: 3px solid var(--gold); }
           .lobby-wrap {
@@ -2119,8 +2247,10 @@ public enum WebAssets {
                 ? 'verdict-live'
                 : (ac.verdict === 'correct' || ac.verdict === 'phrasing_warning' ? 'verdict-correct' : ac.verdict === 'incorrect' ? 'verdict-wrong' : '');
               const answeringBadge = (state.phase === 'playerAnswering' && bp)
-                ? `<div style="margin-top:20px;background:rgba(0,0,0,0.5);border:2px solid var(--green);border-radius:999px;padding:8px 22px;font-size:22px;font-weight:800;">🎙️ ${esc(bp.name)} is answering...</div>`
-                : '';
+                ? `<div style="margin-top:20px;display:inline-flex;align-items:center;gap:12px;background:rgba(0,0,0,0.55);border:2.5px solid var(--green);border-radius:999px;padding:10px 26px;font-size:22px;font-weight:900;box-shadow:0 0 24px rgba(22,214,125,0.45);"><span class="tv-dot"></span><span>MIC LIVE • ${esc(bp.name.toUpperCase())} IS SPEAKING</span></div>`
+                : (state.phase === 'judging'
+                  ? `<div style="margin-top:20px;display:inline-flex;align-items:center;gap:12px;background:rgba(0,0,0,0.58);border:2.5px solid var(--gold);border-radius:999px;padding:10px 26px;font-size:22px;font-weight:900;color:var(--gold);box-shadow:0 0 24px rgba(255,204,0,0.4);"><span class="tv-spin"></span><span>JUDGING ${esc(bp ? bp.name.toUpperCase() + "'S RESPONSE" : 'RESPONSE')}...</span></div>`
+                  : '');
               const mediaBlock = ac.mediaKind === 'photo' && ac.mediaURL
                 ? `<div style="margin:12px 0 18px;text-align:center;"><div style="display:inline-block;margin-bottom:8px;padding:4px 16px;border-radius:999px;background:rgba(0,0,0,0.45);border:1.5px solid var(--gold);color:var(--gold);font-size:15px;font-weight:900;letter-spacing:2px;">📺 LOOK AT THE MONITOR</div><div><img src="${esc(ac.mediaURL)}" alt="Clue" style="max-width:680px;max-height:310px;border-radius:14px;border:3px solid var(--gold);box-shadow:0 12px 32px rgba(0,0,0,0.7);object-fit:contain;"></div></div>`
                 : (ac.mediaKind === 'audio'

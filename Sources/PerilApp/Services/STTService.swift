@@ -250,7 +250,24 @@ public final class STTService: Sendable {
         return decoded.text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    // MARK: - Apple On-Device Speech Framework Fallback
+    // MARK: - Apple On-Device Speech Framework Fallback & Live Preview
+
+    /// Fast, $0 local on-device transcription on the Mac used to stream live interim captions
+    /// back to iOS Safari phones & the TV while a contestant is still speaking.
+    public func transcribeOnDevicePreview(
+        audioData: Data,
+        mimeType: String,
+        hintPhrases: [String] = []
+    ) async -> String? {
+        guard !audioData.isEmpty else { return nil }
+        let text = try? await transcribeWithAppleSpeech(
+            audioData: audioData,
+            mimeType: mimeType,
+            hintPhrases: hintPhrases
+        )
+        let clean = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return clean.isEmpty ? nil : clean
+    }
 
     private func transcribeWithAppleSpeech(
         audioData: Data,

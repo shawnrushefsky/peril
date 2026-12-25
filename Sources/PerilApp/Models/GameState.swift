@@ -164,6 +164,7 @@ public struct PublicGameSnapshot: Codable, Sendable, Equatable {
     public let maxDailyDoubleWager: Int?
     public let hostIsSpeaking: Bool
     public let hostSpeechSpeed: Double
+    public let isProcessingVoice: Bool
 }
 
 // MARK: - Client -> Server WebSocket Messages

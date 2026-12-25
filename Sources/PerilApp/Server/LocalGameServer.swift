@@ -387,6 +387,18 @@ public final class LocalGameServer: ObservableObject {
                     )
                 }
 
+            case "live_audio_preview":
+                if let pid = conn.boundPlayerId ?? msg.playerId,
+                   let audio = msg.audioBase64.flatMap({ Data(base64Encoded: $0) }),
+                   !audio.isEmpty {
+                    self.engine.handleLiveAudioPreview(
+                        playerId: pid,
+                        audioData: audio,
+                        mimeType: msg.audioMimeType ?? "audio/wav",
+                        mode: msg.mode
+                    )
+                }
+
             case "select_clue_voice":
                 if let pid = conn.boundPlayerId ?? msg.playerId {
                     let audio = msg.audioBase64.flatMap { Data(base64Encoded: $0) }

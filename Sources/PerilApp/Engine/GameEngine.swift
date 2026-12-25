@@ -49,6 +49,7 @@ public final class GameEngine: ObservableObject {
     private var speechFlowTask: Task<Void, Never>?
     private var voiceCommandTask: Task<Void, Never>?
     private var noWinnerPrefetchTask: Task<Void, Never>?
+    private var livePreviewSTTTask: Task<Void, Never>?
     private var prefetchedDoubleAhead = false
     private var prefetchedFinalAhead = false
     private var latestClipIdForWeb: String?
@@ -505,6 +506,44 @@ public final class GameEngine: ObservableObject {
     }
 
     // MARK: - Live Streaming Transcription
+
+    public func handleLiveAudioPreview(
+        playerId: String,
+        audioData: Data,
+        mimeType: String?,
+        mode: String?
+    ) {
+        // Coalesce so rapid chunks never pile up
+        guard livePreviewSTTTask == nil else { return }
+
+        let hints: [String]
+        switch phase {
+        case .playerAnswering:
+            guard let ctx = activeClue, ctx.activeBuzzerPlayerId == playerId else { return }
+            hints = [ctx.categoryTitle, ctx.clue.answer] + ctx.clue.acceptableAnswers + ["What is", "Who is", "Where is"]
+        case .board:
+            guard selectingPlayerId == playerId else { return }
+            hints = currentCategories.map(\.title) + ["200", "400", "600", "800", "1000", "1200", "1600", "2000", "same category"]
+        case .dailyDoubleIntro, .dailyDoubleWager:
+            guard activeClue?.dailyDoublePlayerId == playerId else { return }
+            hints = ["true daily double", "all in", "500", "1000", "1500", "2000"]
+        default:
+            return
+        }
+
+        let expectedPhase = phase
+        livePreviewSTTTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.livePreviewSTTTask = nil }
+            if let text = await self.sttService.transcribeOnDevicePreview(
+                audioData: audioData,
+                mimeType: mimeType ?? "audio/wav",
+                hintPhrases: hints
+            ), !Task.isCancelled, self.phase == expectedPhase {
+                self.handleLiveTranscript(playerId: playerId, text: text, mode: mode)
+            }
+        }
+    }
 
     public func handleLiveTranscript(playerId: String, text: String, mode: String?) {
         let collapsed = text
@@ -1878,7 +1917,8 @@ public final class GameEngine: ObservableObject {
             buzzerLockoutUntilEpochMs: buzzerLockoutUntilEpochMs,
             maxDailyDoubleWager: currentMaxDailyDoubleWager,
             hostIsSpeaking: hostAudio.isSpeaking,
-            hostSpeechSpeed: settings.voiceSpeed
+            hostSpeechSpeed: settings.voiceSpeed,
+            isProcessingVoice: isProcessingVoiceCommand
         )
     }
 
@@ -1891,8 +1931,11 @@ public final class GameEngine: ObservableObject {
             self.latestClipIdForWeb = clipId
             self.broadcast(audioURL: "/audio/\(clipId).mp3")
         }
-        // Broadcast once host finishes speaking so player phones know it's safe to auto-open the mic!
-        broadcast()
+        // Broadcast once host finishes speaking so player phones know it's safe to auto-open the mic
+        // (skip if this speech task was cancelled by a phase transition / buzz-in!)
+        if !Task.isCancelled {
+            broadcast()
+        }
     }
 
     private func playSFX(_ cue: SoundCue) {
@@ -1914,6 +1957,8 @@ public final class GameEngine: ObservableObject {
         voiceCommandTask = nil
         noWinnerPrefetchTask?.cancel()
         noWinnerPrefetchTask = nil
+        livePreviewSTTTask?.cancel()
+        livePreviewSTTTask = nil
         isProcessingVoiceCommand = false
         hostAudio.stop()
     }
