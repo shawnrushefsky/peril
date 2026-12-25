@@ -908,6 +908,7 @@ public struct HostProfile: Codable, Sendable, Equatable {
 
 public enum TTSProviderKind: String, CaseIterable, Codable, Sendable, Identifiable {
     case elevenLabs = "elevenlabs"
+    case openAI = "openai"
     case kokoro = "kokoro"
     case system = "system"
 
@@ -916,6 +917,7 @@ public enum TTSProviderKind: String, CaseIterable, Codable, Sendable, Identifiab
     public var displayName: String {
         switch self {
         case .elevenLabs: return "ElevenLabs (Cloud)"
+        case .openAI: return "OpenAI Audio (Cloud)"
         case .kokoro: return "Kokoro (Local)"
         case .system: return "macOS System Voice"
         }
@@ -924,6 +926,7 @@ public enum TTSProviderKind: String, CaseIterable, Codable, Sendable, Identifiab
     public var shortLabel: String {
         switch self {
         case .elevenLabs: return "11Labs"
+        case .openAI: return "OpenAI"
         case .kokoro: return "Kokoro"
         case .system: return "macOS"
         }
@@ -991,6 +994,20 @@ public struct ElevenLabsVoice: Identifiable, Codable, Sendable, Equatable {
         ElevenLabsVoice(id: "bm_fable", name: "Fable", description: "Theatrical British storyteller — great for Ghost & Shakespeare", category: "kokoro", accent: "British", gender: "Male"),
         ElevenLabsVoice(id: "am_onyx", name: "Onyx", description: "Velvety, deadpan low voice — great for Film Noir", category: "kokoro", accent: "American", gender: "Male"),
         ElevenLabsVoice(id: "af_sky", name: "Sky", description: "Light, friendly American presenter voice", category: "kokoro", accent: "American", gender: "Female")
+    ]
+
+    /// OpenAI audio-native voices for `gpt-audio-mini` and `gpt-audio-1.5` (persona-steered via Chat Completions audio output).
+    public static let openAIPresets: [ElevenLabsVoice] = [
+        ElevenLabsVoice(id: "cedar", name: "Cedar", description: "OpenAI's flagship warm, poised studio quizmaster voice (Recommended)", category: "openai", accent: "American", gender: "Male"),
+        ElevenLabsVoice(id: "marin", name: "Marin", description: "Natural, expressive modern presenter voice (Recommended)", category: "openai", accent: "American", gender: "Female"),
+        ElevenLabsVoice(id: "alloy", name: "Alloy", description: "Crisp, balanced, neutral broadcast announcer", category: "openai", accent: "American", gender: "Neutral"),
+        ElevenLabsVoice(id: "ash", name: "Ash", description: "Confident, authoritative primetime host cadence", category: "openai", accent: "American", gender: "Male"),
+        ElevenLabsVoice(id: "ballad", name: "Ballad", description: "Rich, theatrical storytelling tone — great for Ghost, Pirate & Bard", category: "openai", accent: "British", gender: "Male"),
+        ElevenLabsVoice(id: "coral", name: "Coral", description: "Bright, warm, approachable studio presenter", category: "openai", accent: "American", gender: "Female"),
+        ElevenLabsVoice(id: "echo", name: "Echo", description: "Smooth, resonant classic baritone announcer", category: "openai", accent: "American", gender: "Male"),
+        ElevenLabsVoice(id: "sage", name: "Sage", description: "Calm, articulate, scholarly quizmaster delivery", category: "openai", accent: "American", gender: "Female"),
+        ElevenLabsVoice(id: "shimmer", name: "Shimmer", description: "Upbeat, clear, lively television host voice", category: "openai", accent: "American", gender: "Female"),
+        ElevenLabsVoice(id: "verse", name: "Verse", description: "Dynamic, expressive cadence — ideal for Rhyming & Noir personas", category: "openai", accent: "American", gender: "Male")
     ]
 
     /// Parses a Kokoro voice ID (e.g. `af_heart`, `bm_george`, `am_michael`) into a labeled voice card.

@@ -1655,4 +1655,56 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertTrue(hostHTML.contains("class=\"host-desk-grid\""))
         XCTAssertTrue(hostHTML.contains("class=\"mini-board-grid\""))
     }
+
+    func testOpenAIAudioTTSConfigCacheIsolationAndResponseParsing() throws {
+        let dir = FileManager.default.temporaryDirectory
+        let openAICfg = TTSConfig(
+            provider: .openAI,
+            apiKey: "sk-test",
+            voiceId: "cedar",
+            modelId: "gpt-audio-mini",
+            stability: 0.5,
+            similarityBoost: 0.75,
+            style: 0.0,
+            styleInstructions: "Warm, poised quizmaster",
+            cacheDirectory: dir
+        )
+        let pirateCfg = TTSConfig(
+            provider: .openAI,
+            apiKey: "sk-test",
+            voiceId: "cedar",
+            modelId: "gpt-audio-mini",
+            stability: 0.5,
+            similarityBoost: 0.75,
+            style: 0.0,
+            styleInstructions: "Cultured pirate captain",
+            cacheDirectory: dir
+        )
+        let elevenCfg = TTSConfig(
+            provider: .elevenLabs,
+            apiKey: "el-test",
+            voiceId: "cedar",
+            modelId: "gpt-audio-mini",
+            stability: 0.5,
+            similarityBoost: 0.75,
+            style: 0.0,
+            cacheDirectory: dir
+        )
+
+        XCTAssertTrue(openAICfg.isConfigured)
+        XCTAssertEqual(ElevenLabsVoice.openAIPresets.count, 10)
+        XCTAssertEqual(ElevenLabsVoice.openAIPresets.first?.id, "cedar")
+
+        // Changing provider or host personality style must produce a distinct cache hash
+        let h1 = ElevenLabsService.cacheHash(text: "Welcome to Peril!", config: openAICfg)
+        let h2 = ElevenLabsService.cacheHash(text: "Welcome to Peril!", config: pirateCfg)
+        let h3 = ElevenLabsService.cacheHash(text: "Welcome to Peril!", config: elevenCfg)
+        XCTAssertNotEqual(h1, h2)
+        XCTAssertNotEqual(h1, h3)
+
+        // Base64 audio extraction from Chat Completions audio response
+        let sampleAudio = Data([0x49, 0x44, 0x33, 0x03, 0x00, 0x01, 0x02])
+        let mockResp = Data(#"{"choices":[{"message":{"audio":{"id":"aud_1","data":"\#(sampleAudio.base64EncodedString())","transcript":"Welcome to Peril!"}}}]}"#.utf8)
+        XCTAssertEqual(try ElevenLabsService.parseOpenAIAudioData(from: mockResp), sampleAudio)
+    }
 }

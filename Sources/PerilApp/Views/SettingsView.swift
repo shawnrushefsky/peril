@@ -146,7 +146,7 @@ public struct SettingsView: View {
                 }
             }
 
-            Section("Host Voice Engine (ElevenLabs / Kokoro Local / macOS)") {
+            Section("Host Voice Engine (ElevenLabs / OpenAI Audio / Kokoro Local / macOS)") {
                 Toggle("Enable Spoken Host Voice", isOn: $settings.hostVoiceEnabled)
 
                 Picker("TTS Provider", selection: $settings.ttsProvider) {
@@ -156,7 +156,30 @@ public struct SettingsView: View {
                 }
                 .pickerStyle(.segmented)
 
-                if settings.ttsProvider == .kokoro {
+                if settings.ttsProvider == .openAI {
+                    HStack {
+                        SecureField("OpenAI API Key (sk-...)", text: $settings.openAIAPIKey)
+                            .textFieldStyle(.roundedBorder)
+                        Link("Get Key ↗", destination: LLMProviderKind.openai.apiKeyURL)
+                            .font(.callout.bold())
+                    }
+
+                    Picker("OpenAI Audio Voice", selection: $settings.openAITTSVoiceId) {
+                        ForEach(ElevenLabsVoice.openAIPresets) { v in
+                            Text("\(v.name) — \(v.description)").tag(v.id)
+                        }
+                    }
+
+                    Picker("OpenAI Audio Model", selection: $settings.openAITTSModel) {
+                        Text("gpt-audio-mini (Fast — Recommended)").tag("gpt-audio-mini")
+                        Text("gpt-audio-1.5 (Highest Fidelity)").tag("gpt-audio-1.5")
+                    }
+
+                    Text("Uses OpenAI's audio-native Chat Completions models steered by your host personality and cached on disk. Requires a standard OpenAI API key (`sk-...`).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if settings.ttsProvider == .kokoro {
                     HStack {
                         TextField("Kokoro Server URL", text: $settings.kokoroBaseURL)
                             .textFieldStyle(.roundedBorder)
@@ -971,16 +994,7 @@ public struct SettingsView: View {
         voiceStatus = "Preparing \(settings.hostName)'s intro..."
         let profile = settings.activeHostProfile
         let llmCfg = settings.makeActiveLLMConfig()
-        let ttsCfg = TTSConfig(
-            apiKey: settings.elevenLabsAPIKey,
-            voiceId: settings.elevenLabsVoiceId,
-            modelId: settings.elevenLabsModelId,
-            stability: settings.voiceStability,
-            similarityBoost: settings.voiceSimilarityBoost,
-            style: settings.voiceStyle,
-            speed: settings.voiceSpeed,
-            cacheDirectory: settings.audioCacheDirectory
-        )
+        let ttsCfg = settings.makeActiveTTSConfig()
         Task {
             let line = await judgeService.generateHostIntro(
                 hostProfile: profile,

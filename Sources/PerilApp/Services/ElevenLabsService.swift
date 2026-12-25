@@ -12,6 +12,7 @@ public struct TTSConfig: Sendable {
     public let style: Double
     public let speed: Double
     public let baseURL: String
+    public let styleInstructions: String
     public let cacheDirectory: URL
 
     public init(
@@ -24,6 +25,7 @@ public struct TTSConfig: Sendable {
         style: Double,
         speed: Double = 1.0,
         baseURL: String = "",
+        styleInstructions: String = "",
         cacheDirectory: URL
     ) {
         self.provider = provider
@@ -33,6 +35,8 @@ public struct TTSConfig: Sendable {
         switch provider {
         case .elevenLabs:
             self.modelId = trimmedModel.isEmpty ? "eleven_flash_v2_5" : trimmedModel
+        case .openAI:
+            self.modelId = trimmedModel.isEmpty ? "gpt-audio-mini" : trimmedModel
         case .kokoro:
             self.modelId = trimmedModel.isEmpty ? "kokoro" : trimmedModel
         case .system:
@@ -43,12 +47,13 @@ public struct TTSConfig: Sendable {
         self.style = style
         self.speed = min(1.35, max(0.85, speed))
         self.baseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.styleInstructions = styleInstructions.trimmingCharacters(in: .whitespacesAndNewlines)
         self.cacheDirectory = cacheDirectory
     }
 
     public var isConfigured: Bool {
         switch provider {
-        case .elevenLabs:
+        case .elevenLabs, .openAI:
             return !apiKey.isEmpty && !voiceId.isEmpty
         case .kokoro:
             return !baseURL.isEmpty && !voiceId.isEmpty
@@ -97,11 +102,32 @@ public final class ElevenLabsService: Sendable {
         switch config.provider {
         case .kokoro:
             key = "kokoro|\(config.voiceId)|\(config.modelId)|\(norm)"
+        case .openAI:
+            key = "openai|\(config.voiceId)|\(config.modelId)|\(config.styleInstructions.lowercased())|\(norm)"
         case .elevenLabs, .system:
             key = "\(config.voiceId)|\(config.modelId)|\(String(format: "%.2f", config.stability))|\(String(format: "%.2f", config.similarityBoost))|\(String(format: "%.2f", config.style))|\(norm)"
         }
         let digest = SHA256.hash(data: Data(key.utf8))
         return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Extracts base64-encoded audio bytes from OpenAI Chat Completions audio output (`choices[0].message.audio.data`).
+    public static func parseOpenAIAudioData(from responseData: Data) throws -> Data {
+        guard let root = try JSONSerialization.jsonObject(with: responseData) as? [String: Any] else {
+            throw LLMError.invalidResponse("Non-JSON response from OpenAI Audio")
+        }
+        if let err = root["error"] as? [String: Any], let msg = err["message"] as? String {
+            throw LLMError.invalidResponse(msg)
+        }
+        guard let choices = root["choices"] as? [[String: Any]],
+              let message = choices.first?["message"] as? [String: Any],
+              let audioObj = message["audio"] as? [String: Any],
+              let b64 = audioObj["data"] as? String,
+              let decoded = Data(base64Encoded: b64),
+              !decoded.isEmpty else {
+            throw LLMError.invalidResponse("OpenAI response did not include audio bytes (choices[0].message.audio.data).")
+        }
+        return decoded
     }
 
     /// Resolves any Kokoro base URL (`http://127.0.0.1:8880`, `.../v1`, or full `.../v1/audio/speech`)
@@ -270,6 +296,50 @@ public final class ElevenLabsService: Sendable {
                     throw LLMError.httpError(http.statusCode, body.isEmpty ? "Kokoro server error" : body)
                 }
                 data = respData
+
+            case .openAI:
+                let url = URL(string: "https://api.openai.com/v1/chat/completions")!
+                let styleCue = config.styleInstructions.isEmpty
+                    ? "Warm, poised, crisp television quiz-show host."
+                    : config.styleInstructions
+                let systemPrompt = "You are a studio voice narrator for a classic television quiz show. Read ONLY the exact user text verbatim — never add greetings, commentary, or extra words, and never omit or paraphrase anything. Delivery style: \(styleCue)"
+
+                func requestOpenAIAudio(format: String) async throws -> (Data, HTTPURLResponse) {
+                    let payload: [String: Any] = [
+                        "model": config.modelId,
+                        "modalities": ["text", "audio"],
+                        "audio": [
+                            "voice": config.voiceId.lowercased(),
+                            "format": format
+                        ],
+                        "messages": [
+                            ["role": "system", "content": systemPrompt],
+                            ["role": "user", "content": normText]
+                        ]
+                    ]
+                    var req = URLRequest(url: url)
+                    req.httpMethod = "POST"
+                    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                    req.setValue("Bearer \(config.apiKey)", forHTTPHeaderField: "Authorization")
+                    req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+                    req.timeoutInterval = 30
+                    let (respData, resp) = try await sessionRef.data(for: req)
+                    guard let http = resp as? HTTPURLResponse else {
+                        throw LLMError.invalidResponse("No HTTP response from OpenAI Audio")
+                    }
+                    return (respData, http)
+                }
+
+                var (respData, http) = try await requestOpenAIAudio(format: "mp3")
+                // Some audio snapshots prefer `wav` over `mp3` — retry once seamlessly (AVAudioPlayer plays both!).
+                if http.statusCode == 400 {
+                    (respData, http) = try await requestOpenAIAudio(format: "wav")
+                }
+                guard (200..<300).contains(http.statusCode) else {
+                    let body = String(data: respData, encoding: .utf8) ?? ""
+                    throw LLMError.httpError(http.statusCode, body.isEmpty ? "OpenAI Audio error" : body)
+                }
+                data = try Self.parseOpenAIAudioData(from: respData)
 
             case .elevenLabs:
                 let encodedVoice = config.voiceId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? config.voiceId

@@ -33,6 +33,8 @@ private struct PersistedSettings: Codable {
     var elevenLabsAPIKey: String?
     var elevenLabsVoiceId: String?
     var elevenLabsModelId: String?
+    var openAITTSVoiceId: String?
+    var openAITTSModel: String?
     var kokoroBaseURL: String?
     var kokoroVoiceId: String?
     var kokoroModel: String?
@@ -99,11 +101,13 @@ public final class SettingsStore: ObservableObject {
     @Published public var customSTTModel: String { didSet { save() } }
     @Published public var customSTTAuthStyle: CustomAuthHeaderStyle { didSet { save() } }
 
-    // MARK: - Host Voice TTS Settings (ElevenLabs / Kokoro Local / macOS)
+    // MARK: - Host Voice TTS Settings (ElevenLabs / OpenAI Audio / Kokoro Local / macOS)
     @Published public var ttsProvider: TTSProviderKind { didSet { save() } }
     @Published public var elevenLabsAPIKey: String { didSet { save() } }
     @Published public var elevenLabsVoiceId: String { didSet { save() } }
     @Published public var elevenLabsModelId: String { didSet { save() } }
+    @Published public var openAITTSVoiceId: String { didSet { save() } }
+    @Published public var openAITTSModel: String { didSet { save() } }
     @Published public var kokoroBaseURL: String { didSet { save() } }
     @Published public var kokoroVoiceId: String { didSet { save() } }
     @Published public var kokoroModel: String { didSet { save() } }
@@ -222,6 +226,8 @@ public final class SettingsStore: ObservableObject {
         self.elevenLabsAPIKey = str(disk?.elevenLabsAPIKey, "peril.elevenLabsAPIKey", env["ELEVENLABS_API_KEY"] ?? "")
         self.elevenLabsVoiceId = str(disk?.elevenLabsVoiceId, "peril.elevenLabsVoiceId", ElevenLabsVoice.recommendedPresets[2].id)
         self.elevenLabsModelId = str(disk?.elevenLabsModelId, "peril.elevenLabsModelId", "eleven_flash_v2_5")
+        self.openAITTSVoiceId = str(disk?.openAITTSVoiceId, "peril.openAITTSVoiceId", "cedar")
+        self.openAITTSModel = str(disk?.openAITTSModel, "peril.openAITTSModel", "gpt-audio-mini")
         self.kokoroBaseURL = str(disk?.kokoroBaseURL, "peril.kokoroBaseURL", env["KOKORO_BASE_URL"] ?? "http://127.0.0.1:8880")
         self.kokoroVoiceId = str(disk?.kokoroVoiceId, "peril.kokoroVoiceId", "am_michael")
         self.kokoroModel = str(disk?.kokoroModel, "peril.kokoroModel", "kokoro")
@@ -324,6 +330,8 @@ public final class SettingsStore: ObservableObject {
             elevenLabsAPIKey: elevenLabsAPIKey,
             elevenLabsVoiceId: elevenLabsVoiceId,
             elevenLabsModelId: elevenLabsModelId,
+            openAITTSVoiceId: openAITTSVoiceId,
+            openAITTSModel: openAITTSModel,
             kokoroBaseURL: kokoroBaseURL,
             kokoroVoiceId: kokoroVoiceId,
             kokoroModel: kokoroModel,
@@ -458,6 +466,10 @@ public final class SettingsStore: ObservableObject {
         !elevenLabsAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    public var hasOpenAIAPIKey: Bool {
+        !openAIAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     public var hasConfiguredTTS: Bool {
         makeActiveTTSConfig().isConfigured
     }
@@ -465,6 +477,7 @@ public final class SettingsStore: ObservableObject {
     public var activeTTSBadgeLabel: String {
         switch ttsProvider {
         case .kokoro: return "Kokoro"
+        case .openAI: return hasOpenAIAPIKey ? "OpenAI" : "macOS"
         case .elevenLabs: return hasElevenLabsKey ? "11Labs" : "macOS"
         case .system: return "macOS"
         }
@@ -472,6 +485,20 @@ public final class SettingsStore: ObservableObject {
 
     public func makeActiveTTSConfig(overrideVoiceId: String? = nil) -> TTSConfig {
         switch ttsProvider {
+        case .openAI:
+            return TTSConfig(
+                provider: .openAI,
+                apiKey: openAIAPIKey,
+                voiceId: overrideVoiceId ?? openAITTSVoiceId,
+                modelId: openAITTSModel,
+                stability: 0.5,
+                similarityBoost: 0.75,
+                style: 0.0,
+                speed: voiceSpeed,
+                baseURL: "",
+                styleInstructions: hostPersonality,
+                cacheDirectory: audioCacheDirectory
+            )
         case .kokoro:
             return TTSConfig(
                 provider: .kokoro,

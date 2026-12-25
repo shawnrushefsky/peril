@@ -24,6 +24,7 @@ public struct HostStudioView: View {
     private let elevenLabs = ElevenLabsService()
     private let judgeService = JudgeService()
     private let elevenLabsKeysURL = URL(string: "https://elevenlabs.io/app/developers/api-keys")!
+    private let openAIKeysURL = URL(string: "https://platform.openai.com/api-keys")!
 
     private let flavorChips: [(label: String, snippet: String)] = [
         ("+ Trivia tidbits", "Share brief 1-phrase trivia tidbits on right answers."),
@@ -59,7 +60,7 @@ public struct HostStudioView: View {
                                 .font(.system(size: 20, weight: .black, design: .rounded))
                                 .tracking(1.6)
                                 .foregroundStyle(StudioPalette.goldGradient)
-                            Text("Audition ElevenLabs or local Kokoro voices side-by-side while shaping your host's identity & Jeopardy personality.")
+                            Text("Audition ElevenLabs, OpenAI Audio, or local Kokoro voices side-by-side while shaping your host's identity & Jeopardy personality.")
                                 .font(.caption)
                                 .foregroundStyle(StudioPalette.softText.opacity(0.85))
                         }
@@ -125,10 +126,11 @@ public struct HostStudioView: View {
                     .help("Enable Spoken Host Voice")
             }
 
-            // Voice Engine Switcher (ElevenLabs Cloud / Kokoro Local / macOS)
+            // Voice Engine Switcher (ElevenLabs / OpenAI Audio / Kokoro Local / macOS)
             Picker("Voice Engine", selection: $settings.ttsProvider) {
-                Text("ElevenLabs").tag(TTSProviderKind.elevenLabs)
-                Text("Kokoro Local").tag(TTSProviderKind.kokoro)
+                Text("11Labs").tag(TTSProviderKind.elevenLabs)
+                Text("OpenAI").tag(TTSProviderKind.openAI)
+                Text("Kokoro").tag(TTSProviderKind.kokoro)
                 Text("macOS").tag(TTSProviderKind.system)
             }
             .pickerStyle(.segmented)
@@ -161,6 +163,34 @@ public struct HostStudioView: View {
                     .controlSize(.small)
                     .disabled(!settings.hasElevenLabsKey || isFetchingVoices)
                     .help("Load all voices (with free audio previews) from your ElevenLabs account")
+                }
+            } else if settings.ttsProvider == .openAI {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(settings.hasOpenAIAPIKey ? Color.green : Color.orange)
+                            .frame(width: 8, height: 8)
+                        Text(settings.hasOpenAIAPIKey ? "OpenAI API Key Ready" : "OpenAI API Key Needed")
+                            .font(.caption.bold())
+                        Spacer()
+                        Link("Get Key ↗", destination: openAIKeysURL)
+                            .font(.caption.bold())
+                    }
+                    SecureField("OpenAI API Key (sk-...)", text: $settings.openAIAPIKey)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                    Picker("Audio Model", selection: $settings.openAITTSModel) {
+                        Text("gpt-audio-mini (Fast — Recommended)").tag("gpt-audio-mini")
+                        Text("gpt-audio-1.5 (Highest Fidelity)").tag("gpt-audio-1.5")
+                    }
+                    .controlSize(.small)
+                    Text("Expressive audio-native OpenAI voices steered by your host personality & cached on disk. (Requires an OpenAI API key; Sign in with ChatGPT OAuth is text-only.)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    TextField("Filter OpenAI voices (Cedar, Marin, British...)", text: $searchText)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
                 }
             } else if settings.ttsProvider == .kokoro {
                 // Kokoro Local Server status + URL + quick presets
@@ -300,6 +330,23 @@ public struct HostStudioView: View {
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                    } else if settings.ttsProvider == .openAI {
+                        HStack {
+                            Text("Voice").font(.caption).foregroundStyle(.secondary)
+                            TextField("cedar", text: $settings.openAITTSVoiceId)
+                                .textFieldStyle(.roundedBorder)
+                                .controlSize(.small)
+                        }
+                        HStack {
+                            Text("Model").font(.caption).foregroundStyle(.secondary)
+                            TextField("gpt-audio-mini", text: $settings.openAITTSModel)
+                                .textFieldStyle(.roundedBorder)
+                                .controlSize(.small)
+                        }
+                        Text("Uses OpenAI Chat Completions audio output steered by your Host Personality above — cached permanently by voice + persona + clue.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     } else if settings.ttsProvider == .elevenLabs {
                         HStack {
                             Text("Voice ID").font(.caption).foregroundStyle(.secondary)
@@ -341,13 +388,20 @@ public struct HostStudioView: View {
     }
 
     private var activeVoiceId: String {
-        settings.ttsProvider == .kokoro ? settings.kokoroVoiceId : settings.elevenLabsVoiceId
+        switch settings.ttsProvider {
+        case .kokoro: return settings.kokoroVoiceId
+        case .openAI: return settings.openAITTSVoiceId
+        case .elevenLabs, .system: return settings.elevenLabsVoiceId
+        }
     }
 
     private func selectVoiceId(_ id: String) {
-        if settings.ttsProvider == .kokoro {
+        switch settings.ttsProvider {
+        case .kokoro:
             settings.kokoroVoiceId = id
-        } else {
+        case .openAI:
+            settings.openAITTSVoiceId = id
+        case .elevenLabs, .system:
             settings.elevenLabsVoiceId = id
         }
     }
@@ -616,6 +670,18 @@ public struct HostStudioView: View {
         var seen = Set<String>()
         let fetchedById = Dictionary(uniqueKeysWithValues: fetchedVoices.map { ($0.id, $0) })
 
+        if settings.ttsProvider == .openAI {
+            let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !q.isEmpty else { return ElevenLabsVoice.openAIPresets }
+            return ElevenLabsVoice.openAIPresets.filter {
+                $0.name.lowercased().contains(q)
+                || $0.id.lowercased().contains(q)
+                || $0.description.lowercased().contains(q)
+                || ($0.accent?.lowercased().contains(q) ?? false)
+                || ($0.gender?.lowercased().contains(q) ?? false)
+            }
+        }
+
         if settings.ttsProvider == .kokoro {
             var merged: [ElevenLabsVoice] = []
             var seen = Set<String>()
@@ -676,10 +742,17 @@ public struct HostStudioView: View {
             return "macOS System Voice"
         }
         if let found = displayedVoices.first(where: { $0.id == activeVoiceId }) {
-            return settings.ttsProvider == .kokoro ? "\(found.name) (Kokoro Local)" : found.name
+            switch settings.ttsProvider {
+            case .kokoro: return "\(found.name) (Kokoro Local)"
+            case .openAI: return "\(found.name) (OpenAI Audio)"
+            case .elevenLabs, .system: return found.name
+            }
         }
         if settings.ttsProvider == .kokoro {
             return "\(settings.kokoroVoiceId) (Kokoro Local)"
+        }
+        if settings.ttsProvider == .openAI {
+            return settings.hasOpenAIAPIKey ? "\(settings.openAITTSVoiceId.capitalized) (OpenAI Audio)" : "macOS System Voice (Fallback)"
         }
         return settings.hasElevenLabsKey ? settings.elevenLabsVoiceId : "macOS System Voice (Fallback)"
     }
