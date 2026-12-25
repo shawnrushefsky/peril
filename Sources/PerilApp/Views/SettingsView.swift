@@ -446,11 +446,21 @@ public struct SettingsView: View {
                                 }
                             }
                             if let authStatus = chatGPTAuthStatus {
-                                Text(authStatus)
-                                    .font(.caption.bold())
-                                    .foregroundStyle(chatGPTAuthIsError ? Color.orange : StudioPalette.goldBright)
-                                    .textSelection(.enabled)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                HStack(alignment: .top, spacing: 8) {
+                                    Text(authStatus)
+                                        .font(.caption.bold())
+                                        .foregroundStyle(chatGPTAuthIsError ? Color.orange : StudioPalette.goldBright)
+                                        .textSelection(.enabled)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    if chatGPTAuthIsError {
+                                        Button("Copy") {
+                                            NSPasteboard.general.clearContents()
+                                            NSPasteboard.general.setString(authStatus, forType: .string)
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                    }
+                                }
                             }
                             Text("Opens your browser to connect your ChatGPT Plus, Pro, Go, or Business plan directly — zero API key setup. You can set a weekly app usage cap in ChatGPT Settings. (Powers LLM judging & board generation; use Apple Speech for STT and Kokoro, macOS, or ElevenLabs for host voice.)")
                                 .font(.caption)

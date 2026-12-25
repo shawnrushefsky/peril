@@ -101,7 +101,9 @@ public enum ChatGPTOAuthError: LocalizedError, Sendable {
         case .missingAuthorizationCode:
             return "ChatGPT callback did not include an authorization code."
         case .tokenExchangeFailed(let code, let detail):
-            return "ChatGPT token exchange failed (\(code)): \(detail.prefix(260))"
+            return code > 0
+                ? "ChatGPT token exchange failed (HTTP \(code)): \(detail)"
+                : "ChatGPT token exchange failed: \(detail)"
         case .notSignedIn:
             return "Not signed in to ChatGPT. Open Settings → AI Judge & STT → ChatGPT and click Sign in with ChatGPT."
         case .missingRefreshToken:
@@ -192,25 +194,35 @@ public final class ChatGPTOAuthService: Sendable {
         let isFirstRegistration = trimmedClient.isEmpty || trimmedClient == dynamicClientId
         let effectiveClientId = isFirstRegistration ? dynamicClientId : trimmedClient
 
-        var items: [URLQueryItem] = [
-            URLQueryItem(name: "response_type", value: "code"),
-            URLQueryItem(name: "client_id", value: effectiveClientId),
-            URLQueryItem(name: "ext_agent_host_id", value: hostId),
-            URLQueryItem(name: "redirect_uri", value: redirectURI),
-            URLQueryItem(name: "scope", value: defaultScopes),
-            URLQueryItem(name: "resource", value: apiResource),
-            URLQueryItem(name: "code_challenge", value: codeChallenge),
-            URLQueryItem(name: "code_challenge_method", value: "S256"),
-            URLQueryItem(name: "state", value: state),
-            URLQueryItem(name: "nonce", value: nonce)
+        var pairs: [(String, String)] = [
+            ("response_type", "code"),
+            ("client_id", effectiveClientId),
+            ("ext_agent_host_id", hostId),
+            ("redirect_uri", redirectURI),
+            ("scope", defaultScopes),
+            ("resource", apiResource),
+            ("code_challenge", codeChallenge),
+            ("code_challenge_method", "S256"),
+            ("state", state),
+            ("nonce", nonce)
         ]
         if isFirstRegistration {
-            items.insert(URLQueryItem(name: "agent_name_hint", value: appName), at: 2)
+            pairs.insert(("agent_name_hint", appName), at: 2)
         }
 
         var components = URLComponents(string: authorizationEndpoint) ?? URLComponents(string: authorizeEndpoint)!
-        components.queryItems = items
+        components.percentEncodedQuery = percentEncodedFormString(pairs)
         return components.url!
+    }
+
+    public static func percentEncodedFormString(_ params: [(String, String)]) -> String {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        return params.map { key, value in
+            let k = key.addingPercentEncoding(withAllowedCharacters: allowed) ?? key
+            let v = value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+            return "\(k)=\(v)"
+        }.joined(separator: "&")
     }
 
     /// Resolves the dynamically issued `oaiapp_...` client ID from callback query parameters (falling back to existing or dynamic).
@@ -240,14 +252,7 @@ public final class ChatGPTOAuthService: Sendable {
     }
 
     public static func formURLEncodedBody(_ params: [(String, String)]) -> Data {
-        var allowed = CharacterSet.alphanumerics
-        allowed.insert(charactersIn: "-._~")
-        let joined = params.map { key, value in
-            let k = key.addingPercentEncoding(withAllowedCharacters: allowed) ?? key
-            let v = value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
-            return "\(k)=\(v)"
-        }.joined(separator: "&")
-        return Data(joined.utf8)
+        Data(percentEncodedFormString(params).utf8)
     }
 
     /// Parses the HTTP request target line (e.g. `GET /callback?code=abc&state=xyz HTTP/1.1`) into path + query params.
@@ -378,17 +383,29 @@ public final class ChatGPTOAuthService: Sendable {
             return session
         } catch {
             let keyList = callbackParams.keys.sorted().joined(separator: ", ")
-            let detail = "\(error.localizedDescription) [client_id=\(issuedClientId.prefix(16)), callback_keys=\(keyList)]"
+            let scopeNote = callbackParams["scope"].map { ", scope=\($0)" } ?? ""
+            let diag = "[endpoint=\(endpoints.tokenEndpoint), client_id=\(issuedClientId.prefix(16)), redirect_uri=\(redirectURI), code_len=\(code.count), keys=\(keyList)\(scopeNote)]"
+            let fullMessage: String
+            let finalError: Error
+            if case ChatGPTOAuthError.tokenExchangeFailed(let status, let detail) = error {
+                let merged = "\(detail) \(diag)"
+                fullMessage = "HTTP \(status): \(merged)"
+                finalError = ChatGPTOAuthError.tokenExchangeFailed(status, merged)
+            } else {
+                let merged = "\(error.localizedDescription) \(diag)"
+                fullMessage = merged
+                finalError = ChatGPTOAuthError.tokenExchangeFailed(0, merged)
+            }
             callback.respond(
                 false,
                 "Token Exchange Failed",
-                "PERIL! received the browser redirect, but OpenAI rejected the token exchange: \(error.localizedDescription)"
+                "PERIL! received the browser redirect, but OpenAI rejected the token exchange: \(fullMessage)"
             )
             try? await Task.sleep(for: .milliseconds(250))
             await MainActor.run {
                 NSApplication.shared.activate(ignoringOtherApps: true)
             }
-            throw ChatGPTOAuthError.tokenExchangeFailed(0, detail)
+            throw finalError
         }
     }
 
@@ -417,34 +434,18 @@ public final class ChatGPTOAuthService: Sendable {
                 body: Self.formURLEncodedBody(primaryParams),
                 tokenEndpoint: tokenEndpoint
             )
-        } catch ChatGPTOAuthError.tokenExchangeFailed(let status, let detail) where status == 400 || status == 401 {
-            // Smart fallback ladder for OpenAI token endpoint nuances (e.g. omitting `resource` or passing `ext_agent_host_id` or fallback endpoint path)
-            var fallbackAttempts: [([(String, String)], String)] = []
-            if detail.lowercased().contains("ext_agent_host_id") {
-                var withHost = primaryParams
-                withHost.append(("ext_agent_host_id", hostId))
-                fallbackAttempts.append((withHost, tokenEndpoint))
-            }
+        } catch ChatGPTOAuthError.tokenExchangeFailed(let status, let detail) where status == 400 && detail.lowercased().contains("invalid_request") {
+            // Only retry without `resource` if OpenAI explicitly returned `invalid_request` (never on `invalid_grant`,
+            // because authorization codes are single-use — and NEVER overwrite the primary endpoint's error!).
             let withoutResource = primaryParams.filter { $0.0 != "resource" }
-            fallbackAttempts.append((withoutResource, tokenEndpoint))
-            if tokenEndpoint != "https://auth.openai.com/oauth/token" {
-                fallbackAttempts.append((primaryParams, "https://auth.openai.com/oauth/token"))
+            do {
+                tokenPayload = try await postTokenRequest(
+                    body: Self.formURLEncodedBody(withoutResource),
+                    tokenEndpoint: tokenEndpoint
+                )
+            } catch {
+                throw ChatGPTOAuthError.tokenExchangeFailed(status, detail)
             }
-
-            var lastError: Error = ChatGPTOAuthError.tokenExchangeFailed(status, detail)
-            var succeeded: TokenResponsePayload? = nil
-            for (params, ep) in fallbackAttempts {
-                do {
-                    succeeded = try await postTokenRequest(body: Self.formURLEncodedBody(params), tokenEndpoint: ep)
-                    break
-                } catch {
-                    lastError = error
-                }
-            }
-            guard let finalPayload = succeeded else {
-                throw lastError
-            }
-            tokenPayload = finalPayload
         }
 
         let finalClientId = (tokenPayload.clientId?.isEmpty == false ? tokenPayload.clientId! : clientId)
@@ -550,16 +551,19 @@ public final class ChatGPTOAuthService: Sendable {
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("Peril/1.0 (macOS)", forHTTPHeaderField: "User-Agent")
         request.httpBody = body
         request.timeoutInterval = 20
 
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
-            throw ChatGPTOAuthError.tokenExchangeFailed(0, "No HTTP response")
+            throw ChatGPTOAuthError.tokenExchangeFailed(0, "No HTTP response from \(tokenEndpoint)")
         }
         guard (200..<300).contains(http.statusCode) else {
-            let text = String(data: data, encoding: .utf8) ?? ""
-            throw ChatGPTOAuthError.tokenExchangeFailed(http.statusCode, text)
+            let text = (String(data: data, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let reqId = http.value(forHTTPHeaderField: "x-request-id") ?? http.value(forHTTPHeaderField: "cf-ray")
+            let suffix = reqId.map { " (req_id=\($0))" } ?? ""
+            throw ChatGPTOAuthError.tokenExchangeFailed(http.statusCode, "\(text)\(suffix)")
         }
         return try TokenResponsePayload.parse(data: data)
     }

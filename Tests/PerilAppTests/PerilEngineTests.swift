@@ -1553,6 +1553,9 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertEqual(firstItems["resource"], "https://api.openai.com/v1")
         XCTAssertTrue(firstItems["scope"]?.contains("chatgpt.tokens.use.direct") == true)
         XCTAssertTrue(firstItems["scope"]?.contains("offline_access") == true)
+        XCTAssertTrue(firstURL.absoluteString.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Fcallback"))
+        XCTAssertTrue(firstURL.absoluteString.contains("resource=https%3A%2F%2Fapi.openai.com%2Fv1"))
+        XCTAssertTrue(firstURL.absoluteString.contains("ext_agent_host_id=urn%3Auuid%3A11111111-2222-3333-4444-555555555555"))
 
         let reauthURL = ChatGPTOAuthService.buildAuthorizeURL(
             existingClientId: "oaiapp_abc123",
