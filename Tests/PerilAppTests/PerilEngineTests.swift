@@ -2025,10 +2025,14 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertFalse(mgr.areModelsDownloaded)
         XCTAssertFalse(mgr.isRuntimeInstalled)
 
-        // 5. Embedded Python server script contains OpenAI routes, voice blending, and parent-PID watchdog,
-        //    and compiles cleanly with python3 -m py_compile!
+        // 5. Embedded Python server script contains OpenAI routes, chunked PCM streaming, voice blending,
+        //    and parent-PID watchdog, and compiles cleanly with python3 -m py_compile!
         let script = KokoroRuntimeManager.embeddedServerScript
         XCTAssertTrue(script.contains("/v1/audio/speech"))
+        XCTAssertTrue(script.contains("/v1/audio/speech/stream"))
+        XCTAssertTrue(script.contains("create_stream"))
+        XCTAssertTrue(script.contains("Transfer-Encoding"))
+        XCTAssertTrue(script.contains("split_stream_segments"))
         XCTAssertTrue(script.contains("/v1/audio/voices"))
         XCTAssertTrue(script.contains("/health"))
         XCTAssertTrue(script.contains("start_parent_watchdog"))
@@ -2045,6 +2049,28 @@ final class PerilEngineTests: XCTestCase {
 
         // 6. Kokoro primary model uses compact FP16 weights (~169 MB) for fast download
         XCTAssertTrue(KokoroRuntimeManager.modelPrimaryURL.absoluteString.hasSuffix("kokoro-v1.0.fp16.onnx"))
+
+        // 7. Kokoro streaming endpoint normalization & PCM16-to-WAV header wrapper
+        XCTAssertEqual(
+            ElevenLabsService.kokoroStreamEndpointURL(from: "http://127.0.0.1:8880")?.absoluteString,
+            "http://127.0.0.1:8880/v1/audio/speech/stream"
+        )
+        XCTAssertEqual(
+            ElevenLabsService.kokoroStreamEndpointURL(from: "http://127.0.0.1:8880/v1")?.absoluteString,
+            "http://127.0.0.1:8880/v1/audio/speech/stream"
+        )
+        XCTAssertEqual(
+            ElevenLabsService.kokoroStreamEndpointURL(from: "http://127.0.0.1:8880/v1/audio/speech")?.absoluteString,
+            "http://127.0.0.1:8880/v1/audio/speech/stream"
+        )
+
+        let pcmSampleBytes = Data([0x00, 0x00, 0xFF, 0x7F, 0x01, 0x80, 0x00, 0x40])
+        let wav = ElevenLabsService.wrapPCM16AsWAV(pcmSampleBytes, sampleRate: 24000, channels: 1)
+        XCTAssertEqual(wav.count, 44 + pcmSampleBytes.count)
+        XCTAssertEqual(String(data: wav.subdata(in: 0..<4), encoding: .ascii), "RIFF")
+        XCTAssertEqual(String(data: wav.subdata(in: 8..<12), encoding: .ascii), "WAVE")
+        XCTAssertEqual(String(data: wav.subdata(in: 36..<40), encoding: .ascii), "data")
+        XCTAssertEqual(wav.subdata(in: 44..<wav.count), pcmSampleBytes)
     }
 
     func testLocalModelDownloadURLsMatchingAndSelectiveTidbitPrompt() throws {

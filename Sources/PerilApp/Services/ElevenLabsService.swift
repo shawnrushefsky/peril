@@ -157,6 +157,55 @@ public final class ElevenLabsService: Sendable {
         return URL(string: "\(trimmed)/v1/audio/voices")
     }
 
+    /// Resolves any Kokoro base URL into Peril's low-latency chunked PCM streaming endpoint (`/v1/audio/speech/stream`).
+    public static func kokoroStreamEndpointURL(from rawBaseURL: String) -> URL? {
+        var trimmed = rawBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.hasSuffix("/") { trimmed.removeLast() }
+        guard !trimmed.isEmpty else { return nil }
+        if let range = trimmed.range(of: "/v1/audio/speech/stream", options: [.caseInsensitive, .anchored, .backwards]) {
+            trimmed = String(trimmed[..<range.lowerBound])
+        } else if let range = trimmed.range(of: "/v1/audio/speech", options: [.caseInsensitive, .anchored, .backwards]) {
+            trimmed = String(trimmed[..<range.lowerBound])
+        } else if trimmed.lowercased().hasSuffix("/v1") {
+            trimmed = String(trimmed.dropLast(3))
+        }
+        return URL(string: "\(trimmed)/v1/audio/speech/stream")
+    }
+
+    /// Wraps raw signed 16-bit little-endian PCM audio bytes in a standard 44-byte RIFF/WAVE header
+    /// so streamed Kokoro audio can be cached cleanly on disk and served to `/tv` clients.
+    public static func wrapPCM16AsWAV(_ pcm16Data: Data, sampleRate: Int = 24000, channels: Int = 1) -> Data {
+        let safeRate = UInt32(max(8000, sampleRate))
+        let safeChannels = UInt16(max(1, min(channels, 2)))
+        let bitsPerSample: UInt16 = 16
+        let blockAlign = safeChannels * (bitsPerSample / 8)
+        let byteRate = safeRate * UInt32(blockAlign)
+        let dataSize = UInt32(min(pcm16Data.count, Int(UInt32.max - 36)))
+        let riffSize = UInt32(36) + dataSize
+
+        var wav = Data(capacity: 44 + pcm16Data.count)
+        func appendLE<T: FixedWidthInteger>(_ value: T) {
+            var le = value.littleEndian
+            withUnsafeBytes(of: &le) { wav.append(contentsOf: $0) }
+        }
+
+        wav.append(contentsOf: [0x52, 0x49, 0x46, 0x46]) // "RIFF"
+        appendLE(riffSize)
+        wav.append(contentsOf: [0x57, 0x41, 0x56, 0x45]) // "WAVE"
+        wav.append(contentsOf: [0x66, 0x6D, 0x74, 0x20]) // "fmt "
+        appendLE(UInt32(16))                             // PCM fmt chunk size
+        appendLE(UInt16(1))                              // AudioFormat = 1 (PCM)
+        appendLE(safeChannels)
+        appendLE(safeRate)
+        appendLE(byteRate)
+        appendLE(blockAlign)
+        appendLE(bitsPerSample)
+        wav.append(contentsOf: [0x64, 0x61, 0x74, 0x61]) // "data"
+        appendLE(dataSize)
+        wav.append(pcm16Data)
+        return wav
+    }
+
     /// Probes a local Kokoro server (Kokoro-FastAPI on :8880, MLX-Audio on :8000, etc.)
     /// and returns reachability plus any live voice list exposed at `/v1/audio/voices`.
     public func probeKokoroServer(baseURL: String) async -> (reachable: Bool, voices: [ElevenLabsVoice]) {
@@ -461,10 +510,349 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
 
     private let elevenLabs = ElevenLabsService()
     private var audioPlayer: AVAudioPlayer?
+    private var activeStreamSession: KokoroStreamingSession?
+    private var activeStreamClipHandler: ((String) -> Void)?
     private let speechSynthesizer = AVSpeechSynthesizer()
     private var playbackContinuation: CheckedContinuation<Void, Never>?
     private var speechContinuation: CheckedContinuation<Void, Never>?
     private var prefetchTask: Task<Void, Never>?
+
+    /// Streams raw chunked `pcm_s16le` bytes from Peril's local Kokoro server directly into
+    /// `AVAudioEngine` + `AVAudioPlayerNode` + `AVAudioUnitTimePitch` so speech begins as soon
+    /// as the first sentence/clause synthesizes while simultaneously accumulating the full WAV for caching.
+    private final class KokoroStreamingSession: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        enum Outcome: Sendable {
+            case played
+            case cancelled
+            case fallbackNeeded(String)
+        }
+
+        private let lock = NSLock()
+        private let url: URL
+        private let payload: Data
+        private let onCompleteWAV: @Sendable (Data) -> Void
+        private var currentRate: Float
+
+        private var session: URLSession?
+        private var task: URLSessionDataTask?
+        private var continuation: CheckedContinuation<Outcome, Never>?
+
+        private var engine: AVAudioEngine?
+        private var playerNode: AVAudioPlayerNode?
+        private var timePitch: AVAudioUnitTimePitch?
+        private var audioFormat: AVAudioFormat?
+
+        private var sampleRate: Int = 24000
+        private var channels: Int = 1
+        private var pcmAccumulator = Data()
+        private var leftoverBytes = Data()
+        private var pendingBuffers = 0
+        private var streamFinished = false
+        private var startedAudio = false
+        private var finished = false
+
+        init(
+            url: URL,
+            payload: Data,
+            initialRate: Double,
+            onCompleteWAV: @escaping @Sendable (Data) -> Void
+        ) {
+            self.url = url
+            self.payload = payload
+            self.currentRate = Float(min(1.35, max(0.85, initialRate)))
+            self.onCompleteWAV = onCompleteWAV
+        }
+
+        func run() async -> Outcome {
+            let config = URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest = 30
+            config.timeoutIntervalForResource = 120
+            let sess = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
+            request.httpBody = payload
+            let dataTask = sess.dataTask(with: request)
+
+            lock.withLock {
+                self.session = sess
+                self.task = dataTask
+            }
+
+            return await withTaskCancellationHandler {
+                await withCheckedContinuation { (cont: CheckedContinuation<Outcome, Never>) in
+                    let shouldStart = self.lock.withLock { () -> Bool in
+                        if self.finished { return false }
+                        self.continuation = cont
+                        return true
+                    }
+                    if shouldStart {
+                        dataTask.resume()
+                    } else {
+                        cont.resume(returning: .cancelled)
+                    }
+                }
+            } onCancel: {
+                self.stop()
+            }
+        }
+
+        func setLiveRate(_ speed: Double) {
+            let clamped = Float(min(1.35, max(0.85, speed)))
+            lock.withLock {
+                currentRate = clamped
+                timePitch?.rate = clamped
+            }
+        }
+
+        func stop() {
+            let resources = lock.withLock { () -> (URLSessionDataTask?, URLSession?, AVAudioPlayerNode?, AVAudioEngine?, CheckedContinuation<Outcome, Never>?) in
+                guard !finished else { return (nil, nil, nil, nil, nil) }
+                finished = true
+                let t = task
+                let s = session
+                let p = playerNode
+                let e = engine
+                let c = continuation
+                task = nil
+                session = nil
+                playerNode = nil
+                engine = nil
+                timePitch = nil
+                continuation = nil
+                return (t, s, p, e, c)
+            }
+            resources.0?.cancel()
+            resources.1?.invalidateAndCancel()
+            resources.2?.stop()
+            resources.3?.stop()
+            resources.4?.resume(returning: .cancelled)
+        }
+
+        private func complete(with outcome: Outcome, cancelNetwork: Bool) {
+            let resources = lock.withLock { () -> (URLSessionDataTask?, URLSession?, AVAudioPlayerNode?, AVAudioEngine?, CheckedContinuation<Outcome, Never>?) in
+                guard !finished else { return (nil, nil, nil, nil, nil) }
+                finished = true
+                let t = task
+                let s = session
+                let p = playerNode
+                let e = engine
+                let c = continuation
+                task = nil
+                session = nil
+                playerNode = nil
+                engine = nil
+                timePitch = nil
+                continuation = nil
+                return (t, s, p, e, c)
+            }
+            if cancelNetwork {
+                resources.0?.cancel()
+                resources.1?.invalidateAndCancel()
+            } else {
+                resources.1?.finishTasksAndInvalidate()
+            }
+            resources.2?.stop()
+            resources.3?.stop()
+            resources.4?.resume(returning: outcome)
+        }
+
+        private func handleBufferPlayedBack() {
+            let shouldComplete = lock.withLock { () -> Bool in
+                guard !finished else { return false }
+                pendingBuffers = max(0, pendingBuffers - 1)
+                return streamFinished && pendingBuffers == 0
+            }
+            if shouldComplete {
+                complete(with: .played, cancelNetwork: false)
+            }
+        }
+
+        private func ensureAudioEngineLocked() throws -> (AVAudioPlayerNode, AVAudioFormat) {
+            if let existingPlayer = playerNode, let existingFormat = audioFormat {
+                return (existingPlayer, existingFormat)
+            }
+            guard let format = AVAudioFormat(
+                standardFormatWithSampleRate: Double(sampleRate),
+                channels: AVAudioChannelCount(channels)
+            ) else {
+                throw LLMError.invalidResponse("Unsupported Kokoro PCM audio format (\(sampleRate) Hz, \(channels) ch)")
+            }
+
+            let eng = AVAudioEngine()
+            let player = AVAudioPlayerNode()
+            let pitch = AVAudioUnitTimePitch()
+            pitch.rate = currentRate
+            pitch.pitch = 0
+
+            eng.attach(player)
+            eng.attach(pitch)
+            eng.connect(player, to: pitch, format: format)
+            eng.connect(pitch, to: eng.mainMixerNode, format: format)
+            eng.prepare()
+            try eng.start()
+            player.play()
+
+            self.engine = eng
+            self.playerNode = player
+            self.timePitch = pitch
+            self.audioFormat = format
+            return (player, format)
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            dataTask: URLSessionDataTask,
+            didReceive response: URLResponse,
+            completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+        ) {
+            guard let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  http.value(forHTTPHeaderField: "X-Sample-Format")?.lowercased() == "pcm_s16le" else {
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                completionHandler(.cancel)
+                complete(with: .fallbackNeeded("Streaming endpoint unavailable (HTTP \(code))"), cancelNetwork: true)
+                return
+            }
+
+            let sr = Int(http.value(forHTTPHeaderField: "X-Sample-Rate") ?? "") ?? 24000
+            let ch = Int(http.value(forHTTPHeaderField: "X-Channels") ?? "") ?? 1
+            let shouldAllow = lock.withLock { () -> Bool in
+                guard !finished else { return false }
+                sampleRate = max(8000, sr)
+                channels = max(1, min(ch, 2))
+                return true
+            }
+            completionHandler(shouldAllow ? .allow : .cancel)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            guard !data.isEmpty else { return }
+
+            let schedulePayload: (AVAudioPlayerNode, AVAudioPCMBuffer)?
+            do {
+                schedulePayload = try lock.withLock { () -> (AVAudioPlayerNode, AVAudioPCMBuffer)? in
+                    guard !finished else { return nil }
+
+                    let frameBytes = channels * 2
+                    var combined: Data
+                    if !leftoverBytes.isEmpty {
+                        combined = Data(capacity: leftoverBytes.count + data.count)
+                        combined.append(leftoverBytes)
+                        combined.append(data)
+                        leftoverBytes.removeAll(keepingCapacity: true)
+                    } else {
+                        combined = data
+                    }
+
+                    let remainder = combined.count % frameBytes
+                    if remainder != 0 {
+                        leftoverBytes = Data(combined.suffix(remainder))
+                        combined.removeLast(remainder)
+                    }
+                    guard !combined.isEmpty else { return nil }
+
+                    pcmAccumulator.append(combined)
+
+                    let (player, format) = try ensureAudioEngineLocked()
+                    let frameCount = combined.count / frameBytes
+                    guard frameCount > 0,
+                          let pcmBuffer = AVAudioPCMBuffer(
+                              pcmFormat: format,
+                              frameCapacity: AVAudioFrameCount(frameCount)
+                          ),
+                          let channelData = pcmBuffer.floatChannelData else {
+                        return nil
+                    }
+                    pcmBuffer.frameLength = AVAudioFrameCount(frameCount)
+
+                    let chCount = channels
+                    combined.withUnsafeBytes { rawBuf in
+                        let bytes = rawBuf.bindMemory(to: UInt8.self)
+                        if chCount == 1 {
+                            let dst = channelData[0]
+                            for i in 0..<frameCount {
+                                let lo = UInt16(bytes[i * 2])
+                                let hi = UInt16(bytes[i * 2 + 1]) << 8
+                                let sample = Int16(bitPattern: lo | hi)
+                                dst[i] = Float(sample) / 32768.0
+                            }
+                        } else {
+                            for frame in 0..<frameCount {
+                                for ch in 0..<chCount {
+                                    let idx = (frame * chCount + ch) * 2
+                                    let lo = UInt16(bytes[idx])
+                                    let hi = UInt16(bytes[idx + 1]) << 8
+                                    let sample = Int16(bitPattern: lo | hi)
+                                    channelData[ch][frame] = Float(sample) / 32768.0
+                                }
+                            }
+                        }
+                    }
+
+                    pendingBuffers += 1
+                    startedAudio = true
+                    return (player, pcmBuffer)
+                }
+            } catch {
+                let alreadyStarted = lock.withLock { startedAudio }
+                if !alreadyStarted {
+                    complete(with: .fallbackNeeded(error.localizedDescription), cancelNetwork: true)
+                } else {
+                    complete(with: .played, cancelNetwork: true)
+                }
+                return
+            }
+
+            if let (player, buffer) = schedulePayload {
+                player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+                    self?.handleBufferPlayedBack()
+                }
+            }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            if let error {
+                if (error as NSError).code == NSURLErrorCancelled {
+                    complete(with: .cancelled, cancelNetwork: true)
+                    return
+                }
+                let state = lock.withLock { () -> (finished: Bool, started: Bool, pending: Int) in
+                    if finished { return (true, startedAudio, pendingBuffers) }
+                    streamFinished = true
+                    return (false, startedAudio, pendingBuffers)
+                }
+                guard !state.finished else { return }
+                if !state.started {
+                    complete(with: .fallbackNeeded(error.localizedDescription), cancelNetwork: true)
+                } else if state.pending == 0 {
+                    complete(with: .played, cancelNetwork: false)
+                }
+                return
+            }
+
+            let completionInfo = lock.withLock { () -> (finished: Bool, started: Bool, pending: Int, wav: Data?) in
+                if finished { return (true, startedAudio, pendingBuffers, nil) }
+                streamFinished = true
+                let wav: Data? = pcmAccumulator.isEmpty
+                    ? nil
+                    : ElevenLabsService.wrapPCM16AsWAV(pcmAccumulator, sampleRate: sampleRate, channels: channels)
+                return (false, startedAudio, pendingBuffers, wav)
+            }
+            guard !completionInfo.finished else { return }
+
+            if let wav = completionInfo.wav, completionInfo.started {
+                onCompleteWAV(wav)
+                if completionInfo.pending == 0 {
+                    complete(with: .played, cancelNetwork: false)
+                }
+            } else {
+                complete(with: .fallbackNeeded("Kokoro stream returned no audio"), cancelNetwork: false)
+            }
+        }
+    }
 
     /// Thread-safe cache of recent MP3 clips served at `/audio/<clipId>.mp3` for Chromecast TV view.
     private final class ClipCache: @unchecked Sendable {
@@ -510,6 +898,9 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
     }
 
     public func stop() {
+        activeStreamSession?.stop()
+        activeStreamSession = nil
+        activeStreamClipHandler = nil
         audioPlayer?.stop()
         audioPlayer = nil
         if let cont = playbackContinuation {
@@ -526,8 +917,9 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
         isSpeaking = false
     }
 
-    /// Adjusts the active AVAudioPlayer playback rate live mid-sentence with zero credit cost.
+    /// Adjusts the active audio playback rate live mid-sentence with zero credit cost.
     public func setLivePlaybackRate(_ speed: Double) {
+        activeStreamSession?.setLiveRate(speed)
         let clamped = Float(min(1.35, max(0.85, speed)))
         if let player = audioPlayer, player.isPlaying {
             player.enableRate = true
@@ -543,7 +935,7 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
         await playMP3(data, rate: rate)
     }
 
-    /// Speaks a host line and awaits completion. Returns clipId if ElevenLabs MP3 was generated.
+    /// Speaks a host line and awaits completion. Returns clipId if studio TTS audio was generated.
     @discardableResult
     public func speak(
         _ text: String,
@@ -559,6 +951,60 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
         defer { isSpeaking = false }
 
         if config.isConfigured {
+            // Low-latency chunked streaming path for uncached local Kokoro lines:
+            // starts playback on the very first synthesized sentence/clause while caching the full WAV on disk.
+            if config.provider == .kokoro,
+               !ElevenLabsService.hasCachedAudio(for: clean, config: config),
+               let streamURL = ElevenLabsService.kokoroStreamEndpointURL(from: config.baseURL) {
+                let normText = ElevenLabsService.normalizedText(clean)
+                let cacheURL = ElevenLabsService.cacheURL(for: normText, config: config)
+                let cacheDir = config.cacheDirectory
+                let clipCacheRef = self.clipCache
+                let clipIdBox = ClipIdBox()
+
+                let payloadObj: [String: Any] = [
+                    "model": config.modelId,
+                    "input": normText,
+                    "voice": config.voiceId,
+                    "speed": 1.0
+                ]
+                if let payloadData = try? JSONSerialization.data(withJSONObject: payloadObj) {
+                    self.activeStreamClipHandler = onClipReady
+                    let streamSession = KokoroStreamingSession(
+                        url: streamURL,
+                        payload: payloadData,
+                        initialRate: config.speed
+                    ) { [weak self] wavData in
+                        try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+                        try? wavData.write(to: cacheURL, options: .atomic)
+                        let clipId = clipCacheRef.store(wavData)
+                        clipIdBox.set(clipId)
+                        Task { @MainActor [weak self] in
+                            guard let self else { return }
+                            self.latestClipId = clipId
+                            self.activeStreamClipHandler?(clipId)
+                        }
+                    }
+                    self.activeStreamSession = streamSession
+                    let outcome = await streamSession.run()
+                    if self.activeStreamSession === streamSession {
+                        self.activeStreamSession = nil
+                        self.activeStreamClipHandler = nil
+                    }
+
+                    switch outcome {
+                    case .played:
+                        lastTTSError = nil
+                        return clipIdBox.get()
+                    case .cancelled:
+                        return nil
+                    case .fallbackNeeded:
+                        // External Kokoro server (e.g., Kokoro-FastAPI / MLX-Audio) without /stream — fall back cleanly.
+                        break
+                    }
+                }
+            }
+
             do {
                 let mp3Data = try await elevenLabs.synthesize(text: clean, config: config)
                 lastTTSError = nil
@@ -574,6 +1020,13 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
 
         await speakWithSystemVoice(clean, speed: config.speed)
         return nil
+    }
+
+    private final class ClipIdBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: String?
+        func set(_ id: String) { lock.withLock { value = id } }
+        func get() -> String? { lock.withLock { value } }
     }
 
     public func cancelPrefetch() {

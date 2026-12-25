@@ -1017,6 +1017,7 @@ public final class KokoroRuntimeManager: ObservableObject {
 
     /// Self-contained Python stdlib HTTP server wrapping `kokoro_onnx` with:
     /// - OpenAI-compatible `/v1/audio/speech`, `/v1/audio/voices`, `/v1/models`, and `/health`
+    /// - Low-latency chunked PCM16 streaming endpoint `/v1/audio/speech/stream` (`create_stream` + sentence/clause splitting)
     /// - Weighted voice blending (`am_michael(2)+bm_george(1)` or `am_michael+bm_george`)
     /// - Automatic British (`en-gb`) vs American (`en-us`) phonemizer language selection from voice prefix
     /// - Thread-safe synthesis lock (espeak-ng is not re-entrant)
@@ -1024,6 +1025,7 @@ public final class KokoroRuntimeManager: ObservableObject {
     public static let embeddedServerScript: String = #"""
 #!/usr/bin/env python3
 import argparse
+import asyncio
 import io
 import json
 import os
@@ -1057,6 +1059,70 @@ LANG_BY_PREFIX = {
     "zf": "cmn",
     "zm": "cmn",
 }
+
+ABBREV_RE = re.compile(
+    r"\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|Mt|Ft|Gen|Gov|Pres|Sen|Rep|Rev|Hon|Capt|Col|Lt|Sgt|No|Vol|vs|etc|Inc|Ltd|Co|U\.S|U\.K|A\.D|B\.C|e\.g|i\.e)\.$",
+    re.IGNORECASE,
+)
+
+
+def split_stream_segments(text: str) -> list[str]:
+    """Splits longer host lines into natural sentence/clause segments so chunk 1 plays immediately."""
+    cleaned = re.sub(r"\s+", " ", text).strip()
+    if not cleaned:
+        return []
+    if len(cleaned) < 55:
+        return [cleaned]
+
+    raw_parts: list[str] = []
+    start = 0
+    for m in re.finditer(r"([.!?;\n]+)\s+", cleaned):
+        end_idx = m.end(1)
+        candidate = cleaned[start:end_idx].strip()
+        if not candidate:
+            continue
+        if m.group(1) == "." and (ABBREV_RE.search(candidate) or re.search(r"\b[A-Z]\.$", candidate)):
+            continue
+        raw_parts.append(candidate)
+        start = m.end()
+    tail = cleaned[start:].strip()
+    if tail:
+        raw_parts.append(tail)
+
+    if len(raw_parts) <= 1:
+        # Long single-sentence clue: split once at a natural comma/colon/dash boundary near the first half
+        if len(cleaned) >= 95:
+            window = cleaned[35:min(len(cleaned) - 25, 115)]
+            m_clause = re.search(r"([,:—–]| - )\s+", window)
+            if m_clause:
+                split_at = 35 + m_clause.end(1)
+                first = cleaned[:split_at].strip()
+                rest = cleaned[split_at:].strip()
+                if len(first) >= 24 and len(rest) >= 24:
+                    return [first, rest]
+        return [cleaned]
+
+    # Merge very short fragments (< 24 chars) to preserve natural prosody
+    merged: list[str] = []
+    for part in raw_parts:
+        if merged and len(merged[-1]) < 24:
+            merged[-1] = merged[-1] + " " + part
+        else:
+            merged.append(part)
+    if len(merged) > 1 and len(merged[-1]) < 20:
+        merged[-2] = merged[-2] + " " + merged[-1]
+        merged.pop()
+    return merged
+
+
+def samples_to_pcm16_bytes(samples) -> bytes:
+    arr = np.asarray(samples, dtype=np.float32)
+    if arr.ndim > 1:
+        arr = arr.reshape(-1)
+    if arr.size == 0:
+        return b""
+    clipped = np.clip(arr, -1.0, 1.0)
+    return np.round(clipped * 32767.0).astype("<i2").tobytes()
 
 
 def detect_lang(voice_spec: str) -> str:
@@ -1153,7 +1219,7 @@ def make_handler(kokoro: Kokoro, voices: list[str], synth_lock: threading.Lock):
         def do_GET(self):
             path = self.path.split("?")[0].rstrip("/") or "/"
             if path in ("/", "/health"):
-                self._send_json(200, {"status": "ok", "engine": "peril-kokoro-onnx", "voices": len(voices)})
+                self._send_json(200, {"status": "ok", "engine": "peril-kokoro-onnx", "streaming": True, "voices": len(voices)})
             elif path == "/v1/models":
                 self._send_json(200, {"object": "list", "data": [{"id": "kokoro", "object": "model"}]})
             elif path == "/v1/audio/voices":
@@ -1161,24 +1227,19 @@ def make_handler(kokoro: Kokoro, voices: list[str], synth_lock: threading.Lock):
             else:
                 self._send_json(404, {"error": f"Not found: {path}"})
 
-        def do_POST(self):
-            path = self.path.split("?")[0].rstrip("/")
-            if path != "/v1/audio/speech":
-                self._send_json(404, {"error": f"Not found: {path}"})
-                return
-
+        def _parse_speech_request(self):
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 raw = self.rfile.read(length) if length > 0 else b"{}"
                 payload = json.loads(raw.decode("utf-8"))
             except Exception as exc:
                 self._send_json(400, {"error": f"Invalid JSON: {exc}"})
-                return
+                return None
 
             text = str(payload.get("input", "")).strip()
             if not text:
                 self._send_json(400, {"error": "Missing input text"})
-                return
+                return None
 
             voice_spec = str(payload.get("voice", "am_michael")).strip()
             try:
@@ -1187,6 +1248,77 @@ def make_handler(kokoro: Kokoro, voices: list[str], synth_lock: threading.Lock):
                 speed = 1.0
             speed = max(0.5, min(2.0, speed))
             lang = str(payload.get("lang", "")).strip() or detect_lang(voice_spec)
+            return text, voice_spec, speed, lang
+
+        def _handle_speech_stream(self, text: str, voice_spec: str, speed: float, lang: str):
+            headers_sent = False
+
+            def write_chunk(pcm_bytes: bytes, sample_rate: int):
+                nonlocal headers_sent
+                if not pcm_bytes:
+                    return
+                if not headers_sent:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.send_header("X-Sample-Rate", str(sample_rate))
+                    self.send_header("X-Channels", "1")
+                    self.send_header("X-Sample-Format", "pcm_s16le")
+                    self.send_header("X-Engine", "peril-kokoro-onnx")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    headers_sent = True
+                chunk_header = f"{len(pcm_bytes):x}\r\n".encode("ascii")
+                self.wfile.write(chunk_header + pcm_bytes + b"\r\n")
+                self.wfile.flush()
+
+            try:
+                voice_val = resolve_voice(kokoro, voice_spec, voices)
+                segments = split_stream_segments(text)
+
+                async def _stream_all():
+                    for seg in segments:
+                        if hasattr(kokoro, "create_stream"):
+                            stream = kokoro.create_stream(seg, voice=voice_val, speed=speed, lang=lang)
+                            async for samples, sr in stream:
+                                write_chunk(samples_to_pcm16_bytes(samples), int(sr))
+                        else:
+                            samples, sr = kokoro.create(seg, voice=voice_val, speed=speed, lang=lang)
+                            write_chunk(samples_to_pcm16_bytes(samples), int(sr))
+
+                with synth_lock:
+                    loop = asyncio.new_event_loop()
+                    try:
+                        loop.run_until_complete(_stream_all())
+                    finally:
+                        loop.close()
+
+                if headers_sent:
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+                else:
+                    self._send_json(500, {"error": "No audio generated"})
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                # Client cancelled playback mid-stream (e.g. player buzzed in)
+                return
+            except Exception as exc:
+                if not headers_sent:
+                    self._send_json(500, {"error": str(exc)})
+
+        def do_POST(self):
+            path = self.path.split("?")[0].rstrip("/")
+            if path not in ("/v1/audio/speech", "/v1/audio/speech/stream"):
+                self._send_json(404, {"error": f"Not found: {path}"})
+                return
+
+            parsed = self._parse_speech_request()
+            if parsed is None:
+                return
+            text, voice_spec, speed, lang = parsed
+
+            if path == "/v1/audio/speech/stream":
+                self._handle_speech_stream(text, voice_spec, speed, lang)
+                return
 
             try:
                 voice_val = resolve_voice(kokoro, voice_spec, voices)
