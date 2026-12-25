@@ -92,6 +92,10 @@ public final class QuestionBankStore: ObservableObject {
         }
         for c in decoded {
             let prompt = GenerativeCache.shared.lookupPolishedClue(rawKey: c.prompt) ?? c.prompt
+            guard !OpenTriviaService.containsAnswerLeak(answer: c.answer, in: prompt),
+                  !OpenTriviaService.containsAnswerLeak(answer: c.answer, in: c.category, isCategoryTitle: true) else {
+                continue
+            }
             let key = Self.dedupeKey(prompt)
             if promptIndex.insert(key).inserted {
                 if prompt == c.prompt {
@@ -122,6 +126,11 @@ public final class QuestionBankStore: ObservableObject {
         for c in decoded {
             let cachedPolish = GenerativeCache.shared.lookupPolishedClue(rawKey: c.prompt)
             let formatted = cachedPolish ?? OpenTriviaService.toJeopardyClue(c.prompt)
+            if OpenTriviaService.containsAnswerLeak(answer: c.answer, in: formatted)
+                || OpenTriviaService.containsAnswerLeak(answer: c.answer, in: c.category, isCategoryTitle: true) {
+                migrated = true
+                continue
+            }
             if formatted != c.prompt { migrated = true }
             let key = Self.dedupeKey(formatted)
             if promptIndex.insert(key).inserted {
@@ -211,7 +220,7 @@ public final class QuestionBankStore: ObservableObject {
     public func ingest(items: [OpenClueItem], source: String) -> Int {
         var added = 0
         for item in items {
-            guard OpenTriviaService.isPlayableOpenResponse(prompt: item.prompt, answer: item.answer) else { continue }
+            guard OpenTriviaService.isPlayableOpenResponse(prompt: item.prompt, answer: item.answer, category: item.category) else { continue }
             let jeopardyPrompt = OpenTriviaService.toJeopardyClue(item.prompt)
             let key = Self.dedupeKey(jeopardyPrompt)
             if promptIndex.insert(key).inserted {

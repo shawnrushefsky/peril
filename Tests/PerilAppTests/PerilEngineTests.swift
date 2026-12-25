@@ -1183,6 +1183,28 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertFalse(themedGuide.contains("WORLD CAPITALS"))
     }
 
+    func testAnswerLeakDetectionRejectsPromptAndCategorySpoilersButAllowsWordplay() {
+        // Prompt spoilers
+        XCTAssertTrue(OpenTriviaService.containsAnswerLeak(answer: "Rooster", in: "This is an adult male rooster known as."))
+        XCTAssertTrue(OpenTriviaService.containsAnswerLeak(answer: "Timor", in: "This island is shared by Indonesia and East Timor."))
+        XCTAssertTrue(OpenTriviaService.containsAnswerLeak(answer: "Ebenezer Scrooge", in: "In Dickens' novella, Scrooge is visited by three spirits."))
+
+        // Category title spoilers
+        XCTAssertTrue(OpenTriviaService.containsAnswerLeak(answer: "The Nutcracker", in: "NUTCRACKER & HOLIDAY BALLET", isCategoryTitle: true))
+        XCTAssertTrue(OpenTriviaService.containsAnswerLeak(answer: "Hanukkah", in: "HANUKKAH, KWANZAA & SOLSTICE", isCategoryTitle: true))
+        XCTAssertTrue(OpenTriviaService.containsAnswerLeak(answer: "Charles Dickens", in: "DICKENS & WINTER LIT", isCategoryTitle: true))
+
+        // Clean clues & intentional quoted letter-play categories must NOT be flagged
+        XCTAssertFalse(OpenTriviaService.containsAnswerLeak(answer: "A Christmas Carol", in: "This 1843 novella by Charles Dickens introduced Tiny Tim."))
+        XCTAssertFalse(OpenTriviaService.containsAnswerLeak(answer: "Percussion", in: "\"PER\"-FECT WORDS", isCategoryTitle: true))
+        XCTAssertFalse(OpenTriviaService.containsAnswerLeak(answer: "Venice", in: "\"ICE\" COLD", isCategoryTitle: true))
+
+        // Open-response filter rejects leaking clues automatically
+        XCTAssertFalse(OpenTriviaService.isPlayableOpenResponse(prompt: "This is an adult male rooster known as.", answer: "Rooster", category: "ANIMALS"))
+        XCTAssertFalse(OpenTriviaService.isPlayableOpenResponse(prompt: "This famous ballet features the Sugar Plum Fairy.", answer: "The Nutcracker", category: "NUTCRACKER & BALLET"))
+        XCTAssertTrue(OpenTriviaService.isPlayableOpenResponse(prompt: "This famous holiday ballet features the Sugar Plum Fairy.", answer: "The Nutcracker", category: "HOLIDAY STAGE & SCREEN"))
+    }
+
     @MainActor
     func testCaptureReadmeScreenshotsIfRequested() async throws {
         guard ProcessInfo.processInfo.environment["PERIL_CAPTURE_SCREENSHOTS"] == "1" else { return }

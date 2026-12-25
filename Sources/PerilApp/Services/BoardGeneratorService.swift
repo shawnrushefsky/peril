@@ -433,6 +433,7 @@ public final class BoardGeneratorService: Sendable {
         Rules:
         \(themeGuidance)
         - EVERY clue prompt MUST be written as a declarative statement (the "answer" presented on screen so contestants respond in the form of a question like "What is...?" or "Who is...?"). NEVER phrase a clue as a question or end it with "?".
+        - ZERO ANSWER LEAKS (CRITICAL): NEVER include the answer—or any distinctive word or surname from the answer—inside the clue's "prompt" OR inside its category "title"! (For example: if the category is "NUTCRACKER & BALLET", NEVER make "The Nutcracker" an answer; if the category is "HANUKKAH TRADITIONS", NEVER make "Hanukkah" an answer; if the answer is "Ebenezer Scrooge", NEVER write "Scrooge" in the clue. The ONLY exception is an explicit quoted letter-play category like "\"PER\"-FECT WORDS" where only the short quoted fragment appears in the title, never the full answer word.)
         \(uniquenessRule)
         - ZERO DUPLICATE ANSWERS: Every single clue across the entire board MUST have a completely unique canonical answer—NEVER use the same person, place, title, or answer twice in this round or repeat any answer from Single Peril!
         - Never reuse the same bankId twice.
@@ -498,34 +499,39 @@ public final class BoardGeneratorService: Sendable {
         var aiCount = 0
         var fallbackQueue = pool.shuffled()
 
-        func nextUnusedFallback() -> BankClue? {
-            while !fallbackQueue.isEmpty {
-                let candidate = fallbackQueue.removeFirst()
+        func nextUnusedFallback(avoidingCategoryTitle catTitle: String? = nil) -> BankClue? {
+            for idx in fallbackQueue.indices {
+                let candidate = fallbackQueue[idx]
                 let aKey = OpenTriviaService.normalizedAnswerKey(candidate.answer)
-                if !usedIds.contains(candidate.id) && !aKey.isEmpty && !usedAnswers.contains(aKey) {
-                    usedIds.insert(candidate.id)
-                    usedAnswers.insert(aKey)
-                    return candidate
-                }
+                guard !usedIds.contains(candidate.id), !aKey.isEmpty, !usedAnswers.contains(aKey) else { continue }
+                let cleanPrompt = OpenTriviaService.toJeopardyClue(candidate.prompt)
+                if OpenTriviaService.containsAnswerLeak(answer: candidate.answer, in: cleanPrompt) { continue }
+                if let ct = catTitle, OpenTriviaService.containsAnswerLeak(answer: candidate.answer, in: ct, isCategoryTitle: true) { continue }
+                fallbackQueue.remove(at: idx)
+                usedIds.insert(candidate.id)
+                usedAnswers.insert(aKey)
+                return candidate
             }
             return nil
         }
 
         var categories: [TriviaCategory] = payload.categories.prefix(6).map { cat in
+            let upperTitle = cat.title.uppercased()
             let builtClues: [Clue] = values.enumerated().map { idx, expectedVal in
                 if idx < cat.clues.count {
                     let g = cat.clues[idx]
                     if let bid = g.bankId, !bid.isEmpty, let verified = lookup[bid], !usedIds.contains(bid) {
                         let aKey = OpenTriviaService.normalizedAnswerKey(verified.answer)
-                        if !aKey.isEmpty && !usedAnswers.contains(aKey) {
+                        let rawPrompt = (g.prompt?.trimmingCharacters(in: .whitespacesAndNewlines).count ?? 0) >= 12
+                            ? g.prompt!.trimmingCharacters(in: .whitespacesAndNewlines)
+                            : verified.prompt
+                        let finalPrompt = OpenTriviaService.toJeopardyClue(rawPrompt)
+                        let leaksPrompt = OpenTriviaService.containsAnswerLeak(answer: verified.answer, in: finalPrompt)
+                        let leaksCat = OpenTriviaService.containsAnswerLeak(answer: verified.answer, in: upperTitle, isCategoryTitle: true)
+                        if !aKey.isEmpty && !usedAnswers.contains(aKey) && !leaksPrompt && !leaksCat {
                             usedIds.insert(bid)
                             usedAnswers.insert(aKey)
                             bankCount += 1
-                            // Lock in verified answer from the bank; enforce declarative Jeopardy phrasing & lazy-cache AI rewrites!
-                            let rawPrompt = (g.prompt?.trimmingCharacters(in: .whitespacesAndNewlines).count ?? 0) >= 12
-                                ? g.prompt!.trimmingCharacters(in: .whitespacesAndNewlines)
-                                : verified.prompt
-                            let finalPrompt = OpenTriviaService.toJeopardyClue(rawPrompt)
                             if finalPrompt != verified.prompt {
                                 GenerativeCache.shared.storePolishedClue(rawKey: verified.prompt, polishedPrompt: finalPrompt)
                             }
@@ -554,14 +560,23 @@ public final class BoardGeneratorService: Sendable {
                         }
                     }
                 }
-                if let fb = nextUnusedFallback() {
+                if let fb = nextUnusedFallback(avoidingCategoryTitle: upperTitle) {
                     bankCount += 1
                     return Clue(value: expectedVal, prompt: OpenTriviaService.toJeopardyClue(fb.prompt), answer: fb.answer)
                 }
                 aiCount += 1
                 return Clue(value: expectedVal, prompt: "Bonus clue in \(cat.title).", answer: "\(cat.title) #\(idx + 1)")
             }
-            return TriviaCategory(title: cat.title.uppercased(), subtitle: cat.subtitle, clues: builtClues)
+            return TriviaCategory(title: upperTitle, subtitle: cat.subtitle, clues: builtClues)
+        }
+
+        // If any original clue still leaked its answer into its prompt or category title, repair ONLY those items!
+        if allowOriginalGapFill {
+            categories = await repairAnyAnswerLeaks(
+                in: categories,
+                avoidAnswers: Array(usedAnswers),
+                config: config
+            )
         }
 
         // Pad to 6 categories if LLM returned fewer
@@ -714,6 +729,7 @@ public final class BoardGeneratorService: Sendable {
         - Every clue is written as a declarative statement (the "answer") that contestants respond to with a question ("What is ...?").
         - Every "answer" field must be the concise canonical answer (e.g. "Paris", "The Magna Carta", "Alan Turing")—do NOT include "What is".
         - Ensure 100% factual accuracy and unambiguous answers.
+        - ZERO ANSWER LEAKS (CRITICAL): NEVER include the answer—or any distinctive word or surname from the answer—inside the clue's "prompt" OR inside its category "title"! (For example: if the category is "NUTCRACKER & BALLET", NEVER make "The Nutcracker" an answer; if the category is "HANUKKAH TRADITIONS", NEVER make "Hanukkah" an answer; if the answer is "Ebenezer Scrooge", NEVER write "Scrooge" in the clue. The ONLY exception is an explicit quoted letter-play category like "\"PER\"-FECT WORDS" where only the short quoted fragment appears in the title, never the full answer word.)
         - ZERO DUPLICATE ANSWERS: Every single clue across all 6 categories MUST have a unique canonical answer—NEVER use the same person, place, title, or answer twice in this round or repeat any already-used answer!
         \(uniquenessRule)
         - Categories should have punchy ALL-CAPS titles (2-4 words).
@@ -771,7 +787,7 @@ public final class BoardGeneratorService: Sendable {
             throw LLMError.invalidResponse("Failed to parse generated \(round.displayTitle) board JSON.")
         }
 
-        return payload.categories.prefix(6).map { cat in
+        let built: [TriviaCategory] = payload.categories.prefix(6).map { cat in
             let normalizedClues: [Clue] = values.enumerated().map { idx, expectedValue in
                 if idx < cat.clues.count {
                     let c = cat.clues[idx]
@@ -792,6 +808,99 @@ public final class BoardGeneratorService: Sendable {
             }
             return TriviaCategory(title: cat.title.uppercased(), subtitle: cat.subtitle, clues: normalizedClues)
         }
+        let existingKeys = avoidAnswers.map { OpenTriviaService.normalizedAnswerKey($0) }
+            + built.flatMap(\.clues).map { OpenTriviaService.normalizedAnswerKey($0.answer) }
+        return await repairAnyAnswerLeaks(in: built, avoidAnswers: existingKeys, config: config)
+    }
+
+    private struct LeakRepairPayload: Codable {
+        struct FixedClue: Codable {
+            let categoryIndex: Int
+            let clueIndex: Int
+            let newCategoryTitle: String?
+            let prompt: String
+            let answer: String
+        }
+        let fixes: [FixedClue]
+    }
+
+    /// Post-generation guardrail: scans generated categories for any clue whose answer leaks into its
+    /// prompt or category title. If 0 leaks exist (the normal case), returns immediately with 0 extra latency.
+    /// If any leaks exist, asks the LLM to cleanly rewrite only those offending clues/titles.
+    private func repairAnyAnswerLeaks(
+        in categories: [TriviaCategory],
+        avoidAnswers: [String],
+        config: LLMConfig
+    ) async -> [TriviaCategory] {
+        struct LeakItem {
+            let cIdx: Int
+            let qIdx: Int
+            let catTitle: String
+            let clue: Clue
+            let inPrompt: Bool
+            let inCat: Bool
+        }
+
+        var leaks: [LeakItem] = []
+        for (cIdx, cat) in categories.enumerated() {
+            for (qIdx, clue) in cat.clues.enumerated() {
+                let inPrompt = OpenTriviaService.containsAnswerLeak(answer: clue.answer, in: clue.prompt)
+                let inCat = OpenTriviaService.containsAnswerLeak(answer: clue.answer, in: cat.title, isCategoryTitle: true)
+                if inPrompt || inCat {
+                    leaks.append(LeakItem(cIdx: cIdx, qIdx: qIdx, catTitle: cat.title, clue: clue, inPrompt: inPrompt, inCat: inCat))
+                }
+            }
+        }
+        guard !leaks.isEmpty else { return categories }
+
+        let leakDescriptions = leaks.map { l in
+            let whereStr = [l.inPrompt ? "prompt" : nil, l.inCat ? "category title" : nil].compactMap { $0 }.joined(separator: " & ")
+            return "- categoryIndex:\(l.cIdx), clueIndex:\(l.qIdx) | Cat: \"\(l.catTitle)\" | Prompt: \"\(l.clue.prompt)\" | Answer: \"\(l.clue.answer)\" (leaks in \(whereStr))"
+        }.joined(separator: "\n")
+
+        let systemPrompt = """
+        You are the quality editor for "Peril!", a Jeopardy-style trivia show.
+        Each clue listed below accidentally gives away its own answer inside the clue prompt or category title.
+        Fix each item cleanly:
+        - Either rewrite the declarative "prompt" so it contains ZERO words from "answer", OR replace the clue with a fresh factual clue & unique answer that fits the category without appearing in the category title or prompt.
+        - If the category title itself spoils an answer, you may also provide a cleaner, spoiler-free ALL-CAPS "newCategoryTitle" (or null if the existing title is fine after replacing the clue).
+        - Every prompt MUST remain a declarative Jeopardy statement (never a question ending in "?").
+        Return ONLY valid JSON:
+        {"fixes": [{"categoryIndex": 0, "clueIndex": 0, "newCategoryTitle": null, "prompt": "...", "answer": "..."}]}
+        """
+
+        let userPrompt = "Fix these leaking clues (avoid repeating answers: \(avoidAnswers.prefix(40).joined(separator: ", "))):\n\(leakDescriptions)"
+
+        var updated = categories
+        if let jsonStr = try? await llmClient.completeJSON(
+            systemPrompt: systemPrompt,
+            userPrompt: userPrompt,
+            config: config,
+            temperature: 0.35,
+            maxTokens: 2048
+        ),
+           let data = jsonStr.data(using: .utf8),
+           let parsed = try? JSONDecoder().decode(LeakRepairPayload.self, from: data) {
+            for fix in parsed.fixes {
+                guard updated.indices.contains(fix.categoryIndex),
+                      updated[fix.categoryIndex].clues.indices.contains(fix.clueIndex) else { continue }
+                let newCat = fix.newCategoryTitle?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                let effectiveCat = (newCat?.isEmpty == false) ? newCat! : updated[fix.categoryIndex].title
+                let newPrompt = OpenTriviaService.toJeopardyClue(fix.prompt)
+                let newAnswer = fix.answer.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !newPrompt.isEmpty, !newAnswer.isEmpty else { continue }
+                // Apply fix only if it actually eliminates the leak!
+                if !OpenTriviaService.containsAnswerLeak(answer: newAnswer, in: newPrompt)
+                    && !OpenTriviaService.containsAnswerLeak(answer: newAnswer, in: effectiveCat, isCategoryTitle: true) {
+                    if let nc = newCat, !nc.isEmpty {
+                        updated[fix.categoryIndex].title = nc
+                    }
+                    updated[fix.categoryIndex].clues[fix.clueIndex].prompt = newPrompt
+                    updated[fix.categoryIndex].clues[fix.clueIndex].answer = newAnswer
+                }
+            }
+        }
+        return updated
     }
 
     private func generateFinal(
@@ -805,6 +914,7 @@ public final class BoardGeneratorService: Sendable {
         let systemPrompt = """
         Write a memorable Final Peril clue plus a catchy 2-5 word show title and crisp, playful 1-sentence TV-guide episode description (highlighting a few of tonight's categories—no clue counts or AI clichés).
         The Final Peril clue MUST clearly fit the episode's theme, be challenging and clever, and have an unmistakable, iconic single answer that was NOT already used earlier in the game.
+        CRITICAL: NEVER include the Final Peril answer (or any distinctive word/surname from it) inside the Final Peril "category" OR inside its "prompt"!
         Return ONLY valid JSON:
         {
           "title": "Catchy Episode Title",
@@ -835,6 +945,17 @@ public final class BoardGeneratorService: Sendable {
             throw LLMError.invalidResponse("Failed to parse Final Peril JSON.")
         }
         fc.prompt = OpenTriviaService.toJeopardyClue(fc.prompt)
+        // Guardrail: if Final Peril accidentally leaked its own answer into its category or prompt, repair once!
+        if OpenTriviaService.containsAnswerLeak(answer: fc.answer, in: fc.prompt)
+            || OpenTriviaService.containsAnswerLeak(answer: fc.answer, in: fc.category, isCategoryTitle: true) {
+            let tempCat = [TriviaCategory(title: fc.category.uppercased(), clues: [Clue(value: 1000, prompt: fc.prompt, answer: fc.answer)])]
+            let repaired = await repairAnyAnswerLeaks(in: tempCat, avoidAnswers: avoidAnswers, config: config)
+            if let fixedCat = repaired.first, let fixedClue = fixedCat.clues.first {
+                fc.category = fixedCat.title
+                fc.prompt = fixedClue.prompt
+                fc.answer = fixedClue.answer
+            }
+        }
         return (parsed.title, parsed.description, fc)
     }
 

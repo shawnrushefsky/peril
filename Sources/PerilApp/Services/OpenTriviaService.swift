@@ -673,6 +673,10 @@ public final class OpenTriviaService: Sendable {
                 let pKey = item.prompt.lowercased()
                 let aKey = normalizedAnswerKey(item.answer)
                 guard !aKey.isEmpty else { continue }
+                guard !containsAnswerLeak(answer: item.answer, in: item.prompt),
+                      !containsAnswerLeak(answer: item.answer, in: cat, isCategoryTitle: true) else {
+                    continue
+                }
                 if !seenPrompts.contains(pKey) && !seenAnswers.contains(aKey) {
                     seenPrompts.insert(pKey)
                     seenAnswers.insert(aKey)
@@ -1114,8 +1118,95 @@ public final class OpenTriviaService: Sendable {
         return finalize(core)
     }
 
-    /// Filters out multiple-choice-dependent or true/false questions that don't make sense in voice buzz-in play.
-    public static func isPlayableOpenResponse(prompt: String, answer: String) -> Bool {
+    /// Returns `true` if `text` (a clue prompt or category title) gives away `answer`.
+    /// Checks whole-word matches of the canonical answer (and singular/plural stems) plus distinctive
+    /// proper-name surnames on 2-word answers, while permitting intentional quoted letter-play substrings
+    /// in category titles (like `"PER"-FECT WORDS` for `"Percussion"`).
+    public static func containsAnswerLeak(answer: String, in text: String, isCategoryTitle: Bool = false) -> Bool {
+        let foldedText = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+        var foldedAnswer = answer
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+        for prefix in ["the ", "a ", "an "] {
+            if foldedAnswer.hasPrefix(prefix) {
+                foldedAnswer = String(foldedAnswer.dropFirst(prefix.count))
+                break
+            }
+        }
+        let cleanedAnswer = foldedAnswer
+            .replacingOccurrences(of: #"[^a-z0-9\s']"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleanedAnswer.count >= 3 else { return false }
+
+        // For category titles with intentional quoted letter-play substrings (e.g. "\"PER\"-FECT WORDS"),
+        // strip ONLY short quoted fragments (< cleanedAnswer.count) before checking so wordplay isn't flagged.
+        var searchableText = foldedText
+        if isCategoryTitle,
+           let quoteRegex = try? NSRegularExpression(pattern: #"["“”']([a-z0-9]{1,5})["“”']"#) {
+            let matches = quoteRegex.matches(in: searchableText, range: NSRange(searchableText.startIndex..., in: searchableText))
+            for m in matches.reversed() {
+                if let innerRange = Range(m.range(at: 1), in: searchableText),
+                   let fullRange = Range(m.range, in: searchableText) {
+                    let quoted = String(searchableText[innerRange])
+                    if quoted.count < cleanedAnswer.count && quoted != cleanedAnswer {
+                        searchableText.replaceSubrange(fullRange, with: " ")
+                    }
+                }
+            }
+        }
+
+        let normalizedText = searchableText
+            .replacingOccurrences(of: #"[^a-z0-9\s']"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedText.isEmpty else { return false }
+
+        func matchesWholePhrase(_ phrase: String) -> Bool {
+            guard phrase.count >= 3 else { return false }
+            let escaped = NSRegularExpression.escapedPattern(for: phrase)
+            let pattern = #"(?:^|\s)"# + escaped + #"(?:['’]s|s|es)?(?:\s|$)"#
+            return normalizedText.range(of: pattern, options: .regularExpression) != nil
+        }
+
+        // 1. Whole canonical answer phrase (plus light singular stem for plural answers like "Holidays" -> "Holiday")
+        if matchesWholePhrase(cleanedAnswer) {
+            return true
+        }
+        if cleanedAnswer.hasSuffix("ies"), cleanedAnswer.count >= 5 {
+            if matchesWholePhrase(String(cleanedAnswer.dropLast(3)) + "y") { return true }
+        } else if cleanedAnswer.hasSuffix("s"), !cleanedAnswer.hasSuffix("ss"), cleanedAnswer.count >= 5 {
+            if matchesWholePhrase(String(cleanedAnswer.dropLast())) { return true }
+        }
+
+        // 2. For 2-word answers (especially names like "Charles Dickens" or "Ebenezer Scrooge"),
+        // flag if the distinctive tail/surname word (>= 5 letters, non-generic) appears in the prompt or category.
+        let answerWords = cleanedAnswer.split(separator: " ").map(String.init)
+        if answerWords.count == 2, let tail = answerWords.last, tail.count >= 5 {
+            let genericWords: Set<String> = [
+                "world", "state", "states", "island", "islands", "river", "house", "night",
+                "music", "movie", "movies", "white", "black", "green", "north", "south",
+                "great", "first", "second", "third", "united", "street", "party", "story",
+                "family", "magic", "ocean", "mountain", "valley", "palace", "bridge", "tower",
+                "square", "garden", "forest", "desert", "winter", "summer", "spring", "autumn",
+                "holiday", "holidays", "christmas", "years", "water", "earth", "light", "heart",
+                "dream", "crown", "stone", "angel", "child", "queen", "prince", "saint",
+                "bells", "songs", "carol", "feast", "bread", "cake", "sauce", "cream",
+                "award", "prize", "games", "sport", "teams", "league", "world", "empire",
+                "war", "peace", "treaty", "court", "church", "school", "college", "center",
+                "planet", "system", "theory", "effect", "power", "force", "energy", "matter",
+                "dance", "ballet", "opera", "novel", "series", "show", "films", "place"
+            ]
+            if !genericWords.contains(tail) && matchesWholePhrase(tail) {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    /// Filters out multiple-choice-dependent, true/false, or answer-leaking questions that don't make sense in voice buzz-in play.
+    public static func isPlayableOpenResponse(prompt: String, answer: String, category: String? = nil) -> Bool {
         let p = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let a = answer.trimmingCharacters(in: .whitespacesAndNewlines)
         guard p.count >= 12, p.count <= 260, !a.isEmpty, a.count <= 80 else { return false }
@@ -1125,6 +1216,9 @@ public final class OpenTriviaService: Sendable {
 
         // Skip True/False questions
         if lowerA == "true" || lowerA == "false" || lowerA == "yes" || lowerA == "no" { return false }
+        // Skip clues that give away their own answer in the clue text or category title!
+        if containsAnswerLeak(answer: a, in: p) { return false }
+        if let cat = category, !cat.isEmpty, containsAnswerLeak(answer: a, in: cat, isCategoryTitle: true) { return false }
         // Skip multiple-choice-only wording ("which of the following", "which of these", "all of the following")
         let mcPhrases = [
             "which of the following",
