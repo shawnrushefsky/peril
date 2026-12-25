@@ -119,13 +119,21 @@ public final class ChatGPTOAuthService: Sendable {
     public static let authorizeEndpoint = "https://auth.openai.com/api/accounts/authorize"
     public static let tokenEndpoint = "https://auth.openai.com/api/accounts/oauth/token"
     public static let apiResource = "https://api.openai.com/v1"
+    public static let callbackPath = "/auth/callback"
     public static let dynamicClientId = "dynamic_agent_client"
     public static let defaultScopes = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
 
     private let session: URLSession
 
-    public init(session: URLSession = LLMClient.makeLowLatencySession()) {
-        self.session = session
+    public init(session: URLSession? = nil) {
+        if let session {
+            self.session = session
+        } else {
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = 30
+            cfg.waitsForConnectivity = false
+            self.session = URLSession(configuration: cfg)
+        }
     }
 
     // MARK: - OIDC Discovery
@@ -172,7 +180,7 @@ public final class ChatGPTOAuthService: Sendable {
     }
 
     public static func generateCodeVerifier() -> String {
-        generateRandomURLSafeToken(byteCount: 48)
+        generateRandomURLSafeToken(byteCount: 32)
     }
 
     public static func codeChallenge(for verifier: String) -> String {
@@ -184,6 +192,7 @@ public final class ChatGPTOAuthService: Sendable {
         authorizationEndpoint: String = ChatGPTOAuthService.authorizeEndpoint,
         existingClientId: String?,
         hostId: String,
+        sendHostId: Bool = false,
         redirectURI: String,
         codeChallenge: String,
         state: String,
@@ -195,34 +204,43 @@ public final class ChatGPTOAuthService: Sendable {
         let effectiveClientId = isFirstRegistration ? dynamicClientId : trimmedClient
 
         var pairs: [(String, String)] = [
-            ("response_type", "code"),
             ("client_id", effectiveClientId),
-            ("ext_agent_host_id", hostId),
+            ("response_type", "code"),
             ("redirect_uri", redirectURI),
             ("scope", defaultScopes),
             ("resource", apiResource),
-            ("code_challenge", codeChallenge),
-            ("code_challenge_method", "S256"),
             ("state", state),
-            ("nonce", nonce)
+            ("nonce", nonce),
+            ("code_challenge_method", "S256"),
+            ("code_challenge", codeChallenge)
         ]
+        // Per OpenAI's official @siwc/local SDK (`sendHostId` defaults to false):
+        // only include `ext_agent_host_id` when explicitly opted in.
+        if sendHostId && !hostId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            pairs.append(("ext_agent_host_id", hostId))
+        }
         if isFirstRegistration {
-            pairs.insert(("agent_name_hint", appName), at: 2)
+            pairs.append(("agent_name_hint", appName))
         }
 
         var components = URLComponents(string: authorizationEndpoint) ?? URLComponents(string: authorizeEndpoint)!
-        components.percentEncodedQuery = percentEncodedFormString(pairs)
+        components.percentEncodedQuery = formURLSearchParamsString(pairs)
         return components.url!
     }
 
-    public static func percentEncodedFormString(_ params: [(String, String)]) -> String {
+    /// Encodes key/value pairs identically to WHATWG `URLSearchParams` (`application/x-www-form-urlencoded`):
+    /// spaces become `+`, unreserved `[A-Za-z0-9-._*]` stay unescaped, everything else is uppercase `%XX`.
+    public static func formURLSearchParamsString(_ params: [(String, String)]) -> String {
         var allowed = CharacterSet.alphanumerics
-        allowed.insert(charactersIn: "-._~")
-        return params.map { key, value in
-            let k = key.addingPercentEncoding(withAllowedCharacters: allowed) ?? key
-            let v = value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
-            return "\(k)=\(v)"
-        }.joined(separator: "&")
+        allowed.insert(charactersIn: "-._*")
+        func encode(_ s: String) -> String {
+            s.split(separator: " ", omittingEmptySubsequences: false)
+                .map { part in
+                    String(part).addingPercentEncoding(withAllowedCharacters: allowed) ?? String(part)
+                }
+                .joined(separator: "+")
+        }
+        return params.map { "\(encode($0.0))=\(encode($0.1))" }.joined(separator: "&")
     }
 
     /// Resolves the dynamically issued `oaiapp_...` client ID from callback query parameters (falling back to existing or dynamic).
@@ -252,10 +270,11 @@ public final class ChatGPTOAuthService: Sendable {
     }
 
     public static func formURLEncodedBody(_ params: [(String, String)]) -> Data {
-        Data(percentEncodedFormString(params).utf8)
+        Data(formURLSearchParamsString(params).utf8)
     }
 
-    /// Parses the HTTP request target line (e.g. `GET /callback?code=abc&state=xyz HTTP/1.1`) into path + query params.
+    /// Parses the HTTP request target line (e.g. `GET /auth/callback?code=abc&state=xyz HTTP/1.1`)
+    /// using `application/x-www-form-urlencoded` query decoding (`+` -> space, `%XX` decoded) matching `URLSearchParams`.
     public static func parseCallbackHTTPRequest(_ rawHTTP: String) -> (path: String, params: [String: String])? {
         guard let firstLine = rawHTTP.components(separatedBy: "\r\n").first ?? rawHTTP.components(separatedBy: "\n").first else {
             return nil
@@ -263,12 +282,23 @@ public final class ChatGPTOAuthService: Sendable {
         let parts = firstLine.split(separator: " ")
         guard parts.count >= 2 else { return nil }
         let target = String(parts[1])
-        guard let comps = URLComponents(string: "http://127.0.0.1\(target)") else { return nil }
+        let splitTarget = target.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+        let path = String(splitTarget[0])
         var dict: [String: String] = [:]
-        for item in comps.queryItems ?? [] {
-            dict[item.name] = item.value ?? ""
+        if splitTarget.count == 2 {
+            let rawQuery = String(splitTarget[1])
+            for pair in rawQuery.split(separator: "&", omittingEmptySubsequences: true) {
+                let kv = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                let rawKey = String(kv[0]).replacingOccurrences(of: "+", with: " ")
+                let key = rawKey.removingPercentEncoding ?? rawKey
+                let rawVal = kv.count == 2 ? String(kv[1]).replacingOccurrences(of: "+", with: " ") : ""
+                let val = rawVal.removingPercentEncoding ?? rawVal
+                if !key.isEmpty {
+                    dict[key] = val
+                }
+            }
         }
-        return (comps.path, dict)
+        return (path, dict)
     }
 
     /// Extracts user email, name, and ChatGPT plan tier from an OIDC `id_token` JWT payload (without signature verification, purely for UI display).
@@ -315,18 +345,19 @@ public final class ChatGPTOAuthService: Sendable {
         let endpoints = await discoverEndpoints()
         let verifier = Self.generateCodeVerifier()
         let challenge = Self.codeChallenge(for: verifier)
-        let state = Self.generateRandomURLSafeToken(byteCount: 24)
-        let nonce = Self.generateRandomURLSafeToken(byteCount: 24)
+        let state = Self.generateRandomURLSafeToken(byteCount: 32)
+        let nonce = Self.generateRandomURLSafeToken(byteCount: 32)
 
         let loopback = try LoopbackOAuthServer()
         let port = try await loopback.start()
         defer { loopback.stop() }
 
-        let redirectURI = "http://127.0.0.1:\(port)/callback"
+        let redirectURI = "http://127.0.0.1:\(port)\(Self.callbackPath)"
         let authorizeURL = Self.buildAuthorizeURL(
             authorizationEndpoint: endpoints.authorizationEndpoint,
             existingClientId: existingClientId,
             hostId: hostId,
+            sendHostId: false,
             redirectURI: redirectURI,
             codeChallenge: challenge,
             state: state,
@@ -341,7 +372,7 @@ public final class ChatGPTOAuthService: Sendable {
         }
         onStatus?("Waiting for ChatGPT approval in your browser...")
 
-        let callback = try await loopback.waitForCallback(expectedPath: "/callback", timeoutSeconds: timeoutSeconds)
+        let callback = try await loopback.waitForCallback(expectedPath: Self.callbackPath, timeoutSeconds: timeoutSeconds)
         let callbackParams = callback.params
 
         if let err = callbackParams["error"], !err.isEmpty {
@@ -774,6 +805,7 @@ private final class LoopbackOAuthServer: @unchecked Sendable {
 
     private static func sendHTMLResponse(on conn: NWConnection, status: String, ok: Bool, title: String, message: String) {
         let accent = ok ? "#16D67D" : "#FF6B7B"
+        let historyScrub = "<script>try { history.replaceState(null, '', '/auth/complete'); } catch (e) {}</script>"
         let autoClose = ok ? "<script>setTimeout(() => { try { window.close(); } catch (e) {} }, 2500);</script>" : ""
         let html = """
         <!doctype html>
@@ -807,6 +839,7 @@ private final class LoopbackOAuthServer: @unchecked Sendable {
             <h1>\(escapeHTML(title))</h1>
             <p>\(escapeHTML(message))</p>
           </div>
+          \(historyScrub)
           \(autoClose)
         </body>
         </html>

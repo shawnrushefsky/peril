@@ -1532,11 +1532,11 @@ final class PerilEngineTests: XCTestCase {
             "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
         )
 
-        // 2. First-time dynamic client registration URL vs saved oaiapp_ re-auth URL
+        // 2. First-time dynamic client registration URL vs saved oaiapp_ re-auth URL (matching OpenAI @siwc/local)
         let firstURL = ChatGPTOAuthService.buildAuthorizeURL(
             existingClientId: nil,
             hostId: "urn:uuid:11111111-2222-3333-4444-555555555555",
-            redirectURI: "http://127.0.0.1:49152/callback",
+            redirectURI: "http://127.0.0.1:49152/auth/callback",
             codeChallenge: "test_challenge",
             state: "st123",
             nonce: "nn456"
@@ -1549,18 +1549,17 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertEqual(firstURL.path, "/api/accounts/authorize")
         XCTAssertEqual(firstItems["client_id"], "dynamic_agent_client")
         XCTAssertEqual(firstItems["agent_name_hint"], "Peril")
-        XCTAssertEqual(firstItems["ext_agent_host_id"], "urn:uuid:11111111-2222-3333-4444-555555555555")
+        XCTAssertNil(firstItems["ext_agent_host_id"]) // Matches OpenAI @siwc/local default (`sendHostId = false`)
         XCTAssertEqual(firstItems["resource"], "https://api.openai.com/v1")
         XCTAssertTrue(firstItems["scope"]?.contains("chatgpt.tokens.use.direct") == true)
         XCTAssertTrue(firstItems["scope"]?.contains("offline_access") == true)
-        XCTAssertTrue(firstURL.absoluteString.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Fcallback"))
+        XCTAssertTrue(firstURL.absoluteString.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Fauth%2Fcallback"))
         XCTAssertTrue(firstURL.absoluteString.contains("resource=https%3A%2F%2Fapi.openai.com%2Fv1"))
-        XCTAssertTrue(firstURL.absoluteString.contains("ext_agent_host_id=urn%3Auuid%3A11111111-2222-3333-4444-555555555555"))
 
         let reauthURL = ChatGPTOAuthService.buildAuthorizeURL(
             existingClientId: "oaiapp_abc123",
             hostId: "urn:uuid:11111111-2222-3333-4444-555555555555",
-            redirectURI: "http://127.0.0.1:49152/callback",
+            redirectURI: "http://127.0.0.1:49152/auth/callback",
             codeChallenge: "test_challenge",
             state: "st123",
             nonce: "nn456"
@@ -1572,19 +1571,20 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertEqual(reauthItems["client_id"], "oaiapp_abc123")
         XCTAssertNil(reauthItems["agent_name_hint"])
 
-        // 3. Loopback HTTP callback parsing (including issued client_id across key variants)
-        let rawHTTP = "GET /callback?code=auth_999&state=st123&client_id=oaiapp_new777 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        // 3. Loopback HTTP callback parsing (application/x-www-form-urlencoded + -> space & issued client_id)
+        let rawHTTP = "GET /auth/callback?code=auth_999&scope=openid+profile+chatgpt.tokens.use.direct&state=st123&client_id=oaiapp_new777 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
         let parsedCallback = ChatGPTOAuthService.parseCallbackHTTPRequest(rawHTTP)
-        XCTAssertEqual(parsedCallback?.path, "/callback")
+        XCTAssertEqual(parsedCallback?.path, "/auth/callback")
         XCTAssertEqual(parsedCallback?.params["code"], "auth_999")
+        XCTAssertEqual(parsedCallback?.params["scope"], "openid profile chatgpt.tokens.use.direct")
         XCTAssertEqual(parsedCallback?.params["state"], "st123")
         XCTAssertEqual(parsedCallback?.params["client_id"], "oaiapp_new777")
         XCTAssertEqual(
             ChatGPTOAuthService.extractIssuedClientId(from: ["foo": "oaiapp_fallback99"], existingClientId: nil),
             "oaiapp_fallback99"
         )
-        let encoded = String(data: ChatGPTOAuthService.formURLEncodedBody([("redirect_uri", "http://127.0.0.1:4000/callback")]), encoding: .utf8)
-        XCTAssertEqual(encoded, "redirect_uri=http%3A%2F%2F127.0.0.1%3A4000%2Fcallback")
+        let encoded = String(data: ChatGPTOAuthService.formURLEncodedBody([("redirect_uri", "http://127.0.0.1:4000/auth/callback")]), encoding: .utf8)
+        XCTAssertEqual(encoded, "redirect_uri=http%3A%2F%2F127.0.0.1%3A4000%2Fauth%2Fcallback")
 
         // 4. OIDC id_token JWT claim parsing & display identity
         let headerB64 = ChatGPTOAuthService.base64URLEncode(Data(#"{"alg":"RS256"}"#.utf8))
