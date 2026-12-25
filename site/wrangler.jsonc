@@ -1,0 +1,19 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "whatisperil-tv",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./public",
+    "not_found_handling": "404-page"
+  },
+  "routes": [
+    {
+      "pattern": "whatisperil.tv",
+      "custom_domain": true
+    },
+    {
+      "pattern": "www.whatisperil.tv",
+      "custom_domain": true
+    }
+  ]
+}

@@ -14,3 +14,5 @@ __pycache__/
 # Local secrets / env files
 .env
 .env.*
+.wrangler/
+**/.wrangler/
