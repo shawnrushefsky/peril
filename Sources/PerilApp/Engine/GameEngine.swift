@@ -301,7 +301,11 @@ public final class GameEngine: ObservableObject {
         broadcast()
     }
 
-    public func startGame(tournamentGames: Int = 1) {
+    public func startGame(
+        tournamentGames: Int = 1,
+        queuedBoardIds: [String] = [],
+        seriesTitle: String? = nil
+    ) {
         guard !players.isEmpty else {
             hostBannerText = "Waiting for at least 1 player to join."
             broadcast()
@@ -320,16 +324,20 @@ public final class GameEngine: ObservableObject {
         if tournamentGames > 1 {
             var scores: [String: [Int]] = [:]
             for p in players { scores[p.id] = [] }
+            let resolvedSeriesTitle = seriesTitle ?? selectedBoard.seriesTitle
             tournament = TournamentState(
                 totalGames: tournamentGames,
                 currentGameNumber: 1,
+                seriesTitle: resolvedSeriesTitle,
+                queuedBoardIds: queuedBoardIds,
                 gameScoresByPlayerId: scores,
                 completedBoardIds: [],
                 completedBoardTitles: [],
                 hasRecordedCurrentGame: false,
                 isComplete: false
             )
-            log("Starting \(tournamentGames)-Game Champion of Champions Tournament — Game 1: \(selectedBoard.title)")
+            let seriesLabel = resolvedSeriesTitle.map { "\"\($0)\" " } ?? ""
+            log("Starting \(tournamentGames)-Game \(seriesLabel)Champion of Champions Tournament — Game 1: \(selectedBoard.title)")
         } else {
             tournament = nil
             log("Starting game: \(selectedBoard.title)")

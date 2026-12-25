@@ -66,6 +66,22 @@ public struct HostDashboardView: View {
         .sheet(isPresented: $showGenerator) {
             BoardGeneratorSheet(settings: settings, boardStore: boardStore, questionBank: boardStore.questionBank) { newBoard in
                 engine.selectBoard(newBoard)
+                let series = boardStore.seriesBoards(for: newBoard)
+                if series.count >= 2 {
+                    tournamentGames = min(3, series.count)
+                    showToast("Created & queued \(series.count)-game series: \(newBoard.seriesTitle ?? newBoard.title)!")
+                }
+            }
+        }
+        .onChange(of: engine.phase) { _, newPhase in
+            // Auto-select the next queued (or next unplayed) board when a tournament game finishes!
+            if newPhase == .gameOver, let t = engine.tournament, !t.isComplete {
+                if let nextId = t.nextQueuedBoardId,
+                   let nextBoard = boardStore.boards.first(where: { $0.id == nextId }) {
+                    engine.selectBoard(nextBoard)
+                } else if let unplayed = boardStore.boards.first(where: { !t.completedBoardIds.contains($0.id) }) {
+                    engine.selectBoard(unplayed)
+                }
             }
         }
         .sheet(isPresented: $showOpenTrivia) {
@@ -588,6 +604,13 @@ public struct HostDashboardView: View {
                             .font(.headline.bold())
                             .foregroundStyle(.white)
                     }
+                    let matchedSeries = boardStore.seriesBoards(for: engine.selectedBoard)
+                    if matchedSeries.count >= 2 && tournamentGames > 1 {
+                        Text("🏆 Series Queued: \"\(engine.selectedBoard.seriesTitle ?? engine.selectedBoard.title)\" (\(matchedSeries.count) linked boards ready in order)")
+                            .font(.caption.bold())
+                            .foregroundStyle(gold)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     Text(engine.players.isEmpty
                          ? "Scan the QR code on phones (or click Add Test in sidebar) to step up to a podium."
                          : "\(engine.players.count) contestant\(engine.players.count == 1 ? "" : "s") ready • Hosted by \(settings.hostName) (\(settings.hostPersonaPreset.displayName))")
@@ -611,7 +634,25 @@ public struct HostDashboardView: View {
 
                     Button {
                         tvManager.openTVWindow(engine: engine)
-                        engine.startGame(tournamentGames: tournamentGames)
+                        let series = boardStore.seriesBoards(for: engine.selectedBoard)
+                        let queueIds: [String]
+                        let seriesTitle: String?
+                        if tournamentGames > 1 && series.count >= 2 {
+                            // Ensure the tournament always begins at Part 1 if a series is selected
+                            if let part1 = series.first, engine.selectedBoard.id != part1.id {
+                                engine.selectBoard(part1)
+                            }
+                            queueIds = series.prefix(tournamentGames).map(\.id)
+                            seriesTitle = engine.selectedBoard.seriesTitle
+                        } else {
+                            queueIds = []
+                            seriesTitle = nil
+                        }
+                        engine.startGame(
+                            tournamentGames: tournamentGames,
+                            queuedBoardIds: queueIds,
+                            seriesTitle: seriesTitle
+                        )
                     } label: {
                         Label(
                             tournamentGames > 1 ? "Start \(tournamentGames)-Game Tournament" : "Start Game & Open TV",
@@ -644,6 +685,25 @@ public struct HostDashboardView: View {
         let sampleCats = board.singleRound.prefix(3).map(\.title)
 
         return VStack(alignment: .leading, spacing: 9) {
+            if let sIdx = board.seriesIndex, let sTot = board.seriesTotal, sTot > 1 {
+                HStack(spacing: 5) {
+                    Image(systemName: "trophy.fill")
+                        .font(.system(size: 9))
+                    Text("SERIES PART \(sIdx) OF \(sTot)")
+                        .font(.system(size: 9, weight: .black))
+                        .tracking(1.0)
+                    if let sTitle = board.seriesTitle, !sTitle.isEmpty {
+                        Text("• \(sTitle)")
+                            .font(.system(size: 9, weight: .bold))
+                            .opacity(0.9)
+                    }
+                }
+                .foregroundStyle(.black)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(StudioPalette.goldGradient, in: Capsule())
+            }
+
             HStack(alignment: .top, spacing: 6) {
                 Text(board.title)
                     .font(.system(size: 15, weight: .black, design: .rounded))
@@ -720,7 +780,13 @@ public struct HostDashboardView: View {
         .scaleEffect(isSelected ? 1.01 : 1.0)
         .animation(.spring(response: 0.24, dampingFraction: 0.8), value: isSelected)
         .contentShape(Rectangle())
-        .onTapGesture { engine.selectBoard(board) }
+        .onTapGesture {
+            engine.selectBoard(board)
+            let series = boardStore.seriesBoards(for: board)
+            if series.count >= 2 {
+                tournamentGames = min(3, series.count)
+            }
+        }
     }
 
     // MARK: - Live Gameplay Broadcast Director Console

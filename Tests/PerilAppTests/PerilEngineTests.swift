@@ -1315,6 +1315,52 @@ final class PerilEngineTests: XCTestCase {
     }
 
     @MainActor
+    func testThemedTournamentSeriesBuildsUniqueNonRepeatingTrilogyAndAutoQueues() async throws {
+        let settings = SettingsStore(persistToDisk: false)
+        let bank = QuestionBankStore(settings: settings)
+        let candidates = bank.candidateSnapshot(forTheme: "History & Science", difficulty: "Classic", limit: 600, trulyRandom: false)
+        let generator = BoardGeneratorService()
+
+        let boards = try await generator.generateTournamentSeries(
+            gameCount: 3,
+            theme: "History & Science",
+            difficulty: "Classic",
+            extraInstructions: "",
+            mode: .bankOnly,
+            trulyRandom: false,
+            bankCandidates: candidates,
+            config: nil
+        ) { _ in }
+
+        XCTAssertEqual(boards.count, 3)
+        let sharedSeriesId = boards[0].seriesId
+        XCTAssertNotNil(sharedSeriesId)
+
+        var allAnswerKeys = Set<String>()
+        for (idx, b) in boards.enumerated() {
+            XCTAssertEqual(b.totalClueCount, 61)
+            XCTAssertEqual(b.seriesId, sharedSeriesId)
+            XCTAssertEqual(b.seriesIndex, idx + 1)
+            XCTAssertEqual(b.seriesTotal, 3)
+            let answers = (b.singleRound + b.doubleRound).flatMap(\.clues).map(\.answer) + [b.finalClue.answer]
+            for ans in answers {
+                let key = OpenTriviaService.normalizedAnswerKey(ans)
+                XCTAssertTrue(allAnswerKeys.insert(key).inserted, "Duplicate answer across 3-game series: \(ans)")
+            }
+        }
+        XCTAssertEqual(allAnswerKeys.count, 183)
+
+        // Verify TournamentState pre-queued board auto-advance
+        let t = TournamentState(
+            totalGames: 3,
+            currentGameNumber: 1,
+            seriesTitle: boards[0].seriesTitle,
+            queuedBoardIds: boards.map(\.id)
+        )
+        XCTAssertEqual(t.nextQueuedBoardId, boards[1].id)
+    }
+
+    @MainActor
     func testCaptureReadmeScreenshotsIfRequested() async throws {
         guard ProcessInfo.processInfo.environment["PERIL_CAPTURE_SCREENSHOTS"] == "1" else { return }
 

@@ -8,6 +8,7 @@ public struct BoardGeneratorSheet: View {
     public var onBoardCreated: (GameBoard) -> Void
 
     @State private var mode: BoardGenerationMode = .hybridCurated
+    @State private var seriesGameCount: Int = 1
     @State private var trulyRandom: Bool = false
     @State private var theme: String = ""
     @State private var difficulty: String = "Classic"
@@ -66,6 +67,23 @@ public struct BoardGeneratorSheet: View {
             }
             .padding(10)
             .background(Color.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+
+            // Series / Episode Length Selector
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Episode Format").font(.headline)
+                Picker("Format", selection: $seriesGameCount) {
+                    Text("Single Show (61 clues)").tag(1)
+                    Text("2-Game Series (122 clues)").tag(2)
+                    Text("3-Game Series (183 clues)").tag(3)
+                }
+                .pickerStyle(.segmented)
+                Text(seriesGameCount == 1
+                     ? "Builds one complete 61-clue board (Single, Double & Final Peril)."
+                     : "Showrunner plans a cohesive \(seriesGameCount)-chapter story arc around your theme with 0 repeated categories or answers, and auto-queues all \(seriesGameCount) games for a Champion of Champions tournament!")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             // Generation Mode Selector
             VStack(alignment: .leading, spacing: 6) {
@@ -183,7 +201,12 @@ public struct BoardGeneratorSheet: View {
                     Button {
                         generate()
                     } label: {
-                        Label(isGenerating ? "Building..." : "Build 61-Clue Board", systemImage: mode == .bankOnly ? "books.vertical" : "sparkles")
+                        Label(
+                            isGenerating
+                                ? "Building..."
+                                : (seriesGameCount > 1 ? "Build \(seriesGameCount)-Game Series (\(seriesGameCount * 61) Clues)" : "Build 61-Clue Board"),
+                            systemImage: seriesGameCount > 1 ? "trophy.fill" : (mode == .bankOnly ? "books.vertical" : "sparkles")
+                        )
                     }
                     .buttonStyle(StudioGoldButtonStyle())
                     .disabled(isGenerating || (mode != .bankOnly && !settings.hasConfiguredLLM))
@@ -192,13 +215,15 @@ public struct BoardGeneratorSheet: View {
             .padding(22)
         }
         .preferredColorScheme(.dark)
-        .frame(width: 640, height: 570)
+        .frame(width: 660, height: 645)
     }
 
     private func generate() {
         isGenerating = true
         errorMessage = nil
-        progressText = "Selecting top matching pre-validated clues..."
+        progressText = seriesGameCount > 1
+            ? "Planning \(seriesGameCount)-game story arc & selecting clues..."
+            : "Selecting top matching pre-validated clues..."
 
         let cfg: LLMConfig? = settings.hasConfiguredLLM ? settings.makeActiveLLMConfig() : nil
         let topic = trulyRandom ? "" : theme
@@ -206,28 +231,57 @@ public struct BoardGeneratorSheet: View {
         let diff = difficulty
         let notes = extraNotes
         let chosenMode = mode
-        let candidates = questionBank.candidateSnapshot(forTheme: topic, difficulty: diff, limit: 190, trulyRandom: isRandom)
+        let count = seriesGameCount
+        let candidateLimit = count > 1 ? max(360, count * 160) : 190
+        let candidates = questionBank.candidateSnapshot(forTheme: topic, difficulty: diff, limit: candidateLimit, trulyRandom: isRandom)
 
         Task {
             do {
-                let board = try await generator.generateBoard(
-                    theme: topic,
-                    difficulty: diff,
-                    extraInstructions: notes,
-                    mode: chosenMode,
-                    trulyRandom: isRandom,
-                    bankCandidates: candidates,
-                    config: cfg
-                ) { status in
-                    Task { @MainActor in
-                        progressText = status
+                if count > 1 {
+                    let boards = try await generator.generateTournamentSeries(
+                        gameCount: count,
+                        theme: topic,
+                        difficulty: diff,
+                        extraInstructions: notes,
+                        mode: chosenMode,
+                        trulyRandom: isRandom,
+                        bankCandidates: candidates,
+                        config: cfg
+                    ) { status in
+                        Task { @MainActor in
+                            progressText = status
+                        }
                     }
-                }
-                await MainActor.run {
-                    try? boardStore.saveCustomBoard(board)
-                    onBoardCreated(board)
-                    isGenerating = false
-                    dismiss()
+                    await MainActor.run {
+                        for b in boards {
+                            try? boardStore.saveCustomBoard(b)
+                        }
+                        if let first = boards.first {
+                            onBoardCreated(first)
+                        }
+                        isGenerating = false
+                        dismiss()
+                    }
+                } else {
+                    let board = try await generator.generateBoard(
+                        theme: topic,
+                        difficulty: diff,
+                        extraInstructions: notes,
+                        mode: chosenMode,
+                        trulyRandom: isRandom,
+                        bankCandidates: candidates,
+                        config: cfg
+                    ) { status in
+                        Task { @MainActor in
+                            progressText = status
+                        }
+                    }
+                    await MainActor.run {
+                        try? boardStore.saveCustomBoard(board)
+                        onBoardCreated(board)
+                        isGenerating = false
+                        dismiss()
+                    }
                 }
             } catch {
                 await MainActor.run {

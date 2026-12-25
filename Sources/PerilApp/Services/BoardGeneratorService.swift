@@ -24,6 +24,32 @@ public enum BoardGenerationMode: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+public struct SeriesEpisodePlan: Codable, Sendable, Equatable {
+    public let episodeNumber: Int
+    public let chapterTitle: String
+    public let arcFocus: String
+    public let suggestedAngles: [String]
+
+    public init(episodeNumber: Int, chapterTitle: String, arcFocus: String, suggestedAngles: [String]) {
+        self.episodeNumber = episodeNumber
+        self.chapterTitle = chapterTitle
+        self.arcFocus = arcFocus
+        self.suggestedAngles = suggestedAngles
+    }
+}
+
+public struct TournamentSeriesPlan: Codable, Sendable, Equatable {
+    public let seriesTitle: String
+    public let seriesTagline: String
+    public let episodes: [SeriesEpisodePlan]
+
+    public init(seriesTitle: String, seriesTagline: String, episodes: [SeriesEpisodePlan]) {
+        self.seriesTitle = seriesTitle
+        self.seriesTagline = seriesTagline
+        self.episodes = episodes
+    }
+}
+
 public final class BoardGeneratorService: Sendable {
     private let llmClient: LLMClient
 
@@ -86,6 +112,9 @@ public final class BoardGeneratorService: Sendable {
         mode: BoardGenerationMode = .hybridCurated,
         trulyRandom: Bool = false,
         bankCandidates: [BankClue] = [],
+        initialAvoidCategoryTitles: [String] = [],
+        initialAvoidAnswers: [String] = [],
+        initialExcludedBankIds: Set<String> = [],
         config: LLMConfig?,
         onProgress: @escaping @Sendable (String) -> Void
     ) async throws -> GameBoard {
@@ -93,13 +122,19 @@ public final class BoardGeneratorService: Sendable {
         let isRandom = trulyRandom || trimmedTheme.isEmpty || trimmedTheme.caseInsensitiveCompare("Truly Random") == .orderedSame
         let cleanTheme = isRandom ? "Truly Random" : trimmedTheme
 
+        let excludedAnswerKeys = Set(initialAvoidAnswers.map { OpenTriviaService.normalizedAnswerKey($0) }.filter { !$0.isEmpty })
+        let filteredCandidates = bankCandidates.filter {
+            !initialExcludedBankIds.contains($0.id)
+            && !excludedAnswerKeys.contains(OpenTriviaService.normalizedAnswerKey($0.answer))
+        }
+
         // Bank-Only offline path if no LLM key is configured
         if mode == .bankOnly && (config == nil || config?.isConfigured == false) {
             onProgress(isRandom
                 ? "Dealing 61 truly random pre-validated clues from local Question Bank..."
                 : "Curating 61 pre-validated clues from local Question Bank...")
             return try assembleLocalBankBoard(
-                candidates: bankCandidates,
+                candidates: filteredCandidates,
                 theme: cleanTheme,
                 difficulty: difficulty
             )
@@ -109,12 +144,14 @@ public final class BoardGeneratorService: Sendable {
             throw LLMError.missingAPIKey(config?.provider.displayName ?? "LLM")
         }
 
-        if mode == .fullAI || bankCandidates.count < 15 {
+        if mode == .fullAI || filteredCandidates.count < 15 {
             return try await generateFullAIBoard(
                 theme: cleanTheme,
                 trulyRandom: isRandom,
                 difficulty: difficulty,
                 extraInstructions: extraInstructions,
+                initialAvoidCategoryTitles: initialAvoidCategoryTitles,
+                initialAvoidAnswers: initialAvoidAnswers,
                 config: config,
                 onProgress: onProgress
             )
@@ -127,10 +164,207 @@ public final class BoardGeneratorService: Sendable {
             difficulty: difficulty,
             extraInstructions: extraInstructions,
             allowOriginalGapFill: (mode == .hybridCurated),
-            candidates: bankCandidates,
+            candidates: filteredCandidates,
+            initialAvoidCategoryTitles: initialAvoidCategoryTitles,
+            initialAvoidAnswers: initialAvoidAnswers,
+            initialExcludedBankIds: initialExcludedBankIds,
             config: config,
             onProgress: onProgress
         )
+    }
+
+    // MARK: - Cohesive Multi-Game Themed Tournament Series (2 or 3 Linked 61-Clue Boards!)
+
+    /// Plans a cohesive 2- or 3-episode narrative arc around a theme and generates linked 61-clue boards
+    /// with ZERO repeated categories and ZERO repeated answers across all 122–183 clues!
+    public func generateTournamentSeries(
+        gameCount: Int,
+        theme: String,
+        difficulty: String,
+        extraInstructions: String,
+        mode: BoardGenerationMode = .hybridCurated,
+        trulyRandom: Bool = false,
+        bankCandidates: [BankClue] = [],
+        config: LLMConfig?,
+        onProgress: @escaping @Sendable (String) -> Void
+    ) async throws -> [GameBoard] {
+        let count = min(3, max(2, gameCount))
+        let trimmedTheme = theme.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isRandom = trulyRandom || trimmedTheme.isEmpty || trimmedTheme.caseInsensitiveCompare("Truly Random") == .orderedSame
+        let cleanTheme = isRandom ? "Truly Random" : trimmedTheme
+        let seriesId = "series-\(UUID().uuidString.prefix(8).lowercased())"
+
+        let plan: TournamentSeriesPlan
+        if !isRandom, let cfg = config, cfg.isConfigured, mode != .bankOnly {
+            onProgress("Showrunner planning \(count)-game story arc for \"\(cleanTheme)\"...")
+            plan = await planSeriesArc(
+                gameCount: count,
+                theme: cleanTheme,
+                difficulty: difficulty,
+                extraInstructions: extraInstructions,
+                config: cfg
+            )
+        } else {
+            plan = Self.fallbackSeriesPlan(gameCount: count, theme: cleanTheme, trulyRandom: isRandom)
+        }
+
+        var builtBoards: [GameBoard] = []
+        var usedCategoryTitles: [String] = []
+        var usedAnswerLabels: [String] = []
+        var usedBankIds = Set<String>()
+        let baseDate = Date()
+
+        for (idx, episode) in plan.episodes.prefix(count).enumerated() {
+            let gameNum = idx + 1
+            let chapterTheme = isRandom
+                ? "Truly Random"
+                : "\(cleanTheme) — Chapter \(gameNum) of \(count): \"\(episode.chapterTitle)\" (\(episode.arcFocus))"
+            let angleNotes = episode.suggestedAngles.isEmpty
+                ? ""
+                : "Suggested angles for this chapter: \(episode.suggestedAngles.joined(separator: ", "))."
+            let seriesContinuityNote = """
+            SERIES CONTEXT: This is Game \(gameNum) of \(count) in the "\(plan.seriesTitle)" Champion of Champions trilogy (\(plan.seriesTagline)).
+            Chapter Focus: \(episode.arcFocus). \(angleNotes)
+            \(gameNum == count ? "This is the GRAND FINALE chapter — make Final Peril an unforgettable series-capping climax!" : "Build excitement toward the later chapters without repeating topics.")
+            \(extraInstructions)
+            """
+
+            var board = try await generateBoard(
+                theme: chapterTheme,
+                difficulty: difficulty,
+                extraInstructions: seriesContinuityNote,
+                mode: mode,
+                trulyRandom: isRandom,
+                bankCandidates: bankCandidates,
+                initialAvoidCategoryTitles: usedCategoryTitles,
+                initialAvoidAnswers: usedAnswerLabels,
+                initialExcludedBankIds: usedBankIds,
+                config: config
+            ) { subStatus in
+                onProgress("Game \(gameNum)/\(count) (\(episode.chapterTitle)): \(subStatus)")
+            }
+
+            // Stamp consistent series metadata & cohesive chapter title
+            board.seriesId = seriesId
+            board.seriesTitle = plan.seriesTitle
+            board.seriesIndex = gameNum
+            board.seriesTotal = count
+            board.createdAt = baseDate.addingTimeInterval(TimeInterval(idx))
+            if !isRandom {
+                board.title = "\(plan.seriesTitle) — Pt. \(gameNum): \(episode.chapterTitle)"
+                if board.description.isEmpty || board.description.contains("61-clue") {
+                    board.description = "Part \(gameNum) of \(count) in \(plan.seriesTitle): \(episode.arcFocus)"
+                }
+            } else {
+                board.title = "\(plan.seriesTitle) — Game \(gameNum): \(board.title)"
+            }
+
+            // Accumulate all categories, answers, and bank prompts so subsequent games never collide!
+            let roundCats = (board.singleRound + board.doubleRound).map(\.title)
+            usedCategoryTitles.append(contentsOf: roundCats)
+            usedCategoryTitles.append(board.finalClue.category)
+            let roundAnswers = (board.singleRound + board.doubleRound).flatMap(\.clues).map(\.answer) + [board.finalClue.answer]
+            usedAnswerLabels.append(contentsOf: roundAnswers)
+            let usedKeys = Set(roundAnswers.map { OpenTriviaService.normalizedAnswerKey($0) })
+            for c in bankCandidates where usedKeys.contains(OpenTriviaService.normalizedAnswerKey(c.answer)) {
+                usedBankIds.insert(c.id)
+            }
+
+            builtBoards.append(board)
+        }
+
+        return builtBoards
+    }
+
+    public static func fallbackSeriesPlan(gameCount: Int, theme: String, trulyRandom: Bool) -> TournamentSeriesPlan {
+        let count = min(3, max(2, gameCount))
+        if trulyRandom {
+            let titles = ["Opening Clash", "Semifinal Showdown", "Championship Finale"]
+            let eps = (0..<count).map { i in
+                SeriesEpisodePlan(
+                    episodeNumber: i + 1,
+                    chapterTitle: titles[i],
+                    arcFocus: "Eclectic general knowledge round \(i + 1) with completely fresh categories.",
+                    suggestedAngles: []
+                )
+            }
+            return TournamentSeriesPlan(
+                seriesTitle: "Champion of Champions",
+                seriesTagline: "A \(count)-game total-point trivia showdown.",
+                episodes: eps
+            )
+        }
+        let actTitles = count == 2
+            ? ["Act I: Origins & Classics", "Act II: Icons & Grand Finale"]
+            : ["Act I: Origins & Traditions", "Act II: Pop Culture & Spectacle", "Act III: Legends & Grand Finale"]
+        let actFocuses = count == 2
+            ? [
+                "Begin the \(theme) journey with foundations, history, traditions, and beloved classics.",
+                "Escalate the \(theme) showdown with pop culture, music, visual landmarks, wordplay, and an epic finale."
+            ]
+            : [
+                "Open the \(theme) trilogy with origins, history, global traditions, and timeless classics.",
+                "Raise the stakes in \(theme) with movies, music, food, science/nature, and playful wordplay.",
+                "Close the \(theme) saga with deep cuts, legends, modern twists, and a dramatic series-capping Final Peril."
+            ]
+        let eps = (0..<count).map { i in
+            SeriesEpisodePlan(
+                episodeNumber: i + 1,
+                chapterTitle: actTitles[i],
+                arcFocus: actFocuses[i],
+                suggestedAngles: []
+            )
+        }
+        return TournamentSeriesPlan(
+            seriesTitle: "\(theme) Trilogy".replacingOccurrences(of: "Trilogy", with: count == 2 ? "Two-Night Special" : "Trilogy"),
+            seriesTagline: "A \(count)-part Champion of Champions journey through \(theme).",
+            episodes: eps
+        )
+    }
+
+    private func planSeriesArc(
+        gameCount: Int,
+        theme: String,
+        difficulty: String,
+        extraInstructions: String,
+        config: LLMConfig
+    ) async -> TournamentSeriesPlan {
+        let fallback = Self.fallbackSeriesPlan(gameCount: gameCount, theme: theme, trulyRandom: false)
+        let systemPrompt = """
+        You are the executive showrunner of "Peril!", a primetime Jeopardy-style quiz show.
+        Design a cohesive, thrilling \(gameCount)-game Champion of Champions tournament series around the theme "\(theme)".
+        Give the series a catchy overarching "seriesTitle" (2-5 words), a crisp 1-sentence "seriesTagline", and \(gameCount) distinct chapter episodes that tell a coherent story or progression (for example: Eve -> Peak Celebration -> New Year; or Origins -> Golden Age -> Modern Legends; or Departure -> Voyage -> Homecoming).
+        Every episode MUST have completely distinct sub-themes/angles so the \(gameCount * 12) categories across the series NEVER overlap!
+        Return ONLY valid JSON:
+        {
+          "seriesTitle": "Catchy Series Title",
+          "seriesTagline": "Crisp 1-sentence series arc preview",
+          "episodes": [
+            {
+              "episodeNumber": 1,
+              "chapterTitle": "Punchy 2-4 word chapter title",
+              "arcFocus": "1-sentence story/angle focus for this game",
+              "suggestedAngles": ["angle 1", "angle 2", "angle 3", "angle 4"]
+            }
+          ]
+        }
+        """
+        let notes = extraInstructions.isEmpty ? "" : "\nProducer notes: \(extraInstructions)"
+        let userPrompt = "Theme: \(theme)\nSeries Length: \(gameCount) full 61-clue games\nDifficulty: \(difficulty)\(notes)"
+
+        if let jsonStr = try? await llmClient.completeJSON(
+            systemPrompt: systemPrompt,
+            userPrompt: userPrompt,
+            config: config,
+            temperature: 0.72,
+            maxTokens: 1200
+        ),
+           let data = jsonStr.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode(TournamentSeriesPlan.self, from: data),
+           decoded.episodes.count >= gameCount {
+            return decoded
+        }
+        return fallback
     }
 
     // MARK: - Hybrid / Bank-Curated AI Producer Mode
@@ -180,10 +414,14 @@ public final class BoardGeneratorService: Sendable {
         extraInstructions: String,
         allowOriginalGapFill: Bool,
         candidates: [BankClue],
+        initialAvoidCategoryTitles: [String] = [],
+        initialAvoidAnswers: [String] = [],
+        initialExcludedBankIds: Set<String> = [],
         config: LLMConfig,
         onProgress: @escaping @Sendable (String) -> Void
     ) async throws -> GameBoard {
         let lookup = Dictionary(uniqueKeysWithValues: candidates.map { ($0.id, $0) })
+        let initialExcludedAnswerKeys = Set(initialAvoidAnswers.map { OpenTriviaService.normalizedAnswerKey($0) }.filter { !$0.isEmpty })
 
         // Partition by source category & unique answers first so Single & Double Peril never collide!
         let (singlePool, rawDoublePool) = Self.partitionCandidatesByCategory(candidates)
@@ -201,15 +439,15 @@ public final class BoardGeneratorService: Sendable {
             pool: singlePool,
             lookup: lookup,
             archetypes: episodeBlueprint.singleRound,
-            avoidCategoryTitles: [],
-            excludedBankIds: [],
-            excludedAnswers: [],
-            avoidAnswerLabels: [],
+            avoidCategoryTitles: initialAvoidCategoryTitles,
+            excludedBankIds: initialExcludedBankIds,
+            excludedAnswers: initialExcludedAnswerKeys,
+            avoidAnswerLabels: initialAvoidAnswers,
             config: config
         )
 
-        let singleTitles = singleResult.categories.map(\.title)
-        let singleAnswerLabels = singleResult.categories.flatMap(\.clues).map(\.answer)
+        let singleTitles = initialAvoidCategoryTitles + singleResult.categories.map(\.title)
+        let singleAnswerLabels = initialAvoidAnswers + singleResult.categories.flatMap(\.clues).map(\.answer)
         let doublePool = rawDoublePool.filter {
             !singleResult.usedBankIds.contains($0.id)
             && !singleResult.usedAnswerKeys.contains(OpenTriviaService.normalizedAnswerKey($0.answer))
@@ -638,6 +876,8 @@ public final class BoardGeneratorService: Sendable {
         trulyRandom: Bool,
         difficulty: String,
         extraInstructions: String,
+        initialAvoidCategoryTitles: [String] = [],
+        initialAvoidAnswers: [String] = [],
         config: LLMConfig,
         onProgress: @escaping @Sendable (String) -> Void
     ) async throws -> GameBoard {
@@ -651,12 +891,13 @@ public final class BoardGeneratorService: Sendable {
             difficulty: difficulty,
             extraInstructions: extraInstructions,
             archetypes: episodeBlueprint.singleRound,
-            avoidCategoryTitles: [],
+            avoidCategoryTitles: initialAvoidCategoryTitles,
+            avoidAnswers: initialAvoidAnswers,
             config: config
         )
 
-        let singleTitles = singleCategories.map(\.title)
-        let singleAnswers = singleCategories.flatMap(\.clues).map(\.answer)
+        let singleTitles = initialAvoidCategoryTitles + singleCategories.map(\.title)
+        let singleAnswers = initialAvoidAnswers + singleCategories.flatMap(\.clues).map(\.answer)
         onProgress("Writing 6 fresh Double Peril categories...")
 
         var doubleCategories = try await generateRound(

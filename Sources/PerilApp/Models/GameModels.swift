@@ -238,6 +238,10 @@ public struct GameBoard: Identifiable, Codable, Sendable, Equatable {
     public var singleRound: [TriviaCategory]
     public var doubleRound: [TriviaCategory]
     public var finalClue: FinalClue
+    public var seriesId: String?
+    public var seriesTitle: String?
+    public var seriesIndex: Int?
+    public var seriesTotal: Int?
 
     public init(
         id: String = UUID().uuidString,
@@ -248,7 +252,11 @@ public struct GameBoard: Identifiable, Codable, Sendable, Equatable {
         createdAt: Date = Date(),
         singleRound: [TriviaCategory],
         doubleRound: [TriviaCategory],
-        finalClue: FinalClue
+        finalClue: FinalClue,
+        seriesId: String? = nil,
+        seriesTitle: String? = nil,
+        seriesIndex: Int? = nil,
+        seriesTotal: Int? = nil
     ) {
         self.id = id
         self.title = title
@@ -259,6 +267,10 @@ public struct GameBoard: Identifiable, Codable, Sendable, Equatable {
         self.singleRound = singleRound
         self.doubleRound = doubleRound
         self.finalClue = finalClue
+        self.seriesId = seriesId
+        self.seriesTitle = seriesTitle
+        self.seriesIndex = seriesIndex
+        self.seriesTotal = seriesTotal
     }
 
     public var totalClueCount: Int {

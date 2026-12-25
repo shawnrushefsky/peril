@@ -781,9 +781,10 @@ public struct TVBoardView: View {
         let winner = ranked.first
         let headline: String
         if let t = tournament {
+            let seriesPrefix = t.seriesTitle.map { "\($0.uppercased()) • " } ?? ""
             headline = t.isComplete
-                ? "CHAMPION OF CHAMPIONS • \(t.totalGames)-GAME TOTAL"
-                : "GAME \(t.currentGameNumber) OF \(t.totalGames) COMPLETE • TOURNAMENT LEADER"
+                ? "\(seriesPrefix)CHAMPION OF CHAMPIONS • \(t.totalGames)-GAME TOTAL"
+                : "\(seriesPrefix)GAME \(t.currentGameNumber) OF \(t.totalGames) COMPLETE • TOURNAMENT LEADER"
         } else {
             headline = "TONIGHT'S PERIL CHAMPION"
         }

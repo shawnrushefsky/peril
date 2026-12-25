@@ -99,6 +99,8 @@ public struct FinalPerilContext: Codable, Sendable, Equatable {
 public struct TournamentState: Codable, Sendable, Equatable {
     public var totalGames: Int
     public var currentGameNumber: Int
+    public var seriesTitle: String?
+    public var queuedBoardIds: [String]
     public var gameScoresByPlayerId: [String: [Int]]
     public var completedBoardIds: [String]
     public var completedBoardTitles: [String]
@@ -108,6 +110,8 @@ public struct TournamentState: Codable, Sendable, Equatable {
     public init(
         totalGames: Int,
         currentGameNumber: Int = 1,
+        seriesTitle: String? = nil,
+        queuedBoardIds: [String] = [],
         gameScoresByPlayerId: [String: [Int]] = [:],
         completedBoardIds: [String] = [],
         completedBoardTitles: [String] = [],
@@ -116,11 +120,22 @@ public struct TournamentState: Codable, Sendable, Equatable {
     ) {
         self.totalGames = max(2, totalGames)
         self.currentGameNumber = max(1, currentGameNumber)
+        self.seriesTitle = seriesTitle
+        self.queuedBoardIds = queuedBoardIds
         self.gameScoresByPlayerId = gameScoresByPlayerId
         self.completedBoardIds = completedBoardIds
         self.completedBoardTitles = completedBoardTitles
         self.hasRecordedCurrentGame = hasRecordedCurrentGame
         self.isComplete = isComplete
+    }
+
+    /// Returns the pre-queued board ID for the upcoming game (if a series or playlist was queued).
+    public var nextQueuedBoardId: String? {
+        let nextIndex = currentGameNumber // 0-based index for (currentGameNumber + 1)
+        if queuedBoardIds.indices.contains(nextIndex) {
+            return queuedBoardIds[nextIndex]
+        }
+        return queuedBoardIds.first(where: { !completedBoardIds.contains($0) })
     }
 
     public func priorTotal(for playerId: String) -> Int {

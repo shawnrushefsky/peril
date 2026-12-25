@@ -37,10 +37,24 @@ public final class BoardStore: ObservableObject {
                     custom.append(formatted)
                 }
             }
-            custom.sort { $0.createdAt > $1.createdAt }
+            custom.sort { a, b in
+                // Keep episodes from the same series neatly grouped in chapter order (Part 1, Part 2, Part 3)
+                if let sa = a.seriesId, let sb = b.seriesId, sa == sb {
+                    return (a.seriesIndex ?? 0) < (b.seriesIndex ?? 0)
+                }
+                return a.createdAt > b.createdAt
+            }
             loaded.append(contentsOf: custom)
         }
         boards = loaded
+    }
+
+    /// Returns all saved boards belonging to the same series as `board`, sorted in chapter order (Part 1 -> Part N).
+    public func seriesBoards(for board: GameBoard) -> [GameBoard] {
+        guard let sid = board.seriesId, !sid.isEmpty else { return [] }
+        return boards
+            .filter { $0.seriesId == sid }
+            .sorted { ($0.seriesIndex ?? 0) < ($1.seriesIndex ?? 0) }
     }
 
     public func saveCustomBoard(_ board: GameBoard) throws {
