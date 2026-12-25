@@ -610,6 +610,14 @@ public struct HostDashboardView: View {
                     }
                 }
 
+                if let occ = p.occupation, !occ.isEmpty {
+                    Text(occ)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(softText.opacity(0.85))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+
                 // Miniature Jeopardy LED score box (+ cumulative tournament total when in multi-game mode)
                 HStack(spacing: 5) {
                     Text(formatMoney(p.score))

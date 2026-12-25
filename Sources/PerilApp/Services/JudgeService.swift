@@ -241,14 +241,23 @@ public final class JudgeService: Sendable {
     public static func buildHostIntroPrompt(
         hostProfile: HostProfile,
         boardTitle: String,
-        playerNames: [String]
+        playerNames: [String],
+        contestantsAlreadyIntroduced: Bool = false
     ) -> String {
         let cleanNames = playerNames
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
 
         let rosterRule: String
-        if cleanNames.count == 1 {
+        if contestantsAlreadyIntroduced {
+            if cleanNames.count == 1 {
+                rosterRule = "The announcer just introduced our solo contestant (\(cleanNames[0])) with their career bio. Give a crisp, warm handoff (e.g. 'Thank you!'), introduce yourself, welcome them to Peril, and cue tonight's categories — do NOT repeat their career or say 'contestants' plural."
+            } else if cleanNames.count >= 2 {
+                rosterRule = "The announcer just introduced tonight's \(cleanNames.count) contestants with their career bios. Give a crisp, warm handoff (e.g. 'Thank you!'), introduce yourself, welcome everyone (plural) to Peril, and cue tonight's categories — do NOT re-list all their jobs."
+            } else {
+                rosterRule = "The announcer just introduced tonight's players. Introduce yourself warmly and cue tonight's categories."
+            }
+        } else if cleanNames.count == 1 {
             rosterRule = "Tonight there is 1 solo contestant: \(cleanNames[0]). You may welcome them by name, and do NOT say 'contestants' plural."
         } else if cleanNames.count >= 2 {
             let formattedNames: String
@@ -277,6 +286,7 @@ public final class JudgeService: Sendable {
         hostProfile: HostProfile,
         boardTitle: String,
         playerNames: [String] = [],
+        contestantsAlreadyIntroduced: Bool = false,
         llmConfig: LLMConfig?,
         maxWaitSeconds: Double? = nil
     ) async -> String {
@@ -293,7 +303,8 @@ public final class JudgeService: Sendable {
             .filter { !$0.isEmpty }
             .sorted()
             .joined(separator: ",")
-        let cacheKey = "intro_v2|\(config.provider.rawValue)|\(config.model)|\(hostProfile.cacheSignature)|\(boardTitle.lowercased())|roster:\(rosterKey)"
+        let rollCallFlag = contestantsAlreadyIntroduced ? "1" : "0"
+        let cacheKey = "intro_v2|\(config.provider.rawValue)|\(config.model)|\(hostProfile.cacheSignature)|\(boardTitle.lowercased())|roster:\(rosterKey)|rc:\(rollCallFlag)"
         if let cached = cache.lookupHostLine(rawKey: cacheKey) {
             return cached
         }
@@ -301,7 +312,8 @@ public final class JudgeService: Sendable {
         let systemPrompt = Self.buildHostIntroPrompt(
             hostProfile: hostProfile,
             boardTitle: boardTitle,
-            playerNames: playerNames
+            playerNames: playerNames,
+            contestantsAlreadyIntroduced: contestantsAlreadyIntroduced
         )
 
         let work: @Sendable () async -> String = { [llmClient, cache] in

@@ -251,6 +251,13 @@ public struct TVBoardView: View {
         let activeCat = (engine.roundIntroCategoryIndex >= 0 && engine.roundIntroCategoryIndex < categories.count)
             ? categories[engine.roundIntroCategoryIndex]
             : nil
+        let spotlightPlayer = engine.introSpotlightPlayerId.flatMap { id in
+            engine.players.first(where: { $0.id == id })
+        }
+        let spotlightIndex = spotlightPlayer.flatMap { sp in
+            engine.players.firstIndex(where: { $0.id == sp.id })
+        }
+        let hasContestantBios = (engine.round == .single && engine.players.contains(where: { $0.hasOccupation }))
 
         return ZStack {
             clueCardBackground
@@ -288,14 +295,84 @@ public struct TVBoardView: View {
                 }
                 .padding(.horizontal, 56 * scale)
                 .transition(.opacity)
+            } else if let sp = spotlightPlayer {
+                let accent = Color(hex: sp.colorHex) ?? gold
+                let slotLabel = (engine.players.count > 1 && spotlightIndex != nil)
+                    ? "CONTESTANT \((spotlightIndex ?? 0) + 1) OF \(engine.players.count)"
+                    : "MEET TONIGHT'S CONTESTANT"
+
+                VStack(spacing: 22 * scale) {
+                    Text(slotLabel)
+                        .font(.system(size: 26 * scale, weight: .black, design: .rounded))
+                        .tracking(4 * scale)
+                        .foregroundStyle(gold)
+
+                    VStack(spacing: 18 * scale) {
+                        Capsule()
+                            .fill(accent)
+                            .frame(width: 140 * scale, height: 8 * scale)
+                            .shadow(color: accent.opacity(0.95), radius: 12 * scale)
+
+                        Text(sp.name.uppercased())
+                            .font(.system(size: 76 * scale, weight: .black, design: .rounded))
+                            .multilineTextAlignment(.center)
+                            .minimumScaleFactor(0.55)
+                            .foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.85), radius: 10, y: 5)
+
+                        if let bio = sp.formattedOccupationPhrase {
+                            Text(bio)
+                                .font(.system(size: 36 * scale, weight: .semibold, design: .serif))
+                                .italic()
+                                .multilineTextAlignment(.center)
+                                .foregroundStyle(gold)
+                                .shadow(color: .black.opacity(0.85), radius: 6, y: 3)
+                                .padding(.horizontal, 28 * scale)
+                        }
+
+                        if let sigImage = decodeSignatureImage(sp.signatureDataURL) {
+                            Image(nsImage: sigImage)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(maxWidth: 340 * scale, maxHeight: 74 * scale)
+                                .padding(.top, 4 * scale)
+                                .shadow(color: accent.opacity(0.65), radius: 8 * scale)
+                        }
+                    }
+                    .padding(.horizontal, 56 * scale)
+                    .padding(.vertical, 38 * scale)
+                    .background(
+                        LinearGradient(
+                            colors: [accent.opacity(0.24), Color.black.opacity(0.45)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        in: RoundedRectangle(cornerRadius: 24 * scale, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 24 * scale, style: .continuous)
+                            .stroke(accent.opacity(0.85), lineWidth: 3)
+                    )
+                    .shadow(color: accent.opacity(0.42), radius: 24 * scale)
+                }
+                .padding(.horizontal, 60 * scale)
+                .id("spotlight-\(sp.id)")
+                .transition(.scale(scale: 0.92).combined(with: .opacity))
             } else {
                 VStack(spacing: 24 * scale) {
-                    Text(engine.round == .double ? "DOUBLE PERIL CATEGORIES" : "TONIGHT'S CATEGORIES")
+                    Text(
+                        activeCat != nil
+                            ? (engine.round == .double ? "DOUBLE PERIL CATEGORIES" : "TONIGHT'S CATEGORIES")
+                            : (hasContestantBios ? "THIS IS PERIL!" : (engine.round == .double ? "DOUBLE PERIL CATEGORIES" : "TONIGHT'S CATEGORIES"))
+                    )
                         .font(.system(size: 28 * scale, weight: .black))
                         .tracking(3.5 * scale)
                         .foregroundStyle(gold)
 
-                    Text(activeCat?.title ?? engine.round.displayTitle)
+                    Text(
+                        activeCat?.title
+                            ?? (hasContestantBios ? (engine.players.count == 1 ? "MEET TONIGHT'S CONTESTANT" : "MEET TONIGHT'S CONTESTANTS") : engine.round.displayTitle)
+                    )
                         .font(.system(size: 72 * scale, weight: .black))
                         .multilineTextAlignment(.center)
                         .minimumScaleFactor(0.55)
@@ -926,6 +1003,7 @@ public struct TVBoardView: View {
             } else {
                 ForEach(engine.players) { player in
                     let isSelector = (engine.selectingPlayerId == player.id && engine.phase == .board)
+                    let isSpotlight = (engine.phase == .roundIntro && engine.introSpotlightPlayerId == player.id)
                     let isBuzzed = (engine.activeClue?.activeBuzzerPlayerId == player.id && (engine.phase == .playerAnswering || engine.phase == .judging))
                     let accent = Color(hex: player.colorHex) ?? gold
                     let showDelta = (engine.phase == .clueResult || engine.phase == .reboundPause)
@@ -989,7 +1067,7 @@ public struct TVBoardView: View {
                     .background(
                         LinearGradient(
                             colors: [
-                                accent.opacity(isBuzzed ? 0.56 : (isSelector ? 0.42 : 0.30)),
+                                accent.opacity((isBuzzed || isSpotlight) ? 0.56 : (isSelector ? 0.42 : 0.30)),
                                 Color(red: 0.04, green: 0.08, blue: 0.48),
                                 Color(red: 0.02, green: 0.04, blue: 0.28)
                             ],
@@ -1000,7 +1078,7 @@ public struct TVBoardView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 12 * scale))
                     .overlay(
                         RoundedRectangle(cornerRadius: 12 * scale)
-                            .stroke(isBuzzed ? emerald : (isSelector ? gold : accent), lineWidth: isBuzzed ? 4.5 : (isSelector ? 3.5 : 2.8))
+                            .stroke(isBuzzed ? emerald : ((isSelector || isSpotlight) ? gold : accent), lineWidth: (isBuzzed || isSpotlight) ? 4.5 : (isSelector ? 3.5 : 2.8))
                     )
                     .overlay(alignment: .topTrailing) {
                         if showDelta {
@@ -1015,8 +1093,8 @@ public struct TVBoardView: View {
                                 .transition(.scale.combined(with: .opacity))
                         }
                     }
-                    .shadow(color: isBuzzed ? emerald.opacity(0.88) : (isSelector ? gold.opacity(0.55) : accent.opacity(0.55)), radius: isBuzzed ? 18 : 13)
-                    .offset(y: isBuzzed ? -6 : 0)
+                    .shadow(color: isBuzzed ? emerald.opacity(0.88) : ((isSelector || isSpotlight) ? gold.opacity(0.75) : accent.opacity(0.55)), radius: (isBuzzed || isSpotlight) ? 18 : 13)
+                    .offset(y: (isBuzzed || isSpotlight) ? -6 : 0)
                 }
             }
         }

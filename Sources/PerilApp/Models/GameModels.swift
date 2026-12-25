@@ -286,6 +286,7 @@ public struct Player: Identifiable, Codable, Sendable, Equatable {
     public let id: String
     public var name: String
     public var spokenName: String?
+    public var occupation: String?
     public var colorHex: String
     public var score: Int
     public var isConnected: Bool
@@ -298,10 +299,123 @@ public struct Player: Identifiable, Codable, Sendable, Equatable {
         return trimmed.isEmpty ? name : trimmed
     }
 
+    public var hasOccupation: Bool {
+        let trimmed = occupation?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return !trimmed.isEmpty
+    }
+
+    /// Formats the player's career/bio into classic broadcast announcer phrasing
+    /// (e.g. "Software engineer from Seattle" -> "A software engineer from Seattle",
+    /// "AI researcher" -> "An AI researcher", "From Austin, Texas" -> "From Austin, Texas").
+    public var formattedOccupationPhrase: String? {
+        Self.formatOccupationPhrase(occupation, capitalizeStart: true)
+    }
+
+    /// Same broadcast phrase with a lowercase lead-in for "...and a software engineer from Seattle".
+    public var formattedOccupationPhraseLowercased: String? {
+        Self.formatOccupationPhrase(occupation, capitalizeStart: false)
+    }
+
+    public static func formatOccupationPhrase(_ raw: String?, capitalizeStart: Bool = true) -> String? {
+        guard var trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        while let last = trimmed.last, ".!,".contains(last) {
+            trimmed.removeLast()
+        }
+        trimmed = trimmed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let lower = trimmed.lowercased()
+        let skipArticlePrefixes = [
+            "a ", "an ", "the ", "our ", "your ", "my ", "this ",
+            "from ", "originally ", "currently ", "hailing from ", "based in ", "living in ", "born in "
+        ]
+        if skipArticlePrefixes.contains(where: { lower.hasPrefix($0) }) {
+            if capitalizeStart {
+                return trimmed.prefix(1).uppercased() + trimmed.dropFirst()
+            } else {
+                return trimmed.prefix(1).lowercased() + trimmed.dropFirst()
+            }
+        }
+
+        let firstWord = String(trimmed.split(separator: " ").first ?? Substring(trimmed))
+        let firstWordLetters = firstWord.filter(\.isLetter)
+        let uppercaseCount = firstWordLetters.filter(\.isUppercase).count
+        let preserveFirstWordCase = uppercaseCount >= 2 || (firstWordLetters.count >= 2 && firstWordLetters.dropFirst().contains(where: \.isUppercase))
+
+        let useAn: Bool
+        if uppercaseCount >= 2 && firstWordLetters == firstWordLetters.uppercased() {
+            // Spelled-out acronym (e.g. AI, HR, IT, MBA, MD, RN, EMT vs UX, UI, CEO, VP, DJ)
+            let vowelSoundAcronymStarts: Set<Character> = ["A", "E", "F", "H", "I", "L", "M", "N", "O", "R", "S", "X"]
+            useAn = firstWordLetters.first.map { vowelSoundAcronymStarts.contains($0) } ?? false
+        } else {
+            let lw = firstWordLetters.lowercased()
+            let consonantSoundVowelPrefixes = ["uni", "use", "usu", "euro", "one", "once", "ubiq", "utop", "ukulel"]
+            let silentHPrefixes = ["honest", "honor", "honour", "hour", "heir"]
+            if silentHPrefixes.contains(where: { lw.hasPrefix($0) }) {
+                useAn = true
+            } else if consonantSoundVowelPrefixes.contains(where: { lw.hasPrefix($0) })
+                        && !lw.hasPrefix("unid") && !lw.hasPrefix("unim") && !lw.hasPrefix("unin") && !lw.hasPrefix("unem") {
+                useAn = false
+            } else if let first = lw.first {
+                useAn = "aeiou".contains(first)
+            } else {
+                useAn = false
+            }
+        }
+
+        let article = useAn ? (capitalizeStart ? "An" : "an") : (capitalizeStart ? "A" : "a")
+        let body: String
+        if preserveFirstWordCase {
+            body = trimmed
+        } else {
+            body = trimmed.prefix(1).lowercased() + trimmed.dropFirst()
+        }
+        return "\(article) \(body)"
+    }
+
+    /// Builds classic Jeopardy-style announcer contestant introduction beats when at least one player
+    /// provided a career/occupation. Returns empty if no players entered a career/bio.
+    public static func buildContestantIntroSequence(players: [Player]) -> [(playerId: String?, line: String)] {
+        guard !players.isEmpty, players.contains(where: { $0.hasOccupation }) else {
+            return []
+        }
+
+        var beats: [(playerId: String?, line: String)] = []
+        let opener = players.count == 1
+            ? "This is Peril! Let's meet tonight's contestant!"
+            : "This is Peril! Let's meet tonight's contestants!"
+        beats.append((playerId: nil, line: opener))
+
+        let ordinals = ["one", "two", "three", "four", "five", "six"]
+        for (idx, p) in players.enumerated() {
+            let podiumWord = idx < ordinals.count ? ordinals[idx] : "\(idx + 1)"
+            let isLastOfMultiple = players.count >= 2 && idx == players.count - 1
+            let line: String
+            if isLastOfMultiple {
+                if let bio = p.formattedOccupationPhraseLowercased {
+                    line = "And \(bio) — \(p.name)!"
+                } else {
+                    line = "And competing at podium \(podiumWord) — \(p.name)!"
+                }
+            } else {
+                if let bio = p.formattedOccupationPhrase {
+                    line = "\(bio) — \(p.name)!"
+                } else {
+                    line = "Competing at podium \(podiumWord) — \(p.name)!"
+                }
+            }
+            beats.append((playerId: p.id, line: line))
+        }
+        return beats
+    }
+
     public init(
         id: String = UUID().uuidString,
         name: String,
         spokenName: String? = nil,
+        occupation: String? = nil,
         colorHex: String = "#F5B700",
         score: Int = 0,
         isConnected: Bool = true,
@@ -313,6 +427,8 @@ public struct Player: Identifiable, Codable, Sendable, Equatable {
         self.name = name
         let cleanSpoken = spokenName?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.spokenName = (cleanSpoken?.isEmpty == false) ? cleanSpoken : nil
+        let cleanOcc = occupation?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.occupation = (cleanOcc?.isEmpty == false) ? String(cleanOcc!.prefix(60)) : nil
         self.colorHex = colorHex
         self.score = score
         self.isConnected = isConnected

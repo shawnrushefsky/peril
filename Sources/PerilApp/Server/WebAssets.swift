@@ -619,6 +619,7 @@ public enum WebAssets {
           let myPlayerId = localStorage.getItem('peril_player_id') || null;
           let myName = localStorage.getItem('peril_player_name') || '';
           let mySpokenName = localStorage.getItem('peril_player_spoken_name') || '';
+          let myOccupation = localStorage.getItem('peril_player_occupation') || '';
           let pronunciationStatus = '';
           let myColor = localStorage.getItem('peril_player_color') || colors[Math.floor(Math.random() * colors.length)];
           function saveSpokenNameLocally(val) {
@@ -626,6 +627,13 @@ public enum WebAssets {
             try {
               if (mySpokenName) localStorage.setItem('peril_player_spoken_name', mySpokenName);
               else localStorage.removeItem('peril_player_spoken_name');
+            } catch (_) {}
+          }
+          function saveOccupationLocally(val) {
+            myOccupation = (val || '').trim().slice(0, 60);
+            try {
+              if (myOccupation) localStorage.setItem('peril_player_occupation', myOccupation);
+              else localStorage.removeItem('peril_player_occupation');
             } catch (_) {}
           }
           let joinedRoomCode = prefillCode;
@@ -913,7 +921,7 @@ public enum WebAssets {
             ws = new WebSocket(`${proto}//${location.host}/ws`);
             ws.onopen = () => {
               if (joined && myName) {
-                send({ type: 'join', playerId: myPlayerId, name: myName, spokenName: mySpokenName || undefined, colorHex: myColor, signatureDataURL: mySigDataURL });
+                send({ type: 'join', playerId: myPlayerId, name: myName, spokenName: mySpokenName || undefined, occupation: myOccupation || undefined, colorHex: myColor, signatureDataURL: mySigDataURL });
               }
               render(true);
             };
@@ -1660,7 +1668,16 @@ public enum WebAssets {
 
             switch (state.phase) {
               case 'lobby': renderLobby(main, player); break;
-              case 'roundIntro': renderWaitingCard(main, `${state.round === 'double' ? 'DOUBLE PERIL!' : 'THIS IS PERIL!'}`, 'Watch the TV as tonight\'s categories light up!'); break;
+              case 'roundIntro':
+                if (state.introSpotlightPlayerId && state.introSpotlightPlayerId === player.id) {
+                  renderWaitingCard(main, '🌟 YOU\'RE ON AIR!', player.occupation ? `Announcer introducing: "${player.occupation}" — wave to the cameras!` : 'The announcer is introducing you on the TV — wave to the cameras!');
+                } else if (state.introSpotlightPlayerId) {
+                  const sp = (state.players || []).find(p => p.id === state.introSpotlightPlayerId);
+                  renderWaitingCard(main, 'THIS IS PERIL!', sp ? `Now introducing ${sp.name} on the TV!` : 'Meet tonight\'s contestants on the TV!');
+                } else {
+                  renderWaitingCard(main, `${state.round === 'double' ? 'DOUBLE PERIL!' : 'THIS IS PERIL!'}`, 'Watch the TV as tonight\'s show gets underway!');
+                }
+                break;
               case 'board': renderBoardPicker(main, player); break;
               case 'dailyDoubleIntro':
               case 'dailyDoubleWager': renderDailyDoubleWager(main, player); break;
@@ -1769,6 +1786,8 @@ public enum WebAssets {
                 <div id="joinErr" style="color:#FF7B89;font-size:13px;font-weight:700;text-align:center;margin-top:6px;">${lastError || ''}</div>
                 <label>Contestant Name</label>
                 <input id="nameInput" type="text" maxlength="20" value="${escapeHtml(myName)}" placeholder="Enter your name">
+                <label>Career / Job &amp; Hometown (Optional — for Show Intro)</label>
+                <input id="occupationInput" type="text" maxlength="60" value="${escapeHtml(myOccupation)}" placeholder="e.g. Software engineer from Seattle">
                 <label>Pronunciation (Optional — TV still shows your real spelling)</label>
                 <input id="spokenNameInput" type="text" maxlength="36" value="${escapeHtml(mySpokenName)}" placeholder="Sounds like… (e.g. Shuh-vawn)">
                 <div style="display:grid;grid-template-columns:1.35fr 1fr;gap:8px;margin-top:8px;">
@@ -1795,6 +1814,10 @@ public enum WebAssets {
               }
             });
             initSignaturePad();
+            const occInp = document.getElementById('occupationInput');
+            if (occInp) {
+              occInp.oninput = (e) => saveOccupationLocally(e.target.value);
+            }
             const spokenInp = document.getElementById('spokenNameInput');
             if (spokenInp) {
               spokenInp.oninput = (e) => saveSpokenNameLocally(e.target.value);
@@ -1818,6 +1841,8 @@ public enum WebAssets {
               const name = document.getElementById('nameInput').value.trim();
               if (!name) { lastError = 'Enter your name first!'; render(true); return; }
               myName = name;
+              const occVal = (document.getElementById('occupationInput')?.value || '').trim();
+              saveOccupationLocally(occVal);
               const spVal = (document.getElementById('spokenNameInput')?.value || '').trim();
               saveSpokenNameLocally(spVal);
               localStorage.setItem('peril_player_name', myName);
@@ -1825,7 +1850,7 @@ public enum WebAssets {
               saveSignatureLocally(mySigDataURL);
               playPhoneBeep('click');
               if (micAvailable) { try { await ensureMic(); } catch (_) {} }
-              send({ type: 'join', playerId: myPlayerId, name: myName, spokenName: mySpokenName || undefined, colorHex: myColor, signatureDataURL: mySigDataURL });
+              send({ type: 'join', playerId: myPlayerId, name: myName, spokenName: mySpokenName || undefined, occupation: myOccupation || undefined, colorHex: myColor, signatureDataURL: mySigDataURL });
             };
           }
 
@@ -1891,12 +1916,13 @@ public enum WebAssets {
           }
 
           function renderLobby(container, player) {
-            if (document.activeElement && (document.activeElement.id === 'lobbyColorPicker' || document.activeElement.id === 'lobbySpokenNameInput')) {
+            if (document.activeElement && (document.activeElement.id === 'lobbyColorPicker' || document.activeElement.id === 'lobbySpokenNameInput' || document.activeElement.id === 'lobbyOccupationInput')) {
               updatePronunciationUI();
               return;
             }
             const activeColor = player.colorHex || myColor;
             const currentSpoken = (player.spokenName !== undefined && player.spokenName !== null) ? player.spokenName : mySpokenName;
+            const currentOcc = (player.occupation !== undefined && player.occupation !== null) ? player.occupation : myOccupation;
             container.innerHTML = `
               <div class="card tablet-centered" style="text-align:center;">
                 <div style="font-size:44px;margin-bottom:6px;">🎙️</div>
@@ -1904,6 +1930,10 @@ public enum WebAssets {
                 <p class="subtle">Look up at the TV! Waiting for the host to start <b>${escapeHtml(state.boardTitle)}</b>.</p>
                 <div style="margin-top:14px;">
                   <button class="btn btn-blue" id="testMicBtn">${micStream ? '✓ Studio Mic Ready' : 'Enable Microphone Now'}</button>
+                </div>
+                <div style="margin-top:16px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.12);text-align:left;">
+                  <label style="margin-top:0;">Career / Job &amp; Hometown (Announcer Intro)</label>
+                  <input id="lobbyOccupationInput" type="text" maxlength="60" value="${escapeHtml(currentOcc || '')}" placeholder="e.g. Software engineer from Seattle">
                 </div>
                 <div style="margin-top:16px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.12);text-align:left;">
                   <label style="margin-top:0;">Name Pronunciation (Host Voice)</label>
@@ -1924,6 +1954,16 @@ public enum WebAssets {
             document.getElementById('testMicBtn').onclick = async () => {
               try { await ensureMic(); playPhoneBeep('click'); render(true); } catch (e) { alert('Mic permission error: ' + e.message); }
             };
+            const lobbyOccInp = document.getElementById('lobbyOccupationInput');
+            if (lobbyOccInp) {
+              const commitOcc = () => {
+                saveOccupationLocally(lobbyOccInp.value);
+                send({ type: 'set_occupation', playerId: myPlayerId, occupation: myOccupation });
+              };
+              lobbyOccInp.oninput = (e) => saveOccupationLocally(e.target.value);
+              lobbyOccInp.onblur = commitOcc;
+              lobbyOccInp.onkeydown = (e) => { if (e.key === 'Enter') { commitOcc(); lobbyOccInp.blur(); } };
+            }
             const lobbySpokenInp = document.getElementById('lobbySpokenNameInput');
             if (lobbySpokenInp) {
               const commitSpoken = () => {
@@ -1949,7 +1989,7 @@ public enum WebAssets {
             }
             updatePronunciationUI();
             bindColorPicker(container, 'lobbyColorPicker', (hex) => {
-              send({ type: 'join', playerId: myPlayerId, name: player.name, spokenName: mySpokenName || undefined, colorHex: hex, signatureDataURL: mySigDataURL });
+              send({ type: 'join', playerId: myPlayerId, name: player.name, spokenName: mySpokenName || undefined, occupation: myOccupation || undefined, colorHex: hex, signatureDataURL: mySigDataURL });
             });
           }
 
@@ -2767,15 +2807,30 @@ public enum WebAssets {
                 </div>
               `;
             } else if (state.phase === 'roundIntro') {
+              const sp = state.introSpotlightPlayerId ? (state.players || []).find(p => p.id === state.introSpotlightPlayerId) : null;
               const cat = state.categories[state.roundIntroCategoryIndex];
-              stage.innerHTML = `
-                <div class="clue-stage">
-                  <div class="clue-meta">${state.round === 'double' ? 'DOUBLE PERIL CATEGORIES' : 'PERIL CATEGORIES'}</div>
-                  <div class="clue-prompt" style="font-family:inherit;font-weight:900;color:${cat ? '#FFFFFF' : 'var(--gold)'};">
-                    ${esc(cat ? cat.title : (state.round === 'double' ? 'DOUBLE PERIL!' : 'THIS IS PERIL!'))}
+              if (sp) {
+                const spIdx = (state.players || []).findIndex(p => p.id === sp.id);
+                const slot = (state.players.length > 1 && spIdx >= 0) ? `CONTESTANT ${spIdx + 1} OF ${state.players.length}` : 'MEET TONIGHT\'S CONTESTANT';
+                const accent = sp.colorHex || '#FFCC00';
+                stage.innerHTML = `
+                  <div class="clue-stage" style="border:3px solid ${esc(accent)};box-shadow:0 0 36px ${esc(accent)}55;">
+                    <div class="clue-meta">${slot}</div>
+                    <div class="clue-prompt" style="font-family:inherit;font-weight:900;color:#FFFFFF;font-size:68px;">${esc(sp.name.toUpperCase())}</div>
+                    ${sp.occupation ? `<div style="margin-top:18px;font-size:34px;font-style:italic;color:var(--gold);font-family:Georgia,serif;">${esc(sp.occupation)}</div>` : ''}
+                    ${sp.signatureDataURL ? `<img src="${sp.signatureDataURL}" alt="" style="max-height:72px;margin-top:20px;filter:drop-shadow(0 0 10px ${esc(accent)});">` : ''}
                   </div>
-                </div>
-              `;
+                `;
+              } else {
+                stage.innerHTML = `
+                  <div class="clue-stage">
+                    <div class="clue-meta">${state.round === 'double' ? 'DOUBLE PERIL CATEGORIES' : 'PERIL CATEGORIES'}</div>
+                    <div class="clue-prompt" style="font-family:inherit;font-weight:900;color:${cat ? '#FFFFFF' : 'var(--gold)'};">
+                      ${esc(cat ? cat.title : (state.round === 'double' ? 'DOUBLE PERIL!' : 'THIS IS PERIL!'))}
+                    </div>
+                  </div>
+                `;
+              }
             } else if (state.phase === 'board') {
               const cats = state.categories || [];
               let html = '<div class="board-grid">';

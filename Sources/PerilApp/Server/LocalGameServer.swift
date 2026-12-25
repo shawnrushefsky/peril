@@ -500,7 +500,8 @@ public final class LocalGameServer: ObservableObject {
                     name: msg.name ?? "",
                     colorHex: msg.colorHex,
                     signatureDataURL: msg.signatureDataURL,
-                    spokenName: msg.spokenName
+                    spokenName: msg.spokenName,
+                    occupation: msg.occupation
                 )
                 switch result {
                 case .success(let player):
@@ -515,6 +516,11 @@ public final class LocalGameServer: ObservableObject {
             case "set_spoken_name":
                 if let pid = conn.boundPlayerId ?? msg.playerId {
                     self.engine.setPlayerSpokenName(playerId: pid, spokenName: msg.spokenName)
+                }
+
+            case "set_occupation":
+                if let pid = conn.boundPlayerId ?? msg.playerId {
+                    self.engine.setPlayerOccupation(playerId: pid, occupation: msg.occupation)
                 }
 
             case "test_name_pronunciation":

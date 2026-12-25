@@ -16,6 +16,7 @@ public final class GameEngine: ObservableObject {
     @Published public private(set) var selectingPlayerId: String?
     @Published public private(set) var lastCategoryIndex: Int?
     @Published public private(set) var roundIntroCategoryIndex: Int = -1
+    @Published public private(set) var introSpotlightPlayerId: String?
     @Published public private(set) var activeClue: ActiveClueContext?
     @Published public private(set) var lastCompletedClue: ActiveClueContext?
     @Published public private(set) var finalContext: FinalPerilContext?
@@ -197,7 +198,8 @@ public final class GameEngine: ObservableObject {
         name: String,
         colorHex: String?,
         signatureDataURL: String?,
-        spokenName: String? = nil
+        spokenName: String? = nil,
+        occupation: String? = nil
     ) -> Result<Player, EngineError> {
         let cleanName = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(20))
         guard !cleanName.isEmpty else {
@@ -207,6 +209,10 @@ public final class GameEngine: ObservableObject {
             guard let raw = spokenName?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
             return String(raw.prefix(36))
         }()
+        let cleanOccupation: String? = {
+            guard let raw = occupation?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+            return String(raw.prefix(60))
+        }()
 
         if let existingId, let idx = players.firstIndex(where: { $0.id == existingId }) {
             players[idx].name = cleanName
@@ -214,8 +220,10 @@ public final class GameEngine: ObservableObject {
             if let c = colorHex, !c.isEmpty { players[idx].colorHex = c }
             if let sig = signatureDataURL, !sig.isEmpty { players[idx].signatureDataURL = sig }
             if spokenName != nil { players[idx].spokenName = cleanSpoken }
+            if occupation != nil { players[idx].occupation = cleanOccupation }
             log("\(cleanName) reconnected.")
             broadcast()
+            if phase == .lobby { warmUpStudioInBackground() }
             return .success(players[idx])
         }
 
@@ -225,8 +233,10 @@ public final class GameEngine: ObservableObject {
             if let c = colorHex, !c.isEmpty { players[idx].colorHex = c }
             if let sig = signatureDataURL, !sig.isEmpty { players[idx].signatureDataURL = sig }
             if spokenName != nil { players[idx].spokenName = cleanSpoken }
+            if occupation != nil { players[idx].occupation = cleanOccupation }
             log("\(cleanName) rejoined.")
             broadcast()
+            if phase == .lobby { warmUpStudioInBackground() }
             return .success(players[idx])
         }
 
@@ -239,6 +249,7 @@ public final class GameEngine: ObservableObject {
         let player = Player(
             name: cleanName,
             spokenName: cleanSpoken,
+            occupation: cleanOccupation,
             colorHex: assignedColor,
             score: 0,
             isConnected: true,
@@ -248,12 +259,28 @@ public final class GameEngine: ObservableObject {
         if selectingPlayerId == nil {
             selectingPlayerId = player.id
         }
-        log("\(player.name) joined the game.")
+        log("\(player.name) joined the game" + (cleanOccupation.map { " (\($0))." } ?? "."))
         broadcast()
         if phase == .lobby {
             warmUpStudioInBackground()
         }
         return .success(player)
+    }
+
+    /// Updates a player's optional career/bio shown & spoken during the show-style announcer intro.
+    public func setPlayerOccupation(playerId: String, occupation: String?) {
+        guard let idx = players.firstIndex(where: { $0.id == playerId }) else { return }
+        let trimmed = occupation?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        players[idx].occupation = trimmed.isEmpty ? nil : String(trimmed.prefix(60))
+        if let occ = players[idx].occupation {
+            log("Updated career/bio for \(players[idx].name) → \"\(occ)\".")
+        } else {
+            log("Cleared career/bio for \(players[idx].name).")
+        }
+        broadcast()
+        if phase == .lobby {
+            warmUpStudioInBackground()
+        }
     }
 
     /// Updates a player's phonetic pronunciation override without changing their on-screen display name.
@@ -375,7 +402,9 @@ public final class GameEngine: ObservableObject {
         let hostProfile = settings.activeHostProfile
         let boardTitle = selectedBoard.title
         let categories = selectedBoard.singleRound
-        let playerNames = players.map(\.name)
+        let currentPlayers = players
+        let playerNames = currentPlayers.map(\.name)
+        let contestantBeats = Player.buildContestantIntroSequence(players: currentPlayers)
         let modelKey = localModelWarmKey(for: llmCfg)
 
         lobbyWarmUpTask?.cancel()
@@ -395,14 +424,16 @@ public final class GameEngine: ObservableObject {
                 hostProfile: hostProfile,
                 boardTitle: boardTitle,
                 playerNames: playerNames,
+                contestantsAlreadyIntroduced: !contestantBeats.isEmpty,
                 llmConfig: llmCfg,
                 maxWaitSeconds: isLocalLLM ? 12.0 : nil
             )
             guard !Task.isCancelled, self.phase == .lobby else { return }
 
-            // Pre-synthesize opening monologue, Single Peril category intros, and common player rulings
+            // Pre-synthesize contestant roll call, opening monologue, Single Peril category intros, and common player rulings
             if self.settings.hostVoiceEnabled && ttsCfg.isConfigured {
-                var warmQueue: [String] = [introLine]
+                var warmQueue: [String] = contestantBeats.map(\.line)
+                warmQueue.append(introLine)
                 warmQueue.append(contentsOf: categories.map(\.spokenIntroduction))
                 warmQueue.append(contentsOf: hostProfile.prewarmableStudioLines(playerNames: playerNames))
                 let spokenQueue = warmQueue.map { self.spokenTextForTTS($0) }
@@ -435,6 +466,8 @@ public final class GameEngine: ObservableObject {
         sfx.stopThinkingMusic()
         phase = .lobby
         round = .single
+        roundIntroCategoryIndex = -1
+        introSpotlightPlayerId = nil
         activeSingleCategories = resetUsage(selectedBoard.singleRound)
         activeDoubleCategories = resetUsage(selectedBoard.doubleRound)
         activeClue = nil
@@ -589,22 +622,24 @@ public final class GameEngine: ObservableObject {
 
         phase = .roundIntro
         roundIntroCategoryIndex = -1
+        introSpotlightPlayerId = nil
         let categories = currentCategories
         let selectorName = player(id: selectingPlayerId)?.name ?? "Player 1"
         let hostProfile = settings.activeHostProfile
         let llmCfg = currentLLMConfig()
         let ttsCfg = currentTTSConfig()
         let boardTitle = selectedBoard.title
+        let contestantBeats = (targetRound == .single) ? Player.buildContestantIntroSequence(players: players) : []
 
         let modelKey = localModelWarmKey(for: llmCfg)
         let needsModelWarmUp = (targetRound == .single && modelKey != nil && warmedLocalModelKey != modelKey)
         let isLocalKokoro = (settings.hostVoiceEnabled && ttsCfg.provider == .kokoro && ttsCfg.isConfigured)
-        let firstCatIntro = categories.first?.spokenIntroduction ?? ""
+        let firstSpokenClip = spokenTextForTTS(contestantBeats.first?.line ?? categories.first?.spokenIntroduction ?? "")
         let needsKokoroWarmUp = (
             targetRound == .single
             && isLocalKokoro
             && (!KokoroRuntimeManager.shared.state.isReady
-                || (!firstCatIntro.isEmpty && !ElevenLabsService.hasCachedAudio(for: firstCatIntro, config: ttsCfg)))
+                || (!firstSpokenClip.isEmpty && !ElevenLabsService.hasCachedAudio(for: firstSpokenClip, config: ttsCfg)))
         )
 
         if needsModelWarmUp || needsKokoroWarmUp {
@@ -664,21 +699,27 @@ public final class GameEngine: ObservableObject {
                     hostProfile: hostProfile,
                     boardTitle: boardTitle,
                     playerNames: playerNames,
+                    contestantsAlreadyIntroduced: !contestantBeats.isEmpty,
                     llmConfig: llmCfg,
                     maxWaitSeconds: (llmCfg?.provider.isLocal == true) ? 6.0 : nil
                 )
                 guard !Task.isCancelled, self.phase == .roundIntro, self.isWarmingUpShow else { return }
 
-                // 4. Pre-synthesize opening monologue + first 2 category intros so airtime begins with 0ms latency
+                // 4. Pre-synthesize contestant roll call + opening monologue + first 2 category intros so airtime begins with 0ms latency
                 let refreshedTTS = self.currentTTSConfig()
                 if self.settings.hostVoiceEnabled && refreshedTTS.isConfigured && refreshedTTS.provider == .kokoro {
-                    var priorityClips: [String] = [preparedIntro]
+                    var priorityClips: [String] = contestantBeats.map(\.line)
+                    priorityClips.append(preparedIntro)
                     priorityClips.append(contentsOf: categories.prefix(2).map(\.spokenIntroduction))
                     for (idx, clipText) in priorityClips.enumerated() {
                         guard !Task.isCancelled, self.phase == .roundIntro, self.isWarmingUpShow else { return }
-                        self.warmUpStatus = idx == 0
-                            ? "Pre-generating host opening voice…"
-                            : "Pre-generating category \(idx) of \(categories.count)…"
+                        if idx < contestantBeats.count {
+                            self.warmUpStatus = "Pre-generating contestant introductions…"
+                        } else if idx == contestantBeats.count {
+                            self.warmUpStatus = "Pre-generating host opening voice…"
+                        } else {
+                            self.warmUpStatus = "Pre-generating category \(idx - contestantBeats.count) of \(categories.count)…"
+                        }
                         self.warmUpProgress = 0.68 + 0.28 * (Double(idx) / Double(max(1, priorityClips.count)))
                         self.broadcast()
                         await self.hostAudio.warmClip(self.spokenTextForTTS(clipText), config: refreshedTTS)
@@ -749,17 +790,20 @@ public final class GameEngine: ObservableObject {
         pregeneratedIntro: String?,
         playerNames: [String]
     ) {
+        let contestantBeats = (targetRound == .single) ? Player.buildContestantIntroSequence(players: players) : []
         let initialBanner = targetRound == .single
-            ? (pregeneratedIntro ?? hostProfile.fallbackIntro(boardTitle: boardTitle))
+            ? (contestantBeats.first?.line ?? pregeneratedIntro ?? hostProfile.fallbackIntro(boardTitle: boardTitle))
             : "It's time for Double Peril! Values are doubled, and \(selectorName) selects first."
+        introSpotlightPlayerId = nil
         hostBannerText = initialBanner
         playSFX(.boardFill)
         broadcast()
 
-        // Pre-generate remaining category intros + player-personalized rulings + round clues in background
+        // Pre-generate contestant roll call + remaining category intros + player-personalized rulings + round clues in background
         let ttsCfg = currentTTSConfig()
         if settings.hostVoiceEnabled {
-            var roundQueue = categories.map(\.spokenIntroduction)
+            var roundQueue = contestantBeats.map(\.line)
+            roundQueue.append(contentsOf: categories.map(\.spokenIntroduction))
             roundQueue.append(contentsOf: hostProfile.prewarmableStudioLines(playerNames: playerNames))
             roundQueue.append(contentsOf: buildRoundPrefetchQueue(includeCategoryIntros: false, categories: categories))
             let spokenQueue = roundQueue.map { spokenTextForTTS($0) }
@@ -769,6 +813,21 @@ public final class GameEngine: ObservableObject {
 
         speechFlowTask = Task { @MainActor [weak self] in
             guard let self else { return }
+
+            // Classic Jeopardy-style announcer contestant roll call when any player entered a career/bio!
+            if targetRound == .single && !contestantBeats.isEmpty {
+                for beat in contestantBeats {
+                    guard !Task.isCancelled, self.phase == .roundIntro else { return }
+                    self.introSpotlightPlayerId = beat.playerId
+                    self.hostBannerText = beat.line
+                    self.broadcast()
+                    await self.speakHost(beat.line)
+                    guard !Task.isCancelled, self.phase == .roundIntro else { return }
+                    try? await Task.sleep(for: .milliseconds(beat.playerId == nil ? 120 : 220))
+                }
+                self.introSpotlightPlayerId = nil
+            }
+
             let introLine: String
             if let pregeneratedIntro {
                 introLine = pregeneratedIntro
@@ -777,6 +836,7 @@ public final class GameEngine: ObservableObject {
                     hostProfile: hostProfile,
                     boardTitle: boardTitle,
                     playerNames: playerNames,
+                    contestantsAlreadyIntroduced: !contestantBeats.isEmpty,
                     llmConfig: llmCfg,
                     maxWaitSeconds: (llmCfg?.provider.isLocal == true) ? 2.5 : nil
                 )
@@ -884,6 +944,7 @@ public final class GameEngine: ObservableObject {
         case .roundIntro:
             let categories = currentCategories
             let startIdx = max(0, roundIntroCategoryIndex)
+            introSpotlightPlayerId = nil
             broadcast()
             speechFlowTask = Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -1153,12 +1214,14 @@ public final class GameEngine: ObservableObject {
 
     public func skipRoundIntro() {
         guard phase == .roundIntro else { return }
+        introSpotlightPlayerId = nil
         clearPauseState()
         cancelTimersAndSpeech()
         enterBoardPhase(announceSelector: true)
     }
 
     private func enterBoardPhase(announceSelector: Bool) {
+        introSpotlightPlayerId = nil
         if let completed = activeClue {
             lastCompletedClue = completed
         }
@@ -3033,6 +3096,7 @@ public final class GameEngine: ObservableObject {
             players: players,
             selectingPlayerId: selectingPlayerId,
             roundIntroCategoryIndex: roundIntroCategoryIndex,
+            introSpotlightPlayerId: introSpotlightPlayerId,
             categories: publicCats,
             activeClue: publicClue,
             finalState: publicFinal,

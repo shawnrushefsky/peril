@@ -223,6 +223,7 @@ public struct PublicGameSnapshot: Codable, Sendable, Equatable {
     public let players: [Player]
     public let selectingPlayerId: String?
     public let roundIntroCategoryIndex: Int
+    public let introSpotlightPlayerId: String?
     public let categories: [PublicBoardCategory]
     public let activeClue: PublicActiveClue?
     public let finalState: PublicFinalState?
@@ -327,6 +328,7 @@ public struct ClientMessage: Codable, Sendable {
     public let roomCode: String?
     public let name: String?
     public let spokenName: String?
+    public let occupation: String?
     public let colorHex: String?
     public let signatureDataURL: String?
     public let categoryIndex: Int?

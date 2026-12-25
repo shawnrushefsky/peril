@@ -2572,4 +2572,88 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertTrue(remoteHTML.contains("creditCorrectBtn"))
         XCTAssertTrue(remoteHTML.contains("data-credit"))
     }
+
+    @MainActor
+    func testPlayerOccupationFormattingAndFullShowContestantIntro() throws {
+        // 1. Smart article / acronym / preposition phrasing
+        XCTAssertEqual(Player.formatOccupationPhrase("Software engineer from Seattle"), "A software engineer from Seattle")
+        XCTAssertEqual(Player.formatOccupationPhrase("Architect from Denver"), "An architect from Denver")
+        XCTAssertEqual(Player.formatOccupationPhrase("AI researcher"), "An AI researcher")
+        XCTAssertEqual(Player.formatOccupationPhrase("UX designer"), "A UX designer")
+        XCTAssertEqual(Player.formatOccupationPhrase("Honest mechanic"), "An honest mechanic")
+        XCTAssertEqual(Player.formatOccupationPhrase("University professor"), "A university professor")
+        XCTAssertEqual(Player.formatOccupationPhrase("From Austin, Texas"), "From Austin, Texas")
+        XCTAssertEqual(Player.formatOccupationPhrase("a retired librarian!"), "A retired librarian")
+        XCTAssertNil(Player.formatOccupationPhrase("   "))
+
+        // 2. Roll call skipped when no contestant entered a career/bio
+        let plain1 = Player(name: "Shawn")
+        let plain2 = Player(name: "Maya")
+        XCTAssertTrue(Player.buildContestantIntroSequence(players: [plain1, plain2]).isEmpty)
+
+        // 3. Full Jeopardy-style roll call when any contestant provides a career/bio
+        let p1 = Player(name: "Siobhan", spokenName: "Shuh-vawn", occupation: "Software engineer from San Francisco")
+        let p2 = Player(name: "Maya", occupation: "Pediatric nurse from Austin")
+        let beats = Player.buildContestantIntroSequence(players: [p1, p2])
+        XCTAssertEqual(beats.count, 3)
+        XCTAssertNil(beats[0].playerId)
+        XCTAssertEqual(beats[0].line, "This is Peril! Let's meet tonight's contestants!")
+        XCTAssertEqual(beats[1].playerId, p1.id)
+        XCTAssertEqual(beats[1].line, "A software engineer from San Francisco — Siobhan!")
+        XCTAssertEqual(beats[2].playerId, p2.id)
+        XCTAssertEqual(beats[2].line, "And a pediatric nurse from Austin — Maya!")
+
+        // Spoken name substitution still applies to the announcer line
+        let spokenBeat = Player.applySpokenNameSubstitutions(to: beats[1].line, players: [p1, p2])
+        XCTAssertEqual(spokenBeat, "A software engineer from San Francisco — Shuh-vawn!")
+
+        // Mixed case: one player with bio, second player left blank
+        let mixed = Player.buildContestantIntroSequence(players: [p1, plain2])
+        XCTAssertEqual(mixed.count, 3)
+        XCTAssertEqual(mixed[2].line, "And competing at podium two — Maya!")
+
+        // Solo player uses singular opener
+        let solo = Player.buildContestantIntroSequence(players: [p1])
+        XCTAssertEqual(solo.count, 2)
+        XCTAssertEqual(solo[0].line, "This is Peril! Let's meet tonight's contestant!")
+        XCTAssertEqual(solo[1].line, "A software engineer from San Francisco — Siobhan!")
+
+        // 4. Engine registration + live lobby update + host intro handoff prompt
+        let settings = SettingsStore(persistToDisk: false)
+        settings.hostVoiceEnabled = false
+        settings.soundEffectsEnabled = false
+        let engine = GameEngine(
+            settings: settings,
+            initialBoard: BundledBoards.openingNightBoard(),
+            sfx: SoundEffectsEngine(customSoundsDirectory: nil),
+            savedSessionURL: nil
+        )
+        let joined = try engine.registerOrReconnectPlayer(
+            existingId: nil,
+            name: "Shawn",
+            colorHex: "#00D2FF",
+            signatureDataURL: nil,
+            occupation: "Software engineer from Seattle"
+        ).get()
+        XCTAssertEqual(engine.player(id: joined.id)?.occupation, "Software engineer from Seattle")
+
+        engine.setPlayerOccupation(playerId: joined.id, occupation: "Jazz pianist from Chicago")
+        XCTAssertEqual(engine.player(id: joined.id)?.occupation, "Jazz pianist from Chicago")
+
+        let handoffPrompt = JudgeService.buildHostIntroPrompt(
+            hostProfile: settings.activeHostProfile,
+            boardTitle: "Classic Night",
+            playerNames: ["Shawn", "Maya"],
+            contestantsAlreadyIntroduced: true
+        )
+        XCTAssertTrue(handoffPrompt.contains("announcer just introduced"))
+
+        // 5. Phone + TV HTML include occupation inputs and spotlight rendering
+        let phoneHTML = WebAssets.phoneControllerHTML()
+        XCTAssertTrue(phoneHTML.contains("occupationInput"))
+        XCTAssertTrue(phoneHTML.contains("lobbyOccupationInput"))
+        XCTAssertTrue(phoneHTML.contains("set_occupation"))
+        XCTAssertTrue(phoneHTML.contains("peril_player_occupation"))
+        XCTAssertTrue(WebAssets.tvBoardHTML().contains("introSpotlightPlayerId"))
+    }
 }
