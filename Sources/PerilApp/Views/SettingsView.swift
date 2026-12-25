@@ -218,7 +218,7 @@ public struct SettingsView: View {
                     TextField("Kokoro Model ID", text: $settings.kokoroModel)
                         .textFieldStyle(.roundedBorder)
 
-                    Text("Runs 100% locally at $0 with Kokoro-FastAPI (port 8880), MLX-Audio (port 8000), or any OpenAI-compatible /v1/audio/speech server. Cached on disk and prefetched just like ElevenLabs!")
+                    Text("Runs 100% locally at $0. Choosing Kokoro in Host Studio automatically downloads & starts Peril's built-in Kokoro-ONNX voice engine (or connects to an already-running Kokoro-FastAPI :8880 / MLX-Audio :8000 server). Cached on disk and prefetched just like ElevenLabs!")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

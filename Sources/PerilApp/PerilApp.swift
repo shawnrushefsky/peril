@@ -26,6 +26,9 @@ final class AppCoordinator: ObservableObject {
         server.start()
         boardStore.syncInitialOpenSetsIfNeeded()
         engine.syncAudioSettings(autoStartLobby: true)
+        if settings.ttsProvider == .kokoro && settings.hostVoiceEnabled {
+            KokoroRuntimeManager.shared.ensureReady(for: settings)
+        }
     }
 }
 

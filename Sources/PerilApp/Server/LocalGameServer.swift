@@ -308,7 +308,8 @@ public final class LocalGameServer: ObservableObject {
             let clipId = String(path.dropFirst("/audio/".count).dropLast(".mp3".count))
             Task { @MainActor in
                 if let data = self.engine.hostAudio.clipData(forId: clipId) {
-                    conn.sendHTTPResponse(contentType: "audio/mpeg", body: data)
+                    let isWAV = data.count >= 4 && String(data: data.prefix(4), encoding: .ascii) == "RIFF"
+                    conn.sendHTTPResponse(contentType: isWAV ? "audio/wav" : "audio/mpeg", body: data)
                 } else {
                     conn.sendHTTPResponse(status: "404 Not Found", contentType: "text/plain", body: Data("Audio clip expired".utf8))
                 }

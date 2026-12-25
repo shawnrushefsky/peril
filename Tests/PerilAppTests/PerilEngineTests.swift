@@ -1877,4 +1877,58 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertTrue(hostHTML.contains("deal_offline_board"))
         XCTAssertTrue(hostHTML.contains("select_board"))
     }
+
+    @MainActor
+    func testKokoroAutoSetupHelpersAndEmbeddedServerScript() throws {
+        // 1. Loopback vs remote URL detection
+        XCTAssertTrue(KokoroRuntimeManager.isLoopbackBaseURL("http://127.0.0.1:8880"))
+        XCTAssertTrue(KokoroRuntimeManager.isLoopbackBaseURL("http://localhost:8000/v1"))
+        XCTAssertTrue(KokoroRuntimeManager.isLoopbackBaseURL(""))
+        XCTAssertFalse(KokoroRuntimeManager.isLoopbackBaseURL("http://192.168.1.42:8880"))
+        XCTAssertFalse(KokoroRuntimeManager.isLoopbackBaseURL("https://kokoro.example.com"))
+
+        // 2. Port parsing & available port picking
+        XCTAssertEqual(KokoroRuntimeManager.parsedPort(from: "http://127.0.0.1:8880"), 8880)
+        XCTAssertEqual(KokoroRuntimeManager.parsedPort(from: "http://localhost:8000/v1"), 8000)
+        XCTAssertEqual(KokoroRuntimeManager.parsedPort(from: "http://localhost"), 8880)
+        let freePort = KokoroRuntimeManager.pickAvailablePort(preferred: 18880)
+        XCTAssertTrue((1024...65535).contains(freePort))
+
+        // 3. Architecture-specific standalone uv release URLs
+        XCTAssertEqual(
+            KokoroRuntimeManager.uvDownloadURL(isARM64: true).absoluteString,
+            "https://github.com/astral-sh/uv/releases/latest/download/uv-aarch64-apple-darwin.tar.gz"
+        )
+        XCTAssertEqual(
+            KokoroRuntimeManager.uvDownloadURL(isARM64: false).absoluteString,
+            "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-apple-darwin.tar.gz"
+        )
+
+        // 4. Isolated temp runtime directory starts uninstalled
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("peril-kokoro-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let mgr = KokoroRuntimeManager(runtimeDirectory: tmpDir)
+        XCTAssertFalse(mgr.isVenvReady)
+        XCTAssertFalse(mgr.areModelsDownloaded)
+        XCTAssertFalse(mgr.isRuntimeInstalled)
+
+        // 5. Embedded Python server script contains OpenAI routes, voice blending, and parent-PID watchdog,
+        //    and compiles cleanly with python3 -m py_compile!
+        let script = KokoroRuntimeManager.embeddedServerScript
+        XCTAssertTrue(script.contains("/v1/audio/speech"))
+        XCTAssertTrue(script.contains("/v1/audio/voices"))
+        XCTAssertTrue(script.contains("/health"))
+        XCTAssertTrue(script.contains("start_parent_watchdog"))
+        XCTAssertTrue(script.contains("get_voice_style"))
+
+        let scriptFile = tmpDir.appendingPathComponent("kokoro_server.py")
+        try script.write(to: scriptFile, atomically: true, encoding: .utf8)
+        let pyCheck = Process()
+        pyCheck.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        pyCheck.arguments = ["-m", "py_compile", scriptFile.path]
+        try pyCheck.run()
+        pyCheck.waitUntilExit()
+        XCTAssertEqual(pyCheck.terminationStatus, 0, "Embedded kokoro_server.py must pass Python syntax compilation")
+    }
 }

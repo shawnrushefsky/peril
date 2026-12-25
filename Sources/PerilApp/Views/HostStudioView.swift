@@ -4,6 +4,7 @@ import SwiftUI
 /// right alongside editing your host's name, background, and Jeopardy personality.
 public struct HostStudioView: View {
     @ObservedObject public var settings: SettingsStore
+    @ObservedObject private var kokoroRuntime = KokoroRuntimeManager.shared
     public let hostAudio: HostAudioService
     public let engine: GameEngine
     public var showHeaderBar: Bool = false
@@ -11,7 +12,6 @@ public struct HostStudioView: View {
 
     @State private var fetchedVoices: [ElevenLabsVoice] = []
     @State private var kokoroVoices: [ElevenLabsVoice] = []
-    @State private var kokoroReachable: Bool? = nil
     @State private var isFetchingVoices = false
     @State private var searchText = ""
     @State private var auditioningVoiceId: String? = nil
@@ -99,14 +99,19 @@ public struct HostStudioView: View {
             if settings.ttsProvider == .elevenLabs && settings.hasElevenLabsKey && fetchedVoices.isEmpty {
                 fetchAccountVoices(silent: true)
             } else if settings.ttsProvider == .kokoro {
-                probeKokoro(silent: true)
+                kokoroRuntime.ensureReady(for: settings)
             }
         }
         .onChange(of: settings.ttsProvider) { _, newProvider in
             if newProvider == .kokoro {
-                probeKokoro(silent: true)
+                kokoroRuntime.ensureReady(for: settings)
             } else if newProvider == .elevenLabs && settings.hasElevenLabsKey && fetchedVoices.isEmpty {
                 fetchAccountVoices(silent: true)
+            }
+        }
+        .onChange(of: kokoroRuntime.liveVoices) { _, voices in
+            if !voices.isEmpty {
+                kokoroVoices = voices
             }
         }
     }
@@ -193,55 +198,106 @@ public struct HostStudioView: View {
                         .controlSize(.small)
                 }
             } else if settings.ttsProvider == .kokoro {
-                // Kokoro Local Server status + URL + quick presets
+                // Automatic Zero-Config Kokoro Local Engine status panel
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(kokoroReachable == true ? Color.green : (kokoroReachable == false ? Color.orange : Color.secondary))
-                            .frame(width: 8, height: 8)
-                        Text(kokoroReachable == true
-                             ? "Kokoro Local Connected ($0)"
-                             : (kokoroReachable == false ? "Kokoro Not Detected" : "Checking Kokoro..."))
-                            .font(.caption.bold())
-                        Spacer()
-                        Button("FastAPI :8880") {
-                            settings.kokoroBaseURL = "http://127.0.0.1:8880"
-                            settings.kokoroModel = "kokoro"
-                            probeKokoro(silent: false)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                        Button("MLX :8000") {
-                            settings.kokoroBaseURL = "http://127.0.0.1:8000"
-                            settings.kokoroModel = "mlx-community/Kokoro-82M-bf16"
-                            probeKokoro(silent: false)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                    }
-
-                    HStack(spacing: 6) {
-                        TextField("http://127.0.0.1:8880", text: $settings.kokoroBaseURL)
-                            .textFieldStyle(.roundedBorder)
-                            .controlSize(.small)
-                        Button {
-                            probeKokoro(silent: false)
-                        } label: {
-                            if isFetchingVoices {
-                                ProgressView().controlSize(.mini)
-                            } else {
-                                Label("Scan", systemImage: "arrow.clockwise")
+                    switch kokoroRuntime.state {
+                    case .ready(let managed, let voiceCount):
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(Color.green)
+                                .frame(width: 8, height: 8)
+                            Text(managed
+                                 ? "Built-in Kokoro Ready ($0 • \(max(voiceCount, ElevenLabsVoice.kokoroPresets.count)) voices)"
+                                 : "Kokoro Local Connected ($0)")
+                                .font(.caption.bold())
+                            Spacer()
+                            Button {
+                                kokoroRuntime.ensureReady(for: settings)
+                            } label: {
+                                Image(systemName: "arrow.clockwise")
                             }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .help("Refresh Kokoro server & voice list")
                         }
-                        .controlSize(.small)
-                        .disabled(isFetchingVoices)
-                    }
 
-                    if kokoroReachable == false {
-                        Text("Start Kokoro locally (e.g. Kokoro-FastAPI on :8880 or mlx-audio on :8000), then click Scan. Falls back to macOS Speech if offline.")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                    case .installing(let step, let progress):
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.mini)
+                                Text("Setting up Kokoro automatically...")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(StudioPalette.goldBright)
+                                Spacer()
+                                Button("Cancel") {
+                                    kokoroRuntime.cancelSetup()
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+                            ProgressView(value: min(max(progress, 0.02), 1.0))
+                                .tint(StudioPalette.gold)
+                            Text(step)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text("One-time automatic install (~354 MB). macOS Speech plays smoothly until ready.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary.opacity(0.85))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(8)
+                        .background(StudioPalette.gold.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+
+                    case .checking, .starting:
+                        let stepText: String = {
+                            if case .starting(let s) = kokoroRuntime.state { return s }
+                            return "Checking local Kokoro voice engine..."
+                        }()
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.mini)
+                            Text(stepText)
+                                .font(.caption.bold())
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer()
+                        }
+                        .padding(7)
+                        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+
+                    case .failed(let message):
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                Circle().fill(Color.orange).frame(width: 8, height: 8)
+                                Text("Kokoro Setup Paused")
+                                    .font(.caption.bold())
+                                Spacer()
+                                Button("Retry Setup") {
+                                    kokoroRuntime.ensureReady(for: settings)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.mini)
+                            }
+                            Text(message)
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(8)
+                        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+
+                    case .idle:
+                        HStack(spacing: 6) {
+                            Circle().fill(Color.secondary).frame(width: 8, height: 8)
+                            Text("Kokoro Local ($0, automatic setup)")
+                                .font(.caption.bold())
+                            Spacer()
+                            Button("Start Kokoro") {
+                                kokoroRuntime.ensureReady(for: settings)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.mini)
+                        }
                     }
 
                     TextField("Filter Kokoro voices (Michael, British, female...)", text: $searchText)
@@ -321,12 +377,45 @@ public struct HostStudioView: View {
                                 .controlSize(.small)
                         }
                         HStack {
+                            Text("Server URL").font(.caption).foregroundStyle(.secondary)
+                            TextField("http://127.0.0.1:8880", text: $settings.kokoroBaseURL)
+                                .textFieldStyle(.roundedBorder)
+                                .controlSize(.small)
+                            Button("Connect") {
+                                kokoroRuntime.ensureReady(for: settings)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                        HStack(spacing: 6) {
+                            Button("Built-in :8880") {
+                                settings.kokoroBaseURL = "http://127.0.0.1:8880"
+                                settings.kokoroModel = "kokoro"
+                                kokoroRuntime.ensureReady(for: settings)
+                            }
+                            Button("MLX :8000") {
+                                settings.kokoroBaseURL = "http://127.0.0.1:8000"
+                                settings.kokoroModel = "mlx-community/Kokoro-82M-bf16"
+                                kokoroRuntime.ensureReady(for: settings)
+                            }
+                            if kokoroRuntime.isRuntimeInstalled {
+                                Button("Reinstall") {
+                                    kokoroRuntime.ensureReady(for: settings, forceReinstall: true)
+                                }
+                                Button("Remove Models", role: .destructive) {
+                                    kokoroRuntime.uninstallRuntime()
+                                }
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        HStack {
                             Text("Model").font(.caption).foregroundStyle(.secondary)
                             TextField("kokoro", text: $settings.kokoroModel)
                                 .textFieldStyle(.roundedBorder)
                                 .controlSize(.small)
                         }
-                        Text("Tip: Kokoro-FastAPI supports voice blends like am_michael(2)+bm_george(1).")
+                        Text("Tip: Supports custom voice blends like am_michael(2)+bm_george(1). Peril auto-installs and manages Kokoro locally, or connects to an existing server if one is already running.")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -689,7 +778,8 @@ public struct HostStudioView: View {
                 merged.append(preset)
                 seen.insert(preset.id.lowercased())
             }
-            for live in kokoroVoices where !seen.contains(live.id.lowercased()) {
+            let liveList = kokoroRuntime.liveVoices.isEmpty ? kokoroVoices : kokoroRuntime.liveVoices
+            for live in liveList where !seen.contains(live.id.lowercased()) {
                 merged.append(live)
                 seen.insert(live.id.lowercased())
             }
@@ -794,31 +884,6 @@ public struct HostStudioView: View {
         hostAudio.stop()
         auditioningVoiceId = nil
         isAuditioningIntro = false
-    }
-
-    private func probeKokoro(silent: Bool) {
-        guard !isFetchingVoices else { return }
-        isFetchingVoices = true
-        if !silent { statusBanner = "Scanning local Kokoro server at \(settings.kokoroBaseURL)..." }
-        let url = settings.kokoroBaseURL
-        Task {
-            let probe = await elevenLabs.probeKokoroServer(baseURL: url)
-            await MainActor.run {
-                isFetchingVoices = false
-                kokoroReachable = probe.reachable
-                if !probe.voices.isEmpty {
-                    kokoroVoices = probe.voices
-                }
-                if !silent {
-                    if probe.reachable {
-                        let countNote = probe.voices.isEmpty ? "ready (using built-in Kokoro voice presets)" : "loaded \(probe.voices.count) live voices"
-                        statusBanner = "Connected to local Kokoro server — \(countNote). Click ▶ on any voice to audition!"
-                    } else {
-                        statusBanner = "Could not reach Kokoro at \(url). Start Kokoro-FastAPI (:8880) or MLX-Audio (:8000) and click Scan."
-                    }
-                }
-            }
-        }
     }
 
     private func fetchAccountVoices(silent: Bool) {

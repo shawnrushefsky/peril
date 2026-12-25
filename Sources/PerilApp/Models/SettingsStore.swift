@@ -584,7 +584,7 @@ public final class SettingsStore: ObservableObject {
         }
     }
 
-    private static func defaultAppSupportDirectory() -> URL {
+    public static func defaultAppSupportDirectory() -> URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let dir = base.appendingPathComponent("Peril", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
