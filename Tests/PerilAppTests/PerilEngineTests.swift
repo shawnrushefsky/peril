@@ -1569,13 +1569,19 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertEqual(reauthItems["client_id"], "oaiapp_abc123")
         XCTAssertNil(reauthItems["agent_name_hint"])
 
-        // 3. Loopback HTTP callback parsing (including issued client_id)
+        // 3. Loopback HTTP callback parsing (including issued client_id across key variants)
         let rawHTTP = "GET /callback?code=auth_999&state=st123&client_id=oaiapp_new777 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
         let parsedCallback = ChatGPTOAuthService.parseCallbackHTTPRequest(rawHTTP)
         XCTAssertEqual(parsedCallback?.path, "/callback")
         XCTAssertEqual(parsedCallback?.params["code"], "auth_999")
         XCTAssertEqual(parsedCallback?.params["state"], "st123")
         XCTAssertEqual(parsedCallback?.params["client_id"], "oaiapp_new777")
+        XCTAssertEqual(
+            ChatGPTOAuthService.extractIssuedClientId(from: ["foo": "oaiapp_fallback99"], existingClientId: nil),
+            "oaiapp_fallback99"
+        )
+        let encoded = String(data: ChatGPTOAuthService.formURLEncodedBody([("redirect_uri", "http://127.0.0.1:4000/callback")]), encoding: .utf8)
+        XCTAssertEqual(encoded, "redirect_uri=http%3A%2F%2F127.0.0.1%3A4000%2Fcallback")
 
         // 4. OIDC id_token JWT claim parsing & display identity
         let headerB64 = ChatGPTOAuthService.base64URLEncode(Data(#"{"alg":"RS256"}"#.utf8))

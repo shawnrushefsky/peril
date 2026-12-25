@@ -16,6 +16,8 @@ public struct SettingsView: View {
     @State private var isTestingLLM = false
     @State private var isFetchingModels = false
     @State private var isSigningInChatGPT = false
+    @State private var chatGPTAuthStatus: String? = nil
+    @State private var chatGPTAuthIsError = false
     @State private var chatGPTSignInTask: Task<Void, Never>?
     @State private var basetenCLIStatus: BasetenCLIAuthStatus? = nil
     @State private var isInstallingBasetenCLI = false
@@ -436,10 +438,19 @@ public struct SettingsView: View {
                                         chatGPTSignInTask?.cancel()
                                         chatGPTSignInTask = nil
                                         isSigningInChatGPT = false
+                                        chatGPTAuthIsError = false
+                                        chatGPTAuthStatus = "ChatGPT sign-in cancelled."
                                         llmStatus = "ChatGPT sign-in cancelled."
                                     }
                                     .controlSize(.small)
                                 }
+                            }
+                            if let authStatus = chatGPTAuthStatus {
+                                Text(authStatus)
+                                    .font(.caption.bold())
+                                    .foregroundStyle(chatGPTAuthIsError ? Color.orange : StudioPalette.goldBright)
+                                    .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                             Text("Opens your browser to connect your ChatGPT Plus, Pro, Go, or Business plan directly — zero API key setup. You can set a weekly app usage cap in ChatGPT Settings. (Powers LLM judging & board generation; use Apple Speech for STT and Kokoro, macOS, or ElevenLabs for host voice.)")
                                 .font(.caption)
@@ -1011,17 +1022,30 @@ public struct SettingsView: View {
     private func startChatGPTSignIn() {
         chatGPTSignInTask?.cancel()
         isSigningInChatGPT = true
+        chatGPTAuthIsError = false
+        chatGPTAuthStatus = "Opening browser for Sign in with ChatGPT..."
         llmStatus = "Opening browser for Sign in with ChatGPT..."
         let existingClientId = settings.chatGPTOAuthSession?.clientId
         let hostId = settings.chatGPTHostId
 
         chatGPTSignInTask = Task {
             do {
-                let session = try await chatGPTOAuth.signIn(existingClientId: existingClientId, hostId: hostId)
+                let session = try await chatGPTOAuth.signIn(
+                    existingClientId: existingClientId,
+                    hostId: hostId
+                ) { progress in
+                    Task { @MainActor in
+                        chatGPTAuthIsError = false
+                        chatGPTAuthStatus = progress
+                        llmStatus = progress
+                    }
+                }
                 await MainActor.run {
                     settings.applyChatGPTOAuthSession(session)
                     isSigningInChatGPT = false
                     chatGPTSignInTask = nil
+                    chatGPTAuthIsError = false
+                    chatGPTAuthStatus = "Connected as \(session.displayIdentity)!"
                     llmStatus = "Connected to ChatGPT as \(session.displayIdentity). Fetching your plan models..."
                 }
                 // Automatically fetch the user's live ChatGPT plan models!
@@ -1045,6 +1069,8 @@ public struct SettingsView: View {
                 await MainActor.run {
                     isSigningInChatGPT = false
                     chatGPTSignInTask = nil
+                    chatGPTAuthIsError = true
+                    chatGPTAuthStatus = error.localizedDescription
                     llmStatus = error.localizedDescription
                 }
             }

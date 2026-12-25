@@ -15,6 +15,8 @@ public struct ChatGPTOAuthSession: Codable, Sendable, Equatable {
     public var accountEmail: String?
     public var accountName: String?
     public var planType: String?
+    /// Discovered OAuth token endpoint (persisted so refreshes always hit OpenAI's authoritative endpoint).
+    public var tokenEndpoint: String?
 
     public init(
         clientId: String,
@@ -24,7 +26,8 @@ public struct ChatGPTOAuthSession: Codable, Sendable, Equatable {
         expiresAtEpoch: TimeInterval,
         accountEmail: String? = nil,
         accountName: String? = nil,
-        planType: String? = nil
+        planType: String? = nil,
+        tokenEndpoint: String? = nil
     ) {
         self.clientId = clientId
         self.hostId = hostId
@@ -34,6 +37,7 @@ public struct ChatGPTOAuthSession: Codable, Sendable, Equatable {
         self.accountEmail = accountEmail
         self.accountName = accountName
         self.planType = planType
+        self.tokenEndpoint = tokenEndpoint
     }
 
     public var isSignedIn: Bool {
@@ -97,9 +101,9 @@ public enum ChatGPTOAuthError: LocalizedError, Sendable {
         case .missingAuthorizationCode:
             return "ChatGPT callback did not include an authorization code."
         case .tokenExchangeFailed(let code, let detail):
-            return "ChatGPT token request failed (\(code)): \(detail.prefix(220))"
+            return "ChatGPT token exchange failed (\(code)): \(detail.prefix(260))"
         case .notSignedIn:
-            return "Not signed in to ChatGPT. Open Settings → AI Judge & STT → OpenAI and click Sign in with ChatGPT."
+            return "Not signed in to ChatGPT. Open Settings → AI Judge & STT → ChatGPT and click Sign in with ChatGPT."
         case .missingRefreshToken:
             return "Your ChatGPT session expired and has no refresh token. Please sign in with ChatGPT again."
         }
@@ -109,6 +113,7 @@ public enum ChatGPTOAuthError: LocalizedError, Sendable {
 /// Implements OpenAI's official "Sign in with ChatGPT" OAuth 2.0 + PKCE + Dynamic Client Registration flow
 /// for locally hosted / open-source apps using ChatGPT plan quotas (`chatgpt.tokens.use.direct`).
 public final class ChatGPTOAuthService: Sendable {
+    public static let discoveryEndpoint = "https://auth.openai.com/.well-known/openid-configuration"
     public static let authorizeEndpoint = "https://auth.openai.com/api/accounts/authorize"
     public static let tokenEndpoint = "https://auth.openai.com/api/accounts/oauth/token"
     public static let apiResource = "https://api.openai.com/v1"
@@ -119,6 +124,34 @@ public final class ChatGPTOAuthService: Sendable {
 
     public init(session: URLSession = LLMClient.makeLowLatencySession()) {
         self.session = session
+    }
+
+    // MARK: - OIDC Discovery
+
+    public struct OIDCEndpoints: Sendable, Equatable {
+        public let authorizationEndpoint: String
+        public let tokenEndpoint: String
+    }
+
+    /// Queries OpenAI's live `.well-known/openid-configuration` so Peril always hits OpenAI's authoritative endpoints.
+    public func discoverEndpoints() async -> OIDCEndpoints {
+        guard let url = URL(string: Self.discoveryEndpoint) else {
+            return OIDCEndpoints(authorizationEndpoint: Self.authorizeEndpoint, tokenEndpoint: Self.tokenEndpoint)
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 8
+        if let (data, resp) = try? await session.data(for: req),
+           let http = resp as? HTTPURLResponse,
+           (200..<300).contains(http.statusCode),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            let authEP = (json["authorization_endpoint"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let tokEP = (json["token_endpoint"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return OIDCEndpoints(
+                authorizationEndpoint: (authEP?.isEmpty == false ? authEP! : Self.authorizeEndpoint),
+                tokenEndpoint: (tokEP?.isEmpty == false ? tokEP! : Self.tokenEndpoint)
+            )
+        }
+        return OIDCEndpoints(authorizationEndpoint: Self.authorizeEndpoint, tokenEndpoint: Self.tokenEndpoint)
     }
 
     // MARK: - PKCE & URL Builders (Pure / Testable)
@@ -146,6 +179,7 @@ public final class ChatGPTOAuthService: Sendable {
     }
 
     public static func buildAuthorizeURL(
+        authorizationEndpoint: String = ChatGPTOAuthService.authorizeEndpoint,
         existingClientId: String?,
         hostId: String,
         redirectURI: String,
@@ -174,14 +208,40 @@ public final class ChatGPTOAuthService: Sendable {
             items.insert(URLQueryItem(name: "agent_name_hint", value: appName), at: 2)
         }
 
-        var components = URLComponents(string: authorizeEndpoint)!
+        var components = URLComponents(string: authorizationEndpoint) ?? URLComponents(string: authorizeEndpoint)!
         components.queryItems = items
         return components.url!
     }
 
+    /// Resolves the dynamically issued `oaiapp_...` client ID from callback query parameters (falling back to existing or dynamic).
+    public static func extractIssuedClientId(
+        from callbackParams: [String: String],
+        existingClientId: String?
+    ) -> String {
+        let preferredKeys = ["client_id", "issued_client_id", "dynamic_client_id", "app_id"]
+        for key in preferredKeys {
+            if let v = callbackParams[key]?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !v.isEmpty, v != dynamicClientId {
+                return v
+            }
+        }
+        // Fallback: scan any callback parameter value beginning with OpenAI's `oaiapp_` prefix
+        for (_, rawVal) in callbackParams {
+            let v = rawVal.trimmingCharacters(in: .whitespacesAndNewlines)
+            if v.hasPrefix("oaiapp_") {
+                return v
+            }
+        }
+        if let existing = existingClientId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !existing.isEmpty, existing != dynamicClientId {
+            return existing
+        }
+        return dynamicClientId
+    }
+
     public static func formURLEncodedBody(_ params: [(String, String)]) -> Data {
-        var allowed = CharacterSet.urlQueryAllowed
-        allowed.remove(charactersIn: "+&=?/")
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
         let joined = params.map { key, value in
             let k = key.addingPercentEncoding(withAllowedCharacters: allowed) ?? key
             let v = value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
@@ -238,13 +298,16 @@ public final class ChatGPTOAuthService: Sendable {
 
     // MARK: - Interactive Browser OAuth Flow
 
-    /// Launches a local `127.0.0.1` loopback listener, opens the ChatGPT sign-in page in the default browser,
-    /// captures the authorization code (+ dynamically issued `oaiapp_...` client ID), and exchanges it for tokens.
+    /// Launches a local `127.0.0.1` loopback listener, discovers OpenAI's live OIDC endpoints,
+    /// opens the ChatGPT sign-in page in the default browser, completes the PKCE token exchange BEFORE
+    /// replying to the browser tab (so the browser never shows a false success!), and returns the session.
     public func signIn(
         existingClientId: String?,
         hostId: String,
-        timeoutSeconds: TimeInterval = 180
+        timeoutSeconds: TimeInterval = 180,
+        onStatus: (@Sendable (String) -> Void)? = nil
     ) async throws -> ChatGPTOAuthSession {
+        let endpoints = await discoverEndpoints()
         let verifier = Self.generateCodeVerifier()
         let challenge = Self.codeChallenge(for: verifier)
         let state = Self.generateRandomURLSafeToken(byteCount: 24)
@@ -256,6 +319,7 @@ public final class ChatGPTOAuthService: Sendable {
 
         let redirectURI = "http://127.0.0.1:\(port)/callback"
         let authorizeURL = Self.buildAuthorizeURL(
+            authorizationEndpoint: endpoints.authorizationEndpoint,
             existingClientId: existingClientId,
             hostId: hostId,
             redirectURI: redirectURI,
@@ -270,36 +334,62 @@ public final class ChatGPTOAuthService: Sendable {
         guard opened else {
             throw ChatGPTOAuthError.browserOpenFailed
         }
+        onStatus?("Waiting for ChatGPT approval in your browser...")
 
-        let callbackParams = try await loopback.waitForCallback(expectedPath: "/callback", timeoutSeconds: timeoutSeconds)
+        let callback = try await loopback.waitForCallback(expectedPath: "/callback", timeoutSeconds: timeoutSeconds)
+        let callbackParams = callback.params
 
         if let err = callbackParams["error"], !err.isEmpty {
             let desc = callbackParams["error_description"] ?? err
+            callback.respond(false, "Sign-In Not Completed", "ChatGPT sign-in was cancelled or declined (\(desc)). You can close this tab.")
             throw ChatGPTOAuthError.authorizationDenied(desc)
         }
         guard callbackParams["state"] == state else {
+            callback.respond(false, "Sign-In Security Mismatch", "OAuth state did not match this login attempt. Return to PERIL! and click Sign in with ChatGPT again.")
             throw ChatGPTOAuthError.stateMismatch
         }
         guard let code = callbackParams["code"], !code.isEmpty else {
+            callback.respond(false, "Missing Authorization Code", "OpenAI did not return an authorization code. Return to PERIL! and try again.")
             throw ChatGPTOAuthError.missingAuthorizationCode
         }
 
-        let issuedClientId = [
-            callbackParams["client_id"],
-            callbackParams["issued_client_id"],
-            existingClientId
-        ]
-            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first(where: { !$0.isEmpty && $0 != Self.dynamicClientId })
-            ?? Self.dynamicClientId
+        let issuedClientId = Self.extractIssuedClientId(from: callbackParams, existingClientId: existingClientId)
+        onStatus?("Received ChatGPT callback — exchanging authorization code for tokens...")
 
-        return try await exchangeAuthorizationCode(
-            code: code,
-            clientId: issuedClientId,
-            hostId: hostId,
-            codeVerifier: verifier,
-            redirectURI: redirectURI
-        )
+        do {
+            let session = try await exchangeAuthorizationCode(
+                code: code,
+                clientId: issuedClientId,
+                hostId: hostId,
+                codeVerifier: verifier,
+                redirectURI: redirectURI,
+                tokenEndpoint: endpoints.tokenEndpoint
+            )
+            callback.respond(
+                true,
+                "Signed In to PERIL!",
+                "Connected as \(session.displayIdentity). You can close this tab and return to the studio."
+            )
+            // Wait briefly so the browser finishes reading the HTTP 200 HTML response before closing the listener!
+            try? await Task.sleep(for: .milliseconds(250))
+            await MainActor.run {
+                NSApplication.shared.activate(ignoringOtherApps: true)
+            }
+            return session
+        } catch {
+            let keyList = callbackParams.keys.sorted().joined(separator: ", ")
+            let detail = "\(error.localizedDescription) [client_id=\(issuedClientId.prefix(16)), callback_keys=\(keyList)]"
+            callback.respond(
+                false,
+                "Token Exchange Failed",
+                "PERIL! received the browser redirect, but OpenAI rejected the token exchange: \(error.localizedDescription)"
+            )
+            try? await Task.sleep(for: .milliseconds(250))
+            await MainActor.run {
+                NSApplication.shared.activate(ignoringOtherApps: true)
+            }
+            throw ChatGPTOAuthError.tokenExchangeFailed(0, detail)
+        }
     }
 
     // MARK: - Token Exchange & Refresh
@@ -309,20 +399,57 @@ public final class ChatGPTOAuthService: Sendable {
         clientId: String,
         hostId: String,
         codeVerifier: String,
-        redirectURI: String
+        redirectURI: String,
+        tokenEndpoint: String = ChatGPTOAuthService.tokenEndpoint
     ) async throws -> ChatGPTOAuthSession {
-        let body = Self.formURLEncodedBody([
+        let primaryParams: [(String, String)] = [
             ("grant_type", "authorization_code"),
             ("client_id", clientId),
             ("code", code),
             ("code_verifier", codeVerifier),
             ("redirect_uri", redirectURI),
             ("resource", Self.apiResource)
-        ])
-        let tokenPayload = try await postTokenRequest(body: body)
+        ]
+
+        let tokenPayload: TokenResponsePayload
+        do {
+            tokenPayload = try await postTokenRequest(
+                body: Self.formURLEncodedBody(primaryParams),
+                tokenEndpoint: tokenEndpoint
+            )
+        } catch ChatGPTOAuthError.tokenExchangeFailed(let status, let detail) where status == 400 || status == 401 {
+            // Smart fallback ladder for OpenAI token endpoint nuances (e.g. omitting `resource` or passing `ext_agent_host_id` or fallback endpoint path)
+            var fallbackAttempts: [([(String, String)], String)] = []
+            if detail.lowercased().contains("ext_agent_host_id") {
+                var withHost = primaryParams
+                withHost.append(("ext_agent_host_id", hostId))
+                fallbackAttempts.append((withHost, tokenEndpoint))
+            }
+            let withoutResource = primaryParams.filter { $0.0 != "resource" }
+            fallbackAttempts.append((withoutResource, tokenEndpoint))
+            if tokenEndpoint != "https://auth.openai.com/oauth/token" {
+                fallbackAttempts.append((primaryParams, "https://auth.openai.com/oauth/token"))
+            }
+
+            var lastError: Error = ChatGPTOAuthError.tokenExchangeFailed(status, detail)
+            var succeeded: TokenResponsePayload? = nil
+            for (params, ep) in fallbackAttempts {
+                do {
+                    succeeded = try await postTokenRequest(body: Self.formURLEncodedBody(params), tokenEndpoint: ep)
+                    break
+                } catch {
+                    lastError = error
+                }
+            }
+            guard let finalPayload = succeeded else {
+                throw lastError
+            }
+            tokenPayload = finalPayload
+        }
+
         let finalClientId = (tokenPayload.clientId?.isEmpty == false ? tokenPayload.clientId! : clientId)
         let claims = Self.parseIDTokenClaims(tokenPayload.idToken)
-        let expiresAt = Date().timeIntervalSince1970 + Double(tokenPayload.expiresIn ?? 3600)
+        let expiresAt = Date().timeIntervalSince1970 + (tokenPayload.expiresIn ?? 3600)
 
         return ChatGPTOAuthSession(
             clientId: finalClientId,
@@ -332,7 +459,8 @@ public final class ChatGPTOAuthService: Sendable {
             expiresAtEpoch: expiresAt,
             accountEmail: claims.email,
             accountName: claims.name,
-            planType: claims.planType
+            planType: claims.planType,
+            tokenEndpoint: tokenEndpoint
         )
     }
 
@@ -342,15 +470,27 @@ public final class ChatGPTOAuthService: Sendable {
             throw ChatGPTOAuthError.missingRefreshToken
         }
 
+        let endpoint = current.tokenEndpoint ?? Self.tokenEndpoint
         let body = Self.formURLEncodedBody([
             ("grant_type", "refresh_token"),
             ("client_id", current.clientId),
             ("refresh_token", cleanRefresh),
             ("resource", Self.apiResource)
         ])
-        let tokenPayload = try await postTokenRequest(body: body)
+        let tokenPayload: TokenResponsePayload
+        do {
+            tokenPayload = try await postTokenRequest(body: body, tokenEndpoint: endpoint)
+        } catch ChatGPTOAuthError.tokenExchangeFailed(let code, _) where code == 400 {
+            let bodyNoResource = Self.formURLEncodedBody([
+                ("grant_type", "refresh_token"),
+                ("client_id", current.clientId),
+                ("refresh_token", cleanRefresh)
+            ])
+            tokenPayload = try await postTokenRequest(body: bodyNoResource, tokenEndpoint: endpoint)
+        }
+
         let claims = Self.parseIDTokenClaims(tokenPayload.idToken)
-        let expiresAt = Date().timeIntervalSince1970 + Double(tokenPayload.expiresIn ?? 3600)
+        let expiresAt = Date().timeIntervalSince1970 + (tokenPayload.expiresIn ?? 3600)
 
         return ChatGPTOAuthSession(
             clientId: (tokenPayload.clientId?.isEmpty == false ? tokenPayload.clientId! : current.clientId),
@@ -360,30 +500,53 @@ public final class ChatGPTOAuthService: Sendable {
             expiresAtEpoch: expiresAt,
             accountEmail: claims.email ?? current.accountEmail,
             accountName: claims.name ?? current.accountName,
-            planType: claims.planType ?? current.planType
+            planType: claims.planType ?? current.planType,
+            tokenEndpoint: endpoint
         )
     }
 
-    private struct TokenResponsePayload: Codable {
+    private struct TokenResponsePayload: Sendable {
         let accessToken: String
         let refreshToken: String?
         let idToken: String?
-        let expiresIn: Int?
+        let expiresIn: TimeInterval?
         let tokenType: String?
         let clientId: String?
 
-        enum CodingKeys: String, CodingKey {
-            case accessToken = "access_token"
-            case refreshToken = "refresh_token"
-            case idToken = "id_token"
-            case expiresIn = "expires_in"
-            case tokenType = "token_type"
-            case clientId = "client_id"
+        static func parse(data: Data) throws -> TokenResponsePayload {
+            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw ChatGPTOAuthError.tokenExchangeFailed(200, "Token endpoint returned non-JSON body.")
+            }
+            guard let access = json["access_token"] as? String, !access.isEmpty else {
+                let err = (json["error_description"] as? String) ?? (json["error"] as? String) ?? "Missing access_token"
+                throw ChatGPTOAuthError.tokenExchangeFailed(200, err)
+            }
+            let expires: TimeInterval?
+            if let d = json["expires_in"] as? Double {
+                expires = d
+            } else if let i = json["expires_in"] as? Int {
+                expires = Double(i)
+            } else if let s = json["expires_in"] as? String, let d = Double(s) {
+                expires = d
+            } else {
+                expires = nil
+            }
+            return TokenResponsePayload(
+                accessToken: access,
+                refreshToken: json["refresh_token"] as? String,
+                idToken: json["id_token"] as? String,
+                expiresIn: expires,
+                tokenType: json["token_type"] as? String,
+                clientId: (json["client_id"] as? String) ?? (json["issued_client_id"] as? String)
+            )
         }
     }
 
-    private func postTokenRequest(body: Data) async throws -> TokenResponsePayload {
-        var request = URLRequest(url: URL(string: Self.tokenEndpoint)!)
+    private func postTokenRequest(body: Data, tokenEndpoint: String) async throws -> TokenResponsePayload {
+        guard let url = URL(string: tokenEndpoint) else {
+            throw ChatGPTOAuthError.tokenExchangeFailed(0, "Invalid token endpoint URL: \(tokenEndpoint)")
+        }
+        var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -398,12 +561,7 @@ public final class ChatGPTOAuthService: Sendable {
             let text = String(data: data, encoding: .utf8) ?? ""
             throw ChatGPTOAuthError.tokenExchangeFailed(http.statusCode, text)
         }
-        do {
-            return try JSONDecoder().decode(TokenResponsePayload.self, from: data)
-        } catch {
-            let text = String(data: data, encoding: .utf8) ?? ""
-            throw ChatGPTOAuthError.tokenExchangeFailed(http.statusCode, "Unexpected token payload: \(text.prefix(160))")
-        }
+        return try TokenResponsePayload.parse(data: data)
     }
 }
 
@@ -467,11 +625,16 @@ public actor ChatGPTOAuthTokenManager {
 
 // MARK: - Ephemeral Loopback HTTP Server (127.0.0.1)
 
+private struct LoopbackCallback: Sendable {
+    let params: [String: String]
+    let respond: @Sendable (_ ok: Bool, _ title: String, _ message: String) -> Void
+}
+
 private final class LoopbackOAuthServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "peril.chatgpt.oauth.loopback")
     private let listener: NWListener
     private let lock = NSLock()
-    private var callbackContinuation: CheckedContinuation<[String: String], Error>?
+    private var callbackContinuation: CheckedContinuation<LoopbackCallback, Error>?
     private var expectedPath = "/callback"
     private var startResumed = false
     private var finished = false
@@ -520,7 +683,7 @@ private final class LoopbackOAuthServer: @unchecked Sendable {
         }
     }
 
-    func waitForCallback(expectedPath: String, timeoutSeconds: TimeInterval) async throws -> [String: String] {
+    func waitForCallback(expectedPath: String, timeoutSeconds: TimeInterval) async throws -> LoopbackCallback {
         self.expectedPath = expectedPath
 
         return try await withTaskCancellationHandler {
@@ -549,7 +712,7 @@ private final class LoopbackOAuthServer: @unchecked Sendable {
         complete(with: .failure(ChatGPTOAuthError.cancelled))
     }
 
-    private func complete(with result: Result<[String: String], Error>) {
+    private func complete(with result: Result<LoopbackCallback, Error>) {
         lock.lock()
         guard !finished else {
             lock.unlock()
@@ -562,7 +725,7 @@ private final class LoopbackOAuthServer: @unchecked Sendable {
 
         if let cont {
             switch result {
-            case .success(let params): cont.resume(returning: params)
+            case .success(let cb): cont.resume(returning: cb)
             case .failure(let error): cont.resume(throwing: error)
             }
         }
@@ -577,7 +740,7 @@ private final class LoopbackOAuthServer: @unchecked Sendable {
             }
             guard let data, let raw = String(data: data, encoding: .utf8),
                   let parsed = ChatGPTOAuthService.parseCallbackHTTPRequest(raw) else {
-                self.sendHTMLResponse(on: conn, status: "400 Bad Request", title: "Invalid Request", message: "Return to PERIL! and try signing in again.")
+                conn.cancel()
                 return
             }
 
@@ -590,25 +753,31 @@ private final class LoopbackOAuthServer: @unchecked Sendable {
                 return
             }
 
-            let isError = (parsed.params["error"]?.isEmpty == false)
-            let title = isError ? "Sign-In Not Completed" : "Signed In to PERIL!"
-            let message = isError
-                ? "ChatGPT sign-in was cancelled or declined (\(parsed.params["error_description"] ?? parsed.params["error"] ?? "error")). You can close this tab."
-                : "Your ChatGPT account is connected to PERIL! You can close this browser tab and return to the studio."
-
-            self.sendHTMLResponse(on: conn, status: "200 OK", title: title, message: message)
-            self.complete(with: .success(parsed.params))
+            // Hold the browser's HTTP response open until token exchange succeeds or fails!
+            let responder: @Sendable (Bool, String, String) -> Void = { ok, title, message in
+                Self.sendHTMLResponse(on: conn, status: "200 OK", ok: ok, title: title, message: message)
+            }
+            self.complete(with: .success(LoopbackCallback(params: parsed.params, respond: responder)))
         }
     }
 
-    private func sendHTMLResponse(on conn: NWConnection, status: String, title: String, message: String) {
+    private static func escapeHTML(_ s: String) -> String {
+        s.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+    }
+
+    private static func sendHTMLResponse(on conn: NWConnection, status: String, ok: Bool, title: String, message: String) {
+        let accent = ok ? "#16D67D" : "#FF6B7B"
+        let autoClose = ok ? "<script>setTimeout(() => { try { window.close(); } catch (e) {} }, 2500);</script>" : ""
         let html = """
         <!doctype html>
         <html lang="en">
         <head>
           <meta charset="utf-8" />
           <meta name="viewport" content="width=device-width,initial-scale=1" />
-          <title>\(title)</title>
+          <title>\(escapeHTML(title))</title>
           <style>
             body {
               margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
@@ -616,25 +785,25 @@ private final class LoopbackOAuthServer: @unchecked Sendable {
               color: #f8f6ee; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Rounded", sans-serif;
             }
             .card {
-              max-width: 460px; padding: 32px 36px; border-radius: 18px; text-align: center;
-              background: rgba(8, 16, 60, 0.9); border: 2px solid rgba(255, 211, 79, 0.55);
+              max-width: 500px; padding: 32px 36px; border-radius: 18px; text-align: center;
+              background: rgba(8, 16, 60, 0.92); border: 2px solid \(accent);
               box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
             }
             .badge {
               display: inline-block; letter-spacing: 3px; font-weight: 900; font-size: 13px;
               color: #ffd34f; margin-bottom: 10px;
             }
-            h1 { margin: 0 0 12px; font-size: 24px; }
-            p { margin: 0; line-height: 1.5; color: #d7e2ff; font-size: 15px; }
+            h1 { margin: 0 0 12px; font-size: 24px; color: \(accent); }
+            p { margin: 0; line-height: 1.5; color: #d7e2ff; font-size: 14px; word-break: break-word; }
           </style>
         </head>
         <body>
           <div class="card">
             <div class="badge">PERIL!</div>
-            <h1>\(title)</h1>
-            <p>\(message)</p>
+            <h1>\(escapeHTML(title))</h1>
+            <p>\(escapeHTML(message))</p>
           </div>
-          <script>setTimeout(() => { try { window.close(); } catch (e) {} }, 2500);</script>
+          \(autoClose)
         </body>
         </html>
         """
