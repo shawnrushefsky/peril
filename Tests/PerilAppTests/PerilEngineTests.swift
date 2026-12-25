@@ -2244,6 +2244,30 @@ final class PerilEngineTests: XCTestCase {
         // Unrecognized garbled value after "for" must NOT silently pick $200
         let m5 = parser.parseClueLocally(transcript: "\(firstTitle) for blargh", categories: cats, lastCategoryIndex: nil)
         XCTAssertNil(m5)
+
+        // Single distinctive keyword shorthand (e.g. "soundtrack 2000" -> "HOLIDAY PREP SOUNDTRACK" $2000)
+        func makeDoubleCat(_ title: String) -> TriviaCategory {
+            TriviaCategory(
+                title: title,
+                clues: [400, 800, 1200, 1600, 2000].map { Clue(value: $0, prompt: "P\($0)", answer: "A\($0)") }
+            )
+        }
+        let holidayCats = [
+            makeDoubleCat("HOLIDAY PREP SOUNDTRACK"),
+            makeDoubleCat("HOLIDAY MOVIES"),
+            makeDoubleCat("WINTER TRADITIONS")
+        ]
+        let m6 = parser.parseClueLocally(transcript: "soundtrack 2000", categories: holidayCats, lastCategoryIndex: nil)
+        XCTAssertEqual(m6?.categoryIndex, 0)
+        XCTAssertEqual(m6?.clueIndex, 4)
+
+        let m7 = parser.parseClueLocally(transcript: "soundtracks for 1200", categories: holidayCats, lastCategoryIndex: nil)
+        XCTAssertEqual(m7?.categoryIndex, 0)
+        XCTAssertEqual(m7?.clueIndex, 2)
+
+        // Shared ambiguous keyword ("holiday 2000" matches both HOLIDAY categories) must NOT guess blindly
+        let m8 = parser.parseClueLocally(transcript: "holiday 2000", categories: holidayCats, lastCategoryIndex: nil)
+        XCTAssertNil(m8)
     }
 
     func testKokoroSpeechNormalizerFormatsDollarsYearsOrdinalsAndCaps() {

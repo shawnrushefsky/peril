@@ -68,51 +68,102 @@ public final class VoiceCommandParser: Sendable {
 
         var bestCatIndex: Int?
         var bestCatScore = 0.0
+        var secondBestCatScore = 0.0
+        var bestTitleCoverage = 0.0
 
         if wantsSameCategory, let last = lastCategoryIndex, categories.indices.contains(last),
            categories[last].clues.contains(where: { !$0.isUsed }) {
             bestCatIndex = last
             bestCatScore = 1.0
+            bestTitleCoverage = 1.0
         } else {
             // Strip dollar words from transcript before comparing against category titles
             let strippedForCat = Self.stripDollarWords(from: normalized)
+            let fillerStopwords: Set<String> = [
+                "the", "a", "an", "of", "in", "on", "at", "to", "and", "or", "with", "by", "from", "about", "that", "this"
+            ]
+            let allSpokenWords = strippedForCat.split(separator: " ").map(String.init)
+            let spokenContentWords = allSpokenWords.filter { !fillerStopwords.contains($0) }
+            let effectiveSpoken = spokenContentWords.isEmpty ? allSpokenWords : spokenContentWords
+
+            func wordMatchScore(_ a: String, _ b: String) -> Double {
+                if a == b { return 1.0 }
+                if min(a.count, b.count) >= 4 && (a.hasPrefix(b) || b.hasPrefix(a)) {
+                    return 0.90
+                }
+                let sim = JudgeService.normalizedSimilarity(a, b)
+                return sim >= 0.78 ? sim : 0.0
+            }
+
             for (idx, cat) in categories.enumerated() {
                 guard cat.clues.contains(where: { !$0.isUsed }) else { continue }
                 let normTitle = JudgeService.normalizeAnswer(cat.title)
                 if normTitle.isEmpty { continue }
 
                 var score = 0.0
+                var titleCoverage = 0.0
                 if strippedForCat.contains(normTitle) || normalized.contains(normTitle) {
                     score = 1.0
+                    titleCoverage = 1.0
                 } else {
                     let titleWords = normTitle.split(separator: " ").map(String.init)
-                    let spokenWords = strippedForCat.split(separator: " ").map(String.init)
-                    var matchedWords = 0.0
+                    var matchedTitleWords = 0.0
                     for tw in titleWords {
-                        if spokenWords.contains(tw) {
-                            matchedWords += 1.0
-                        } else if let best = spokenWords.map({ JudgeService.normalizedSimilarity(tw, $0) }).max(), best >= 0.78 {
-                            matchedWords += best
+                        if let best = allSpokenWords.map({ wordMatchScore(tw, $0) }).max(), best > 0 {
+                            matchedTitleWords += best
                         }
                     }
                     if !titleWords.isEmpty {
-                        score = matchedWords / Double(titleWords.count)
+                        titleCoverage = matchedTitleWords / Double(titleWords.count)
+                        score = titleCoverage
                     }
                     let wholeSim = JudgeService.normalizedSimilarity(strippedForCat, normTitle)
                     score = max(score, wholeSim)
+
+                    // Spoken-keyword precision boost: lets contestants use authentic Jeopardy shorthand
+                    // like "soundtrack 2000" for "HOLIDAY PREP SOUNDTRACK" when their spoken keyword(s)
+                    // cleanly match this category!
+                    if !effectiveSpoken.isEmpty && !titleWords.isEmpty {
+                        var matchedSpokenSum = 0.0
+                        var substantiveHits = 0
+                        for sw in effectiveSpoken {
+                            if let best = titleWords.map({ wordMatchScore($0, sw) }).max(), best > 0 {
+                                matchedSpokenSum += best
+                                if sw.count >= 4 || (sw.count == 3 && best == 1.0) {
+                                    substantiveHits += 1
+                                }
+                            }
+                        }
+                        let spokenPrecision = matchedSpokenSum / Double(effectiveSpoken.count)
+                        if spokenPrecision >= 0.75 && substantiveHits >= 1 {
+                            let keywordScore = 0.62 + 0.28 * titleCoverage
+                            score = max(score, keywordScore)
+                        }
+                    }
                 }
 
                 // Also allow "category 1" / "first category"
                 let ordinalWords = ["first", "second", "third", "fourth", "fifth", "sixth"]
                 if lower.contains("category \(idx + 1)") || (idx < ordinalWords.count && lower.contains("\(ordinalWords[idx]) category")) {
                     score = max(score, 0.95)
+                    titleCoverage = max(titleCoverage, 0.95)
                 }
 
                 if score > bestCatScore {
+                    secondBestCatScore = bestCatScore
                     bestCatScore = score
                     bestCatIndex = idx
+                    bestTitleCoverage = titleCoverage
+                } else if score > secondBestCatScore {
+                    secondBestCatScore = score
                 }
             }
+        }
+
+        // If the match relied on a partial shorthand keyword (e.g. just "holiday") and two open categories
+        // tie closely, don't guess blindly — let LLM fallback or mic retry clarify!
+        if bestTitleCoverage < 0.80 && (bestCatScore - secondBestCatScore) < 0.10 {
+            return nil
         }
 
         guard let catIdx = bestCatIndex, bestCatScore >= 0.45 else {
@@ -394,7 +445,7 @@ public final class VoiceCommandParser: Sendable {
             "for", "dollars", "dollar", "hundred", "thousand", "grand",
             "two", "four", "six", "eight", "ten", "twelve", "sixteen", "twenty", "one",
             "200", "400", "600", "800", "1000", "1200", "1600", "2000",
-            "please", "ill", "take", "give", "me", "lets", "do", "try", "go", "with", "pick"
+            "please", "ill", "take", "give", "me", "lets", "do", "try", "go", "with", "pick", "uh", "um", "okay", "category"
         ]
         let homophoneDrop: Set<String> = ["sex", "sicks", "sics", "secs", "sixes", "sax", "sexteen", "ate", "ait", "fore"]
         let tokens = normalized.split(separator: " ").map(String.init)
