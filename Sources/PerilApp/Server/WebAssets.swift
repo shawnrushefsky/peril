@@ -2013,7 +2013,7 @@ public enum WebAssets {
           }
           .header-bar { display: flex; justify-content: space-between; align-items: center; padding: 0 6px; }
           .brand { font-size: 30px; font-weight: 900; letter-spacing: 4px; color: var(--gold); text-shadow: 0 3px 12px rgba(0,0,0,0.7); }
-          .host-strip { flex: 1; text-align: center; font-size: 20px; font-weight: 700; color: #FFF3B0; padding: 0 24px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+          .host-strip { flex: 1; text-align: center; font-size: 19px; font-weight: 700; color: #FFF3B0; padding: 0 24px; line-height: 1.25; }
           .room-tag { background: rgba(255,255,255,0.1); border: 1.5px solid rgba(255,204,0,0.5); padding: 6px 16px; border-radius: 999px; font-weight: 800; letter-spacing: 2px; color: var(--gold); font-size: 17px; }
           .tv-timer-track { width: 100%; height: 10px; border-radius: 999px; background: rgba(255,255,255,0.12); overflow: hidden; display: none; }
           .tv-timer-track.active { display: block; }

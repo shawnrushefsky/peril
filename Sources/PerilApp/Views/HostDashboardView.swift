@@ -419,6 +419,7 @@ public struct HostDashboardView: View {
                         .font(.callout.bold())
                         .foregroundStyle(.white)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                     if isAnswering {
                         Text("LIVE")
                             .font(.system(size: 8.5, weight: .black))
@@ -497,6 +498,7 @@ public struct HostDashboardView: View {
                     Text("Bundled classics, \(boardStore.questionBank.totalCount) pre-translated offline clues, imported datasets, or AI-curated boards.")
                         .font(.subheadline)
                         .foregroundStyle(softText.opacity(0.85))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
                 Button {
@@ -570,6 +572,7 @@ public struct HostDashboardView: View {
                          : "\(engine.players.count) contestant\(engine.players.count == 1 ? "" : "s") ready • Hosted by \(settings.hostName) (\(settings.hostPersonaPreset.displayName))")
                         .font(.caption)
                         .foregroundStyle(softText.opacity(0.85))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
                 Button {
@@ -603,12 +606,12 @@ public struct HostDashboardView: View {
         let sampleCats = board.singleRound.prefix(3).map(\.title)
 
         return VStack(alignment: .leading, spacing: 9) {
-            HStack(alignment: .top) {
+            HStack(alignment: .top, spacing: 6) {
                 Text(board.title)
                     .font(.system(size: 15, weight: .black, design: .rounded))
                     .foregroundStyle(isSelected ? gold : .white)
-                    .lineLimit(2)
-                Spacer(minLength: 6)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
                 Text(board.difficulty.uppercased())
                     .font(.system(size: 9, weight: .black))
                     .tracking(0.8)
@@ -616,25 +619,28 @@ public struct HostDashboardView: View {
                     .padding(.vertical, 3)
                     .background(isSelected ? gold.opacity(0.24) : Color.white.opacity(0.10), in: Capsule())
                     .foregroundStyle(isSelected ? gold : softText)
+                    .fixedSize()
             }
 
             Text(board.description)
                 .font(.caption)
-                .foregroundStyle(softText.opacity(0.82))
-                .lineLimit(2)
+                .foregroundStyle(softText.opacity(0.88))
+                .fixedSize(horizontal: false, vertical: true)
 
-            // Mini category preview chips
-            HStack(spacing: 4) {
+            // Wrapping mini category preview chips (no truncation!)
+            WrappingChipLayout(spacing: 5, lineSpacing: 5) {
                 ForEach(sampleCats, id: \.self) { cat in
                     Text(cat)
                         .font(.system(size: 8.5, weight: .bold))
-                        .lineLimit(1)
                         .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
+                        .padding(.vertical, 2.5)
                         .background(Color.black.opacity(0.32), in: RoundedRectangle(cornerRadius: 4))
-                        .foregroundStyle(Color.white.opacity(0.85))
+                        .foregroundStyle(Color.white.opacity(0.88))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
+
+            Spacer(minLength: 0)
 
             HStack {
                 Label("\(board.totalClueCount) clues", systemImage: "square.grid.3x2.fill")
@@ -659,7 +665,7 @@ public struct HostDashboardView: View {
             }
         }
         .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: 13, style: .continuous)
                 .fill(
@@ -892,7 +898,7 @@ public struct HostDashboardView: View {
                                 Text("Heard: \"\(spoken)\" • Expected: \(prev.clue.answer)")
                                     .font(.caption2)
                                     .foregroundStyle(softText.opacity(0.85))
-                                    .lineLimit(1)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                         Spacer()
@@ -925,9 +931,9 @@ public struct HostDashboardView: View {
                                     Text(cat.title)
                                         .font(.system(size: 10, weight: .black))
                                         .multilineTextAlignment(.center)
-                                        .lineLimit(2)
-                                        .minimumScaleFactor(0.75)
-                                        .frame(maxWidth: .infinity, minHeight: 38)
+                                        .lineLimit(3)
+                                        .minimumScaleFactor(0.65)
+                                        .frame(maxWidth: .infinity, minHeight: 42)
                                         .padding(.horizontal, 4)
                                         .background(StudioPalette.boardTileGradient, in: RoundedRectangle(cornerRadius: 6))
                                         .foregroundStyle(.white)
@@ -1070,12 +1076,16 @@ public struct HostDashboardView: View {
     }
 
     private func statusRow(title: String, value: String, ok: Bool) -> some View {
-        HStack {
+        HStack(alignment: .top) {
             Text(title).foregroundStyle(softText.opacity(0.78))
-            Spacer()
+            Spacer(minLength: 8)
             HStack(spacing: 5) {
                 Circle().fill(ok ? emerald : gold).frame(width: 7, height: 7)
-                Text(value).bold().foregroundStyle(.white).lineLimit(1)
+                Text(value)
+                    .bold()
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -1107,6 +1117,51 @@ public struct HostDashboardView: View {
                 engine.selectBoard(first)
                 showToast("Imported \(imported.count) board\(imported.count == 1 ? "" : "s")!")
             }
+        }
+    }
+}
+
+/// Flow-wrapping horizontal layout so category chips wrap naturally onto new lines without ever truncating.
+private struct WrappingChipLayout: Layout {
+    var spacing: CGFloat = 5
+    var lineSpacing: CGFloat = 5
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var lineHeight: CGFloat = 0
+        var usedWidth: CGFloat = 0
+
+        for sub in subviews {
+            let size = sub.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+            if x > 0 && x + size.width > maxWidth {
+                x = 0
+                y += lineHeight + lineSpacing
+                lineHeight = 0
+            }
+            usedWidth = max(usedWidth, x + size.width)
+            x += size.width + spacing
+            lineHeight = max(lineHeight, size.height)
+        }
+        return CGSize(width: min(usedWidth, maxWidth), height: y + lineHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var lineHeight: CGFloat = 0
+
+        for sub in subviews {
+            let size = sub.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+            if x > bounds.minX && x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += lineHeight + lineSpacing
+                lineHeight = 0
+            }
+            sub.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+            lineHeight = max(lineHeight, size.height)
         }
     }
 }

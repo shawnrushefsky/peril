@@ -261,7 +261,7 @@ public struct HostStudioView: View {
                 HStack(spacing: 5) {
                     Text(voice.name)
                         .font(.callout.bold())
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                     if isSelected {
                         Text("ACTIVE")
                             .font(.system(size: 9, weight: .black))
@@ -283,12 +283,12 @@ public struct HostStudioView: View {
                     Text(voice.badgeSummary)
                         .font(.caption2.bold())
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Text(voice.description)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Spacer(minLength: 4)
@@ -381,7 +381,7 @@ public struct HostStudioView: View {
                                     Text(personaEmoji(preset))
                                     Text(preset.displayName)
                                         .font(.caption.bold())
-                                        .lineLimit(1)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, 9)

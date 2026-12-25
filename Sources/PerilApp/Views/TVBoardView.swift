@@ -90,10 +90,12 @@ public struct TVBoardView: View {
                             .symbolEffect(.pulse)
                     }
                     Text(banner)
-                        .font(.system(size: 20 * scale, weight: .bold))
+                        .font(.system(size: 19 * scale, weight: .bold))
                         .foregroundStyle(Color(red: 1.0, green: 0.95, blue: 0.72))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.75)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.horizontal, 20 * scale)
                 .padding(.vertical, 6 * scale)
@@ -169,11 +171,12 @@ public struct TVBoardView: View {
                     Text(engine.selectedBoard.title)
                         .font(.system(size: 32 * scale, weight: .bold))
                         .foregroundStyle(.white)
+                        .fixedSize(horizontal: false, vertical: true)
 
                     Text(engine.selectedBoard.description)
                         .font(.system(size: 20 * scale))
-                        .foregroundStyle(Color.white.opacity(0.84))
-                        .lineLimit(3)
+                        .foregroundStyle(Color.white.opacity(0.88))
+                        .fixedSize(horizontal: false, vertical: true)
 
                     Rectangle()
                         .fill(Color.white.opacity(0.22))
@@ -567,8 +570,8 @@ public struct TVBoardView: View {
                                         .font(.system(size: (liveText.isEmpty ? 24 : 30) * scale, weight: liveText.isEmpty ? .semibold : .bold))
                                         .foregroundStyle(liveText.isEmpty ? .white.opacity(0.8) : .white)
                                         .multilineTextAlignment(.center)
-                                        .lineLimit(2)
                                         .minimumScaleFactor(0.7)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
                                 .padding(.horizontal, 30 * scale)
                                 .padding(.vertical, 12 * scale)
@@ -849,6 +852,7 @@ public struct TVBoardView: View {
                                 .font(.system(size: 18 * scale, weight: .black))
                                 .foregroundStyle(.white)
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.72)
                             if isSelector {
                                 Image(systemName: "mic.fill")
                                     .font(.system(size: 14 * scale))
