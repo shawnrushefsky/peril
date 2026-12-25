@@ -2127,4 +2127,35 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertFalse(updater.isSparkleActive)
         XCTAssertTrue(updater.canCheckForUpdates)
     }
+
+    @MainActor
+    func testTVWindowUnconstrainedAirPlayPlacementAndCoreAudioOutputManager() {
+        // 1. TVStageWindow bypasses AppKit's constrainFrameRect when borderless full-screen on an AirPlay/external display
+        let externalFrame = NSRect(x: 1920, y: -200, width: 3840, height: 2160)
+        let stageWindow = TVStageWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1280, height: 720),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        stageWindow.allowsUnconstrainedFrame = true
+        XCTAssertEqual(stageWindow.constrainFrameRect(externalFrame, to: nil), externalFrame)
+
+        // 2. TVWindowManager populates screen descriptors with stable display IDs
+        let tvManager = TVWindowManager()
+        tvManager.refreshScreens()
+        for screen in tvManager.availableScreens {
+            XCTAssertFalse(screen.shortName.isEmpty)
+            XCTAssertGreaterThan(screen.frame.width, 0)
+            XCTAssertGreaterThan(screen.frame.height, 0)
+        }
+
+        // 3. AudioOutputManager queries CoreAudio cleanly without crashing and exposes valid symbol names
+        let audioMgr = AudioOutputManager()
+        audioMgr.refreshDevices()
+        for dev in audioMgr.outputDevices {
+            XCTAssertFalse(dev.name.isEmpty)
+            XCTAssertFalse(dev.symbolName.isEmpty)
+        }
+    }
 }

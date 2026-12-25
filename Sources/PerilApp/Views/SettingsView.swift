@@ -1109,8 +1109,16 @@ public struct SettingsView: View {
             }
 
             Section("Casting Guide") {
-                Text("• Apple TV (AirPlay): Connect your Apple TV in macOS Control Center → Screen Mirroring → Use as Separate Display. Click 'Launch TV Display' and send it to the Apple TV screen, then pick Apple TV in the AirPlay audio icon.")
+                Text("• Apple TV (AirPlay): Connect your Apple TV in macOS Control Center → Screen Mirroring → Use as Separate Display (or System Settings → Displays → +). Then click Launch TV → Full-Screen on your Apple TV, and pick your Apple TV in the top-bar Audio menu.")
                     .font(.caption)
+                HStack(spacing: 8) {
+                    Button("Open Displays Settings…") {
+                        TVWindowManager.openDisplaysSettings()
+                    }
+                    Button("Open Sound Settings…") {
+                        AudioOutputManager.openSoundSettings()
+                    }
+                }
                 Text("• Chromecast: Open the local /tv URL in Google Chrome and choose Cast → Cast Tab → your Chromecast device, then click 'Enable TV Audio & SFX'.")
                     .font(.caption)
                 Text("• Mobile Microphones: Phones scan the HTTPS QR code and accept the local certificate once in Safari/Chrome so the microphone works over Wi-Fi.")

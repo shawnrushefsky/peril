@@ -8,6 +8,7 @@ final class AppCoordinator: ObservableObject {
     let engine: GameEngine
     let server: LocalGameServer
     let tvManager: TVWindowManager
+    let audioOutput: AudioOutputManager
     let updater: AppUpdaterService
 
     init() {
@@ -17,13 +18,19 @@ final class AppCoordinator: ObservableObject {
         let engine = GameEngine(settings: settings, initialBoard: initialBoard)
         let server = LocalGameServer(engine: engine, settings: settings, boardStore: boardStore)
         let tvManager = TVWindowManager()
+        let audioOutput = AudioOutputManager()
         let updater = AppUpdaterService()
+
+        audioOutput.onDefaultOutputChanged = { [weak engine] in
+            engine?.sfx.handleAudioOutputDeviceChanged()
+        }
 
         self.settings = settings
         self.boardStore = boardStore
         self.engine = engine
         self.server = server
         self.tvManager = tvManager
+        self.audioOutput = audioOutput
         self.updater = updater
 
         server.start()
@@ -56,7 +63,8 @@ struct PerilApp: App {
                 server: coordinator.server,
                 boardStore: coordinator.boardStore,
                 settings: coordinator.settings,
-                tvManager: coordinator.tvManager
+                tvManager: coordinator.tvManager,
+                audioOutput: coordinator.audioOutput
             )
         }
         .defaultSize(width: 1120, height: 740)

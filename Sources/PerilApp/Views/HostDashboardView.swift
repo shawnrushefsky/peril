@@ -8,6 +8,23 @@ public struct HostDashboardView: View {
     @ObservedObject public var boardStore: BoardStore
     @ObservedObject public var settings: SettingsStore
     @ObservedObject public var tvManager: TVWindowManager
+    @ObservedObject public var audioOutput: AudioOutputManager
+
+    public init(
+        engine: GameEngine,
+        server: LocalGameServer,
+        boardStore: BoardStore,
+        settings: SettingsStore,
+        tvManager: TVWindowManager,
+        audioOutput: AudioOutputManager? = nil
+    ) {
+        self.engine = engine
+        self.server = server
+        self.boardStore = boardStore
+        self.settings = settings
+        self.tvManager = tvManager
+        self.audioOutput = audioOutput ?? AudioOutputManager()
+    }
 
     @State private var showSettings = false
     @State private var showHostStudio = false
@@ -217,12 +234,50 @@ public struct HostDashboardView: View {
 
                 Divider()
 
-                ForEach(tvManager.availableScreens) { screen in
-                    Button {
-                        tvManager.openTVWindow(engine: engine, onScreenIndex: screen.id, enterFullScreen: true)
-                    } label: {
-                        Label("Full-Screen on \(screen.name)", systemImage: screen.isMain ? "laptopcomputer" : "airplayvideo")
+                Section("Displays") {
+                    ForEach(tvManager.availableScreens) { screen in
+                        let isActiveHere = tvManager.isTVWindowOpen && tvManager.activeDisplayID == screen.displayID
+                        Button {
+                            tvManager.openTVWindow(
+                                engine: engine,
+                                onScreenIndex: screen.id,
+                                onDisplayID: screen.displayID,
+                                enterFullScreen: true
+                            )
+                            if !screen.isMain,
+                               let matchingAudio = audioOutput.matchingAudioDevice(forScreenName: screen.shortName),
+                               matchingAudio.id != audioOutput.defaultOutputDeviceID {
+                                if audioOutput.selectOutputDevice(matchingAudio.id) {
+                                    copiedToast = "TV on \(screen.shortName) • Audio routed to \(matchingAudio.name)"
+                                    Task {
+                                        try? await Task.sleep(nanoseconds: 2_600_000_000)
+                                        if copiedToast?.hasPrefix("TV on ") == true { copiedToast = nil }
+                                    }
+                                }
+                            }
+                        } label: {
+                            Label(
+                                isActiveHere ? "✓ Full-Screen on \(screen.name)" : "Full-Screen on \(screen.name)",
+                                systemImage: screen.isMain ? "laptopcomputer" : "airplayvideo"
+                            )
+                        }
                     }
+                }
+
+                if !tvManager.hasExternalScreen {
+                    Divider()
+                    Button {
+                        TVWindowManager.openDisplaysSettings()
+                    } label: {
+                        Label("Connect Apple TV / AirPlay Display…", systemImage: "airplayvideo")
+                    }
+                }
+
+                Button {
+                    tvManager.refreshScreens()
+                    audioOutput.refreshDevices()
+                } label: {
+                    Label("Refresh Displays", systemImage: "arrow.clockwise")
                 }
 
                 Divider()
@@ -268,6 +323,7 @@ public struct HostDashboardView: View {
             .menuStyle(.borderlessButton)
             .tint(tvManager.isTVWindowOpen ? emerald : gold)
             .fixedSize()
+            .help("Send the TV board to an Apple TV (via Control Center → Screen Mirroring → Use as Separate Display) or open a local TV window")
 
             // Quick Lobby Music Toggle
             Button {
@@ -279,19 +335,63 @@ public struct HostDashboardView: View {
             .buttonStyle(StudioGlassButtonStyle(accent: settings.lobbyMusicEnabled ? gold : .gray))
             .help(settings.lobbyMusicEnabled ? "Mute Lobby Theme Music" : "Unmute Lobby Theme Music")
 
-            // Native macOS AirPlay Audio Output Picker
-            HStack(spacing: 4) {
-                Text("AirPlay")
-                    .font(.caption2.bold())
-                    .foregroundStyle(softText)
-                AirPlayAudioPickerView()
-                    .frame(width: 26, height: 22)
+            // Live macOS CoreAudio Output Switcher (routes Kokoro streaming, ElevenLabs/OpenAI, SFX & music)
+            Menu {
+                Section("Audio Output") {
+                    ForEach(audioOutput.outputDevices) { device in
+                        let isCurrent = device.id == audioOutput.defaultOutputDeviceID
+                        Button {
+                            if audioOutput.selectOutputDevice(device.id) {
+                                copiedToast = "Audio output → \(device.name)"
+                                Task {
+                                    try? await Task.sleep(nanoseconds: 2_200_000_000)
+                                    if copiedToast == "Audio output → \(device.name)" { copiedToast = nil }
+                                }
+                            }
+                        } label: {
+                            Label(
+                                isCurrent ? "✓ \(device.name)" : device.name,
+                                systemImage: device.symbolName
+                            )
+                        }
+                    }
+                }
+
+                Divider()
+
+                Button {
+                    AudioOutputManager.openSoundSettings()
+                } label: {
+                    Label("Connect AirPlay Speaker (Sound Settings)…", systemImage: "airplayaudio")
+                }
+
+                Button {
+                    audioOutput.refreshDevices()
+                } label: {
+                    Label("Refresh Audio Devices", systemImage: "arrow.clockwise")
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: audioOutput.currentOutputDevice?.symbolName ?? "airplayaudio")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(audioOutput.isRoutingToAirPlay ? "AirPlay" : "Audio")
+                        .font(.caption2.bold())
+                }
+                .foregroundStyle(audioOutput.isRoutingExternally ? emerald : softText)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(
+                    (audioOutput.isRoutingExternally ? emerald.opacity(0.16) : Color.white.opacity(0.08)),
+                    in: RoundedRectangle(cornerRadius: 8)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke((audioOutput.isRoutingExternally ? emerald : Color.white).opacity(0.24), lineWidth: 1)
+                )
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.16), lineWidth: 1))
-            .help("Route host voice & sound effects via AirPlay to Apple TV / HomePod")
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help(audioOutput.currentOutputDevice.map { "Audio output: \($0.name) — click to switch to Apple TV, HDMI, or Mac speakers" } ?? "Switch audio output device")
 
             Button {
                 showHostRemotePopover.toggle()

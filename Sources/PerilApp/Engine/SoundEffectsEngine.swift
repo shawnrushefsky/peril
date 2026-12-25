@@ -127,6 +127,21 @@ public final class SoundEffectsEngine {
         players.removeAll()
     }
 
+    /// Re-binds cached AVAudioPlayer instances and any active looping studio music after the macOS audio
+    /// output device switches (e.g., to an Apple TV AirPlay receiver or HDMI TV).
+    public func handleAudioOutputDeviceChanged() {
+        let wasLobbyPlaying = lobbyPlayer?.isPlaying == true
+        let wasThinkingPlaying = thinkingPlayer?.isPlaying == true
+        invalidateCache()
+        if wasLobbyPlaying {
+            stopLobbyMusic()
+            startLobbyMusic()
+        } else if wasThinkingPlaying {
+            stopThinkingMusic()
+            startThinkingMusic()
+        }
+    }
+
     /// Generates raw WAV data for any cue (also useful for testing).
     public func synthesizeWAV(for cue: SoundCue) -> Data {
         switch cue {
