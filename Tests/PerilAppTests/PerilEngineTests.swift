@@ -1781,4 +1781,53 @@ final class PerilEngineTests: XCTestCase {
         let audioPart = try XCTUnwrap(userContent.last?["audio_url"] as? [String: String])
         XCTAssertEqual(audioPart["url"], "data:audio/wav;base64,\(wavBytes.base64EncodedString())")
     }
+
+    func testBasetenCLIWrapperParsingAndConfig() throws {
+        // 1. Browser URL extraction from CLI output (strips trailing punctuation)
+        let cliLog = "Open your browser to https://app.baseten.co/device?code=ABCD-1234. Waiting for approval..."
+        XCTAssertEqual(
+            BasetenCLIService.extractFirstHTTPSURL(from: cliLog)?.absoluteString,
+            "https://app.baseten.co/device?code=ABCD-1234"
+        )
+
+        // 2. Auth status output parsing
+        let authed = BasetenCLIService.parseAuthStatusOutput(
+            binaryPath: "/opt/homebrew/bin/baseten",
+            exitCode: 0,
+            stdout: "Logged in as alex@peril.tv (oauth)\n",
+            stderr: ""
+        )
+        XCTAssertTrue(authed.isInstalled)
+        XCTAssertTrue(authed.isAuthenticated)
+        XCTAssertTrue(authed.summary.contains("alex@peril.tv"))
+
+        let unauthed = BasetenCLIService.parseAuthStatusOutput(
+            binaryPath: "/opt/homebrew/bin/baseten",
+            exitCode: 0,
+            stdout: "Not logged in. Run `baseten auth login`.\n",
+            stderr: ""
+        )
+        XCTAssertFalse(unauthed.isAuthenticated)
+
+        // 3. `baseten model-api list --output json` parsing
+        let itemsJSON = Data(#"{"items":[{"name":"meta-models/muse-spark-open"},{"name":"deepseek-ai/DeepSeek-V4-Pro"}]}"#.utf8)
+        XCTAssertEqual(
+            BasetenCLIService.parseModelListJSON(itemsJSON),
+            ["deepseek-ai/DeepSeek-V4-Pro", "meta-models/muse-spark-open"]
+        )
+
+        // 4. `baseten model-api predict --file - --output json` extraction
+        let predictResp = Data(#"{"choices":[{"message":{"content":"{\"verdict\":\"correct\"}"}}]}"#.utf8)
+        XCTAssertEqual(try LLMClient.extractBasetenCLIText(from: predictResp), #"{"verdict":"correct"}"#)
+
+        // 5. LLMConfig with useBasetenCLI requires no API key and supports direct Muse Spark audio judging
+        let cliCfg = LLMConfig(
+            provider: .custom,
+            apiKey: "",
+            model: "meta-models/muse-spark-open",
+            useBasetenCLI: true
+        )
+        XCTAssertTrue(cliCfg.isConfigured)
+        XCTAssertTrue(cliCfg.supportsDirectAudioJudging)
+    }
 }

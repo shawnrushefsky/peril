@@ -20,6 +20,7 @@ private struct PersistedSettings: Codable {
     var customLLMAPIKey: String?
     var customLLMModel: String?
     var customLLMAuthStyle: String?
+    var useBasetenCLI: Bool?
 
     var sttProvider: String?
     var openAISTTModel: String?
@@ -91,6 +92,7 @@ public final class SettingsStore: ObservableObject {
     @Published public var customLLMAPIKey: String { didSet { save() } }
     @Published public var customLLMModel: String { didSet { save() } }
     @Published public var customLLMAuthStyle: CustomAuthHeaderStyle { didSet { save() } }
+    @Published public var useBasetenCLI: Bool { didSet { save() } }
     @Published public var trussRCImportedProfile: String? = nil
 
     // MARK: - STT Settings
@@ -221,6 +223,14 @@ public final class SettingsStore: ObservableObject {
         self.customLLMAPIKey = loadedCustomKey
         self.customLLMModel = str(disk?.customLLMModel, "peril.customLLMModel", LLMProviderKind.custom.defaultModel)
         self.customLLMAuthStyle = CustomAuthHeaderStyle(rawValue: str(disk?.customLLMAuthStyle, "peril.customLLMAuthStyle", "")) ?? .bearer
+        if let savedCLI = disk?.useBasetenCLI {
+            self.useBasetenCLI = savedCLI
+        } else {
+            self.useBasetenCLI = persistToDisk
+                && loadedCustomKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && loadedCustomURL.lowercased().contains("baseten.co")
+                && BasetenCLIService.findBasetenBinary() != nil
+        }
 
         self.sttProvider = STTProviderKind(rawValue: str(disk?.sttProvider, "peril.sttProvider", "")) ?? .auto
         self.openAISTTModel = str(disk?.openAISTTModel, "peril.openAISTTModel", "gpt-transcribe")
@@ -344,6 +354,7 @@ public final class SettingsStore: ObservableObject {
             customLLMAPIKey: customLLMAPIKey,
             customLLMModel: customLLMModel,
             customLLMAuthStyle: customLLMAuthStyle.rawValue,
+            useBasetenCLI: useBasetenCLI,
             sttProvider: sttProvider.rawValue,
             openAISTTModel: openAISTTModel,
             elevenLabsSTTModel: elevenLabsSTTModel,
@@ -413,6 +424,9 @@ public final class SettingsStore: ObservableObject {
         if llmProvider == .openai && openAIAuthMode == .chatGPTOAuth {
             return isSignedInWithChatGPT ? "ChatGPT Plan" : "ChatGPT (Sign In)"
         }
+        if llmProvider == .custom && useBasetenCLI {
+            return "Baseten CLI"
+        }
         return llmProvider.displayName
     }
 
@@ -434,6 +448,9 @@ public final class SettingsStore: ObservableObject {
         case .lmStudio:
             return !lmStudioBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         case .custom:
+            if useBasetenCLI {
+                return BasetenCLIService.findBasetenBinary() != nil
+            }
             let url = customLLMBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
             if url.hasPrefix("http://localhost") || url.hasPrefix("http://127.0.0.1") {
                 return !url.isEmpty
@@ -464,7 +481,8 @@ public final class SettingsStore: ObservableObject {
             customBaseURL: baseURL,
             customAuthStyle: llmProvider.isLocal ? .bearer : customLLMAuthStyle,
             openAIAuthMode: openAIAuthMode,
-            hasRefreshToken: llmProvider == .openai && openAIAuthMode == .chatGPTOAuth && !(chatGPTOAuthSession?.refreshToken.isEmpty ?? true)
+            hasRefreshToken: llmProvider == .openai && openAIAuthMode == .chatGPTOAuth && !(chatGPTOAuthSession?.refreshToken.isEmpty ?? true),
+            useBasetenCLI: llmProvider == .custom && useBasetenCLI
         )
     }
 

@@ -17,6 +17,10 @@ public struct SettingsView: View {
     @State private var isFetchingModels = false
     @State private var isSigningInChatGPT = false
     @State private var chatGPTSignInTask: Task<Void, Never>?
+    @State private var basetenCLIStatus: BasetenCLIAuthStatus? = nil
+    @State private var isInstallingBasetenCLI = false
+    @State private var isSigningInBasetenCLI = false
+    @State private var basetenCLITask: Task<Void, Never>?
     @State private var localServerReachable: Bool? = nil
     @State private var isGeneratingAudioPack = false
     @State private var audioPackStatus: String?
@@ -28,6 +32,7 @@ public struct SettingsView: View {
     private let studioAudioGen = StudioAudioGenerator()
     private let llmClient = LLMClient()
     private let chatGPTOAuth = ChatGPTOAuthService()
+    private let basetenCLI = BasetenCLIService()
     private let judgeService = JudgeService()
 
     private let elevenLabsKeysURL = URL(string: "https://elevenlabs.io/app/developers/api-keys")!
@@ -486,50 +491,16 @@ public struct SettingsView: View {
                         setupHint: "Runs 100% locally with zero API key. Open LM Studio → Developer tab → load a Qwen or any GGUF/MLX model → Start Server, then click Scan Models."
                     )
                 } else {
-                    let detectedTruss = BasetenTrussCredential.detectLocal()
-                    if let activeProfile = settings.trussRCImportedProfile {
-                        HStack(spacing: 8) {
-                            Circle().fill(Color.green).frame(width: 8, height: 8)
-                            Text("Baseten CLI login active (~/.trussrc [\(activeProfile)])")
-                                .font(.caption.bold())
-                            Spacer()
-                            Button("Reload ~/.trussrc") {
-                                if let cred = settings.importBasetenFromTrussRC() {
-                                    llmStatus = "Loaded Baseten key from ~/.trussrc [\(cred.profileName)]. Discovering models..."
-                                    fetchProviderModels(autoSelectIfNeeded: true)
-                                }
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                        }
-                    } else if let truss = detectedTruss {
-                        HStack(spacing: 8) {
-                            Image(systemName: "key.fill").foregroundStyle(StudioPalette.gold)
-                            Text("Found Baseten CLI login in ~/.trussrc ([\(truss.profileName)])")
-                                .font(.caption.bold())
-                            Spacer()
-                            Button("Import ~/.trussrc") {
-                                if let cred = settings.importBasetenFromTrussRC() {
-                                    llmStatus = "Imported Baseten key from ~/.trussrc [\(cred.profileName)]. Discovering models..."
-                                    fetchProviderModels(autoSelectIfNeeded: true)
-                                }
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.mini)
-                        }
-                    } else {
-                        Text("Tip: Run `uvx truss login --browser` to sign into Baseten via browser (~/.trussrc auto-imports), or paste an API key below.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                    basetenCLIControls
 
                     HStack(spacing: 6) {
                         Text("Presets:").font(.caption).foregroundStyle(.secondary)
                         Button("Baseten Model API") {
                             settings.customLLMBaseURL = "https://inference.baseten.co/v1"
                             settings.customLLMAuthStyle = .bearer
-                            if settings.customLLMAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            if basetenCLIStatus?.isAuthenticated == true {
+                                settings.useBasetenCLI = true
+                            } else if settings.customLLMAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                 _ = settings.importBasetenFromTrussRC()
                             }
                             if settings.hasConfiguredLLM {
@@ -540,7 +511,9 @@ public struct SettingsView: View {
                             settings.customLLMBaseURL = "https://inference.baseten.co/v1"
                             settings.customLLMModel = "meta-models/muse-spark-open"
                             settings.customLLMAuthStyle = .bearer
-                            if settings.customLLMAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            if basetenCLIStatus?.isAuthenticated == true {
+                                settings.useBasetenCLI = true
+                            } else if settings.customLLMAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                 _ = settings.importBasetenFromTrussRC()
                             }
                             if settings.hasConfiguredLLM {
@@ -548,10 +521,12 @@ public struct SettingsView: View {
                             }
                         }
                         Button("Baseten Truss") {
+                            settings.useBasetenCLI = false
                             settings.customLLMBaseURL = "https://model-YOUR_MODEL_ID.api.baseten.co/environments/production/sync/v1"
                             settings.customLLMAuthStyle = .apiKey
                         }
                         Button("Groq") {
+                            settings.useBasetenCLI = false
                             settings.customLLMBaseURL = "https://api.groq.com/openai/v1"
                             settings.customLLMModel = "llama-3.3-70b-versatile"
                             settings.customLLMAuthStyle = .bearer
@@ -560,26 +535,61 @@ public struct SettingsView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
 
-                    TextField("Base URL (or full /chat/completions URL)", text: $settings.customLLMBaseURL)
-                    HStack {
-                        SecureField("Endpoint API Key (optional for localhost)", text: $settings.customLLMAPIKey)
-                        Link("Baseten Keys ↗", destination: LLMProviderKind.custom.apiKeyURL)
-                            .font(.callout.bold())
-                        Link("Groq ↗", destination: groqKeysURL)
-                            .font(.callout.bold())
-                    }
-                    modelFieldRow(binding: $settings.customLLMModel, label: "Model Name / ID")
-                    Picker("Auth Header", selection: $settings.customLLMAuthStyle) {
-                        ForEach(CustomAuthHeaderStyle.allCases) { style in
-                            Text(style.displayName).tag(style)
+                    if !settings.useBasetenCLI {
+                        if let activeProfile = settings.trussRCImportedProfile {
+                            HStack(spacing: 8) {
+                                Circle().fill(Color.green).frame(width: 8, height: 8)
+                                Text("Loaded Baseten key from ~/.trussrc [\(activeProfile)]")
+                                    .font(.caption.bold())
+                                Spacer()
+                                Button("Reload") {
+                                    if let cred = settings.importBasetenFromTrussRC() {
+                                        llmStatus = "Reloaded Baseten key from ~/.trussrc [\(cred.profileName)]."
+                                        fetchProviderModels(autoSelectIfNeeded: true)
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+                        } else if let truss = BasetenTrussCredential.detectLocal() {
+                            HStack(spacing: 8) {
+                                Image(systemName: "key.fill").foregroundStyle(StudioPalette.gold)
+                                Text("Legacy ~/.trussrc key found ([\(truss.profileName)])")
+                                    .font(.caption.bold())
+                                Spacer()
+                                Button("Import") {
+                                    if let cred = settings.importBasetenFromTrussRC() {
+                                        llmStatus = "Imported Baseten key from ~/.trussrc [\(cred.profileName)]."
+                                        fetchProviderModels(autoSelectIfNeeded: true)
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+                        }
+
+                        TextField("Base URL (or full /chat/completions URL)", text: $settings.customLLMBaseURL)
+                        HStack {
+                            SecureField("Endpoint API Key (optional for localhost)", text: $settings.customLLMAPIKey)
+                            Link("Baseten Keys ↗", destination: LLMProviderKind.custom.apiKeyURL)
+                                .font(.callout.bold())
+                            Link("Groq ↗", destination: groqKeysURL)
+                                .font(.callout.bold())
+                        }
+                        Picker("Auth Header", selection: $settings.customLLMAuthStyle) {
+                            ForEach(CustomAuthHeaderStyle.allCases) { style in
+                                Text(style.displayName).tag(style)
+                            }
                         }
                     }
+
+                    modelFieldRow(binding: $settings.customLLMModel, label: settings.useBasetenCLI ? "Baseten Model API Slug" : "Model Name / ID")
 
                     if settings.makeActiveLLMConfig().supportsDirectAudioJudging {
                         HStack(spacing: 6) {
                             Image(systemName: "waveform.badge.magnifyingglass")
                                 .foregroundStyle(.green)
-                            Text("Single-shot audio judging active — contestant WAV clips stream directly to Baseten via audio_url (skipping separate STT).")
+                            Text("Single-shot audio judging active — contestant WAV clips go directly to Baseten via audio_url (skipping separate STT).")
                                 .font(.caption)
                                 .foregroundStyle(.green)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -1041,16 +1051,180 @@ public struct SettingsView: View {
         }
     }
 
-    private func autoDiscoverBasetenIfApplicable(silent: Bool) {
-        guard settings.llmProvider == .custom else { return }
-        let isBaseten = settings.customLLMBaseURL.lowercased().contains("baseten.co")
-        if isBaseten && settings.customLLMAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            if let cred = settings.importBasetenFromTrussRC(), !silent {
-                llmStatus = "Auto-imported Baseten key from ~/.trussrc [\(cred.profileName)]. Discovering models..."
+    @ViewBuilder
+    private var basetenCLIControls: some View {
+        let cliInstalled = basetenCLIStatus?.isInstalled ?? (BasetenCLIService.findBasetenBinary() != nil)
+        let cliAuthed = basetenCLIStatus?.isAuthenticated ?? false
+        let hasBrew = BasetenCLIService.findHomebrewBinary() != nil
+
+        if cliInstalled {
+            Toggle("Use Baseten CLI Auth (`baseten` — no API key needed)", isOn: $settings.useBasetenCLI)
+                .onChange(of: settings.useBasetenCLI) { _, enabled in
+                    fetchedModels = []
+                    if enabled {
+                        autoDiscoverBasetenIfApplicable(silent: false)
+                    }
+                }
+
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(cliAuthed ? Color.green : Color.orange)
+                    .frame(width: 8, height: 8)
+                Text(basetenCLIStatus?.summary ?? "Checking Baseten CLI auth...")
+                    .font(.caption.bold())
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                if isSigningInBasetenCLI {
+                    Button("Cancel") {
+                        basetenCLITask?.cancel()
+                        basetenCLITask = nil
+                        isSigningInBasetenCLI = false
+                        llmStatus = "Baseten CLI sign-in cancelled."
+                    }
+                    .controlSize(.small)
+                } else {
+                    Button(cliAuthed ? "Re-login" : "Sign in with Baseten CLI") {
+                        startBasetenCLILogin()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+            }
+            if settings.useBasetenCLI {
+                Text("Routes Model API discovery and inference (including Muse Spark audio judging) through `baseten model-api`, reusing your CLI OAuth session with zero API keys stored.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } else {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Baseten CLI Not Installed")
+                        .font(.caption.bold())
+                    Text(hasBrew
+                         ? "Install the official Baseten CLI via Homebrew to sign in via browser with zero API keys."
+                         : "Install Homebrew (brew.sh) + Baseten CLI for browser login, or paste an API key below.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                if hasBrew {
+                    if isInstallingBasetenCLI {
+                        Button("Cancel") {
+                            basetenCLITask?.cancel()
+                            basetenCLITask = nil
+                            isInstallingBasetenCLI = false
+                            llmStatus = "Baseten CLI install cancelled."
+                        }
+                        .controlSize(.small)
+                    } else {
+                        Button {
+                            installBasetenCLIViaHomebrew()
+                        } label: {
+                            Label("Install via Homebrew", systemImage: "arrow.down.circle.fill")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                }
             }
         }
-        if isBaseten && settings.hasConfiguredLLM && fetchedModels.isEmpty {
-            fetchProviderModels(autoSelectIfNeeded: true)
+    }
+
+    private func installBasetenCLIViaHomebrew() {
+        basetenCLITask?.cancel()
+        isInstallingBasetenCLI = true
+        llmStatus = "Installing Baseten CLI via Homebrew..."
+        basetenCLITask = Task {
+            do {
+                _ = try await basetenCLI.installViaHomebrew { progress in
+                    Task { @MainActor in
+                        llmStatus = progress
+                    }
+                }
+                let status = await basetenCLI.checkAuthStatus()
+                await MainActor.run {
+                    isInstallingBasetenCLI = false
+                    basetenCLITask = nil
+                    basetenCLIStatus = status
+                    settings.useBasetenCLI = true
+                    llmStatus = status.isAuthenticated
+                        ? "Connected: Baseten CLI installed and already signed in!"
+                        : "Loaded: Baseten CLI installed! Click \"Sign in with Baseten CLI\" to open browser login."
+                }
+                if status.isAuthenticated {
+                    await MainActor.run { fetchProviderModels(autoSelectIfNeeded: true) }
+                }
+            } catch {
+                await MainActor.run {
+                    isInstallingBasetenCLI = false
+                    basetenCLITask = nil
+                    llmStatus = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func startBasetenCLILogin() {
+        basetenCLITask?.cancel()
+        isSigningInBasetenCLI = true
+        llmStatus = "Launching `baseten auth login --web`..."
+        basetenCLITask = Task {
+            do {
+                let status = try await basetenCLI.loginWithBrowser { progress in
+                    Task { @MainActor in
+                        llmStatus = progress
+                    }
+                }
+                await MainActor.run {
+                    isSigningInBasetenCLI = false
+                    basetenCLITask = nil
+                    basetenCLIStatus = status
+                    if status.isAuthenticated {
+                        settings.useBasetenCLI = true
+                        settings.llmProvider = .custom
+                        llmStatus = "Connected via Baseten CLI! Discovering your Model APIs..."
+                        fetchProviderModels(autoSelectIfNeeded: true)
+                    } else {
+                        llmStatus = status.summary
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    isSigningInBasetenCLI = false
+                    basetenCLITask = nil
+                    llmStatus = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func autoDiscoverBasetenIfApplicable(silent: Bool) {
+        guard settings.llmProvider == .custom else { return }
+        Task {
+            let status = await basetenCLI.checkAuthStatus()
+            await MainActor.run {
+                basetenCLIStatus = status
+                if status.isInstalled && status.isAuthenticated && settings.customLLMAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    settings.useBasetenCLI = true
+                }
+                if settings.useBasetenCLI {
+                    if status.isInstalled && status.isAuthenticated && fetchedModels.isEmpty {
+                        fetchProviderModels(autoSelectIfNeeded: true)
+                    }
+                    return
+                }
+                let isBaseten = settings.customLLMBaseURL.lowercased().contains("baseten.co")
+                if isBaseten && settings.customLLMAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if let cred = settings.importBasetenFromTrussRC(), !silent {
+                        llmStatus = "Auto-imported Baseten key from ~/.trussrc [\(cred.profileName)]. Discovering models..."
+                    }
+                }
+                if isBaseten && settings.hasConfiguredLLM && fetchedModels.isEmpty {
+                    fetchProviderModels(autoSelectIfNeeded: true)
+                }
+            }
         }
     }
 

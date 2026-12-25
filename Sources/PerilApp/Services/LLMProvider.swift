@@ -8,6 +8,7 @@ public struct LLMConfig: Sendable {
     public let customAuthStyle: CustomAuthHeaderStyle
     public let openAIAuthMode: OpenAIAuthMode
     public let hasRefreshToken: Bool
+    public let useBasetenCLI: Bool
 
     public init(
         provider: LLMProviderKind,
@@ -16,7 +17,8 @@ public struct LLMConfig: Sendable {
         customBaseURL: String? = nil,
         customAuthStyle: CustomAuthHeaderStyle = .bearer,
         openAIAuthMode: OpenAIAuthMode = .apiKey,
-        hasRefreshToken: Bool = false
+        hasRefreshToken: Bool = false,
+        useBasetenCLI: Bool = false
     ) {
         self.provider = provider
         self.apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -25,6 +27,7 @@ public struct LLMConfig: Sendable {
         self.customAuthStyle = customAuthStyle
         self.openAIAuthMode = openAIAuthMode
         self.hasRefreshToken = hasRefreshToken
+        self.useBasetenCLI = useBasetenCLI
     }
 
     public var isConfigured: Bool {
@@ -33,6 +36,7 @@ public struct LLMConfig: Sendable {
             return !url.isEmpty
         }
         if provider == .custom {
+            if useBasetenCLI { return true }
             guard let url = customBaseURL, !url.isEmpty else { return false }
             if url.hasPrefix("http://localhost") || url.hasPrefix("http://127.0.0.1") { return true }
             return !apiKey.isEmpty
@@ -49,9 +53,9 @@ public struct LLMConfig: Sendable {
         guard isConfigured else { return false }
         if provider == .gemini { return true }
         if provider == .custom {
-            let lowerURL = (customBaseURL ?? "").lowercased()
+            let isBaseten = useBasetenCLI || (customBaseURL ?? "").lowercased().contains("baseten.co")
             let lowerModel = model.lowercased()
-            return lowerURL.contains("baseten.co")
+            return isBaseten
                 && (lowerModel.contains("muse-spark") || lowerModel.contains("audio") || lowerModel.contains("omni"))
         }
         return false
@@ -237,17 +241,28 @@ public final class LLMClient: Sendable {
                 expectJSON: false
             )
         case .custom:
-            let endpoint = try Self.resolveChatCompletionsURL(from: config.customBaseURL ?? "")
-            raw = try await callOpenAICompatible(
-                endpointURL: endpoint,
-                authStyle: config.customAuthStyle,
-                systemPrompt: systemPrompt,
-                userPrompt: userPrompt,
-                config: config,
-                temperature: temperature,
-                maxTokens: maxTokens,
-                expectJSON: true
-            )
+            if config.useBasetenCLI {
+                raw = try await callBasetenCLI(
+                    systemPrompt: systemPrompt,
+                    userPrompt: userPrompt,
+                    config: config,
+                    temperature: temperature,
+                    maxTokens: maxTokens,
+                    expectJSON: true
+                )
+            } else {
+                let endpoint = try Self.resolveChatCompletionsURL(from: config.customBaseURL ?? "")
+                raw = try await callOpenAICompatible(
+                    endpointURL: endpoint,
+                    authStyle: config.customAuthStyle,
+                    systemPrompt: systemPrompt,
+                    userPrompt: userPrompt,
+                    config: config,
+                    temperature: temperature,
+                    maxTokens: maxTokens,
+                    expectJSON: true
+                )
+            }
         case .anthropic:
             raw = try await callAnthropic(
                 systemPrompt: systemPrompt,
@@ -287,6 +302,19 @@ public final class LLMClient: Sendable {
             return Self.extractJSON(from: raw)
         }
         if config.provider == .custom && config.supportsDirectAudioJudging {
+            if config.useBasetenCLI {
+                let raw = try await callBasetenCLIAudio(
+                    systemPrompt: systemPrompt,
+                    userPrompt: userPrompt,
+                    audioData: audioData,
+                    mimeType: mimeType,
+                    config: config,
+                    temperature: temperature,
+                    maxTokens: maxTokens,
+                    expectJSON: true
+                )
+                return Self.extractJSON(from: raw)
+            }
             let endpoint = try Self.resolveChatCompletionsURL(from: config.customBaseURL ?? "")
             let raw = try await callOpenAICompatibleAudio(
                 endpointURL: endpoint,
@@ -377,6 +405,9 @@ public final class LLMClient: Sendable {
             }
             return []
         case .custom:
+            if config.useBasetenCLI {
+                return try await BasetenCLIService().listModels()
+            }
             let modelsURL = try Self.resolveModelsURL(from: config.customBaseURL ?? "")
             request = URLRequest(url: modelsURL)
             config.customAuthStyle.apply(key: config.apiKey, to: &request)
@@ -881,6 +912,106 @@ public final class LLMClient: Sendable {
         if let output = root["output"] as? String { return output }
         if let text = root["text"] as? String { return text }
         throw LLMError.invalidResponse("Missing choices/content in audio response")
+    }
+
+    // MARK: - Baseten CLI Inference (`baseten model-api predict --file - --output json`)
+
+    private func callBasetenCLI(
+        systemPrompt: String,
+        userPrompt: String,
+        config: LLMConfig,
+        temperature: Double,
+        maxTokens: Int,
+        expectJSON: Bool
+    ) async throws -> String {
+        let cli = BasetenCLIService()
+        func run(includeJSONFormat: Bool) async throws -> Data {
+            var payload: [String: Any] = [
+                "model": config.model,
+                "temperature": temperature,
+                "max_tokens": maxTokens,
+                "messages": [
+                    ["role": "system", "content": systemPrompt],
+                    ["role": "user", "content": userPrompt]
+                ]
+            ]
+            if includeJSONFormat {
+                payload["response_format"] = ["type": "json_object"]
+            }
+            let data = try JSONSerialization.data(withJSONObject: payload)
+            return try await cli.predictModelAPI(payloadData: data, timeoutSeconds: maxTokens > 1000 ? 110 : 60)
+        }
+
+        let responseData: Data
+        do {
+            responseData = try await run(includeJSONFormat: expectJSON)
+        } catch {
+            if expectJSON {
+                responseData = try await run(includeJSONFormat: false)
+            } else {
+                throw error
+            }
+        }
+        return try Self.extractBasetenCLIText(from: responseData)
+    }
+
+    private func callBasetenCLIAudio(
+        systemPrompt: String,
+        userPrompt: String,
+        audioData: Data,
+        mimeType: String,
+        config: LLMConfig,
+        temperature: Double,
+        maxTokens: Int,
+        expectJSON: Bool
+    ) async throws -> String {
+        let cli = BasetenCLIService()
+        func run(includeJSONFormat: Bool) async throws -> Data {
+            let payload = Self.makeAudioURLChatPayload(
+                model: config.model,
+                systemPrompt: systemPrompt,
+                userPrompt: userPrompt,
+                audioData: audioData,
+                mimeType: mimeType,
+                temperature: temperature,
+                maxTokens: maxTokens,
+                includeJSONFormat: includeJSONFormat
+            )
+            let data = try JSONSerialization.data(withJSONObject: payload)
+            return try await cli.predictModelAPI(payloadData: data, timeoutSeconds: 60)
+        }
+
+        let responseData: Data
+        do {
+            responseData = try await run(includeJSONFormat: expectJSON)
+        } catch {
+            if expectJSON {
+                responseData = try await run(includeJSONFormat: false)
+            } else {
+                throw error
+            }
+        }
+        return try Self.extractBasetenCLIText(from: responseData)
+    }
+
+    public static func extractBasetenCLIText(from data: Data) throws -> String {
+        if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let choices = root["choices"] as? [[String: Any]],
+               let message = choices.first?["message"] as? [String: Any],
+               let content = message["content"] as? String {
+                return content
+            }
+            if let output = root["output"] as? String { return output }
+            if let text = root["text"] as? String { return text }
+            if let content = root["content"] as? String { return content }
+            if let err = root["error"] as? [String: Any], let msg = err["message"] as? String {
+                throw LLMError.invalidResponse(msg)
+            }
+        }
+        if let raw = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            return raw
+        }
+        throw LLMError.invalidResponse("Empty response from Baseten CLI")
     }
 
     // MARK: - Sign in with ChatGPT (OpenAI Responses API + Auto-Refreshing OAuth)
