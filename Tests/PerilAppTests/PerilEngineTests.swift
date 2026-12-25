@@ -1830,4 +1830,45 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertTrue(cliCfg.isConfigured)
         XCTAssertTrue(cliCfg.supportsDirectAudioJudging)
     }
+
+    func testVoiceBoardPromptParserMacWAVEncoderAndHostRemoteVoiceMarkup() throws {
+        // 1. Series + difficulty + theme parsing
+        let p1 = VoiceBoardPromptParser.parse("Make a 3-game hard trivia series about 90s sci-fi movies please")
+        XCTAssertEqual(p1.seriesGameCount, 3)
+        XCTAssertEqual(p1.difficulty, "Tournament")
+        XCTAssertEqual(p1.theme.lowercased(), "90s sci-fi movies")
+        XCTAssertFalse(p1.trulyRandom)
+
+        // 2. Casual + offline mode + theme
+        let p2 = VoiceBoardPromptParser.parse("Create an easy offline winter holidays board")
+        XCTAssertEqual(p2.difficulty, "Casual")
+        XCTAssertEqual(p2.mode, .bankOnly)
+        XCTAssertEqual(p2.theme.lowercased(), "winter holidays")
+
+        // 3. 2-game full AI series
+        let p3 = VoiceBoardPromptParser.parse("Build a 2-game full AI series about world mythology")
+        XCTAssertEqual(p3.seriesGameCount, 2)
+        XCTAssertEqual(p3.mode, .fullAI)
+        XCTAssertEqual(p3.theme.lowercased(), "world mythology")
+
+        // 4. Truly random intent
+        let p4 = VoiceBoardPromptParser.parse("Surprise me with a truly random board")
+        XCTAssertTrue(p4.trulyRandom)
+        XCTAssertEqual(p4.theme, "")
+
+        // 5. DesktopMicRecorder 44.1kHz Float32 -> 16kHz PCM16 WAV encoder
+        let samples = (0..<4410).map { Float(sin(2.0 * Double.pi * 440.0 * Double($0) / 44100.0) * 0.3) }
+        let wav = DesktopMicRecorder.encodePCM16WAV(samples: samples, inputSampleRate: 44100, targetSampleRate: 16000)
+        XCTAssertGreaterThan(wav.count, 44)
+        XCTAssertEqual(String(data: wav.subdata(in: 0..<4), encoding: .ascii), "RIFF")
+        XCTAssertEqual(String(data: wav.subdata(in: 8..<12), encoding: .ascii), "WAVE")
+
+        // 6. Host Remote HTML includes voice board studio & board switcher actions
+        let hostHTML = WebAssets.hostRemoteHTML()
+        XCTAssertTrue(hostHTML.contains("generate_board_voice"))
+        XCTAssertTrue(hostHTML.contains("generate_board_prompt"))
+        XCTAssertTrue(hostHTML.contains("hostVoiceBoardBtn"))
+        XCTAssertTrue(hostHTML.contains("deal_offline_board"))
+        XCTAssertTrue(hostHTML.contains("select_board"))
+    }
 }

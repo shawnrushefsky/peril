@@ -5,8 +5,10 @@ public struct BoardGeneratorSheet: View {
     @ObservedObject public var settings: SettingsStore
     @ObservedObject public var boardStore: BoardStore
     @ObservedObject public var questionBank: QuestionBankStore
+    public var autoStartVoice: Bool = false
     public var onBoardCreated: (GameBoard) -> Void
 
+    @StateObject private var micRecorder = DesktopMicRecorder()
     @State private var mode: BoardGenerationMode = .hybridCurated
     @State private var seriesGameCount: Int = 1
     @State private var trulyRandom: Bool = false
@@ -14,10 +16,29 @@ public struct BoardGeneratorSheet: View {
     @State private var difficulty: String = "Classic"
     @State private var extraNotes: String = ""
     @State private var isGenerating: Bool = false
+    @State private var isTranscribingVoice: Bool = false
+    @State private var autoBuildAfterVoice: Bool = false
+    @State private var voiceStatusText: String?
     @State private var progressText: String = ""
     @State private var errorMessage: String?
 
     private let generator = BoardGeneratorService()
+    private let sttService = STTService()
+
+    public init(
+        settings: SettingsStore,
+        boardStore: BoardStore,
+        questionBank: QuestionBankStore,
+        autoStartVoice: Bool = false,
+        onBoardCreated: @escaping (GameBoard) -> Void
+    ) {
+        self.settings = settings
+        self.boardStore = boardStore
+        self.questionBank = questionBank
+        self.autoStartVoice = autoStartVoice
+        self.onBoardCreated = onBoardCreated
+        _autoBuildAfterVoice = State(initialValue: autoStartVoice)
+    }
     private let difficulties = ["Casual", "Classic", "Tournament"]
     private let exampleThemes = [
         "Science, Space & History",
@@ -67,6 +88,63 @@ public struct BoardGeneratorSheet: View {
             }
             .padding(10)
             .background(Color.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+
+            // Voice Prompt Studio Bar (Mac Microphone -> STT -> Auto-fill / Auto-Build!)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    Button {
+                        toggleDesktopVoicePrompt()
+                    } label: {
+                        Label(
+                            micRecorder.isRecording
+                                ? "Listening... Click to Finish"
+                                : (isTranscribingVoice ? "Transcribing..." : "Speak Board Prompt"),
+                            systemImage: micRecorder.isRecording ? "stop.circle.fill" : "mic.fill"
+                        )
+                    }
+                    .buttonStyle(StudioGlassButtonStyle(accent: micRecorder.isRecording ? StudioPalette.crimson : StudioPalette.gold))
+                    .disabled(isGenerating || isTranscribingVoice)
+
+                    if micRecorder.isRecording {
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.white.opacity(0.14))
+                                Capsule()
+                                    .fill(LinearGradient(colors: [StudioPalette.emerald, StudioPalette.gold, StudioPalette.crimson], startPoint: .leading, endPoint: .trailing))
+                                    .frame(width: max(8, geo.size.width * micRecorder.audioLevel))
+                            }
+                        }
+                        .frame(width: 90, height: 10)
+                    }
+
+                    Spacer()
+
+                    Toggle("Auto-Build After Speaking", isOn: $autoBuildAfterVoice)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                }
+
+                if let vStatus = voiceStatusText ?? micRecorder.errorMessage {
+                    Text(vStatus)
+                        .font(.caption)
+                        .foregroundStyle(micRecorder.errorMessage != nil ? Color.orange : StudioPalette.goldBright)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text("Say e.g. \"Make a 3-game hard series about 90s sci-fi movies\" or \"Winter holidays board\" — auto-fills theme, series length & difficulty!")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(10)
+            .background(
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(micRecorder.isRecording ? StudioPalette.crimson.opacity(0.16) : StudioPalette.gold.opacity(0.10))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(micRecorder.isRecording ? StudioPalette.crimson.opacity(0.75) : StudioPalette.gold.opacity(0.35), lineWidth: 1.2)
+            )
 
             // Series / Episode Length Selector
             VStack(alignment: .leading, spacing: 6) {
@@ -215,7 +293,101 @@ public struct BoardGeneratorSheet: View {
             .padding(22)
         }
         .preferredColorScheme(.dark)
-        .frame(width: 660, height: 645)
+        .frame(width: 680, height: 735)
+        .onAppear {
+            if autoStartVoice && !micRecorder.isRecording && !isGenerating {
+                startDesktopVoiceRecording()
+            }
+        }
+        .onDisappear {
+            micRecorder.cancelRecording()
+        }
+    }
+
+    private func toggleDesktopVoicePrompt() {
+        if micRecorder.isRecording {
+            let wav = micRecorder.stopRecordingAndExportWAV()
+            processDesktopVoiceWAV(wav)
+        } else {
+            startDesktopVoiceRecording()
+        }
+    }
+
+    private func startDesktopVoiceRecording() {
+        errorMessage = nil
+        voiceStatusText = "🎙️ Listening on Mac mic — speak your board theme (auto-stops when you pause)..."
+        Task {
+            _ = await micRecorder.startRecording(maxDurationSeconds: 14.0, silenceAutoStopSeconds: 1.8) { wav in
+                self.processDesktopVoiceWAV(wav)
+            }
+        }
+    }
+
+    private func processDesktopVoiceWAV(_ wav: Data) {
+        guard !wav.isEmpty else {
+            voiceStatusText = "Didn't catch any audio — click Speak Board Prompt to try again."
+            return
+        }
+        isTranscribingVoice = true
+        voiceStatusText = "✨ Transcribing your voice prompt..."
+
+        let sttKey = settings.customSTTAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sttCfg = STTConfig(
+            preferredProvider: settings.sttProvider,
+            geminiAPIKey: settings.geminiAPIKey,
+            geminiModel: settings.geminiModel,
+            openAIAPIKey: settings.openAIAPIKey,
+            elevenLabsAPIKey: settings.elevenLabsAPIKey,
+            openAISTTModel: settings.openAISTTModel,
+            elevenLabsSTTModel: settings.elevenLabsSTTModel,
+            customSTTEndpointURL: settings.customSTTEndpointURL,
+            customSTTAPIKey: sttKey.isEmpty ? settings.customLLMAPIKey : sttKey,
+            customSTTModel: settings.customSTTModel,
+            customSTTAuthStyle: settings.customSTTAuthStyle
+        )
+
+        Task {
+            do {
+                let transcript = try await sttService.transcribe(
+                    audioData: wav,
+                    mimeType: "audio/wav",
+                    hintPhrases: ["Peril", "Jeopardy", "Champion of Champions", "truly random", "trilogy", "2-game", "3-game", "hybrid", "offline", "casual", "classic", "tournament"],
+                    config: sttCfg
+                ).trimmingCharacters(in: .whitespacesAndNewlines)
+
+                await MainActor.run {
+                    isTranscribingVoice = false
+                    guard !transcript.isEmpty else {
+                        voiceStatusText = "Didn't catch any words — click Speak Board Prompt to try again."
+                        return
+                    }
+                    let parsed = VoiceBoardPromptParser.parse(transcript)
+                    if let c = parsed.seriesGameCount { seriesGameCount = c }
+                    if let d = parsed.difficulty { difficulty = d }
+                    if let m = parsed.mode { mode = m }
+                    if parsed.trulyRandom {
+                        trulyRandom = true
+                        theme = ""
+                    } else if !parsed.theme.isEmpty {
+                        trulyRandom = false
+                        theme = parsed.theme
+                    }
+                    if mode != .bankOnly && !settings.hasConfiguredLLM {
+                        mode = .bankOnly
+                    }
+                    voiceStatusText = "🎙️ Heard: \"\(parsed.rawTranscript)\""
+                    if autoBuildAfterVoice && (trulyRandom || !theme.isEmpty) {
+                        generate()
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    isTranscribingVoice = false
+                    voiceStatusText = nil
+                    errorMessage = "Voice transcription failed: \(error.localizedDescription)"
+                }
+            }
+        }
     }
 
     private func generate() {

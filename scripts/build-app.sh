@@ -62,6 +62,8 @@ cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
     <true/>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Peril runs a local Wi-Fi server so couch players can connect with their phones as buzzers and microphones.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Peril uses your Mac microphone when you speak a custom trivia board prompt directly in the host console.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>Peril can optionally use macOS on-device speech recognition to transcribe player voice answers locally.</string>
 </dict>

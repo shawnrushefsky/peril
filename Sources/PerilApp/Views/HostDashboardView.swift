@@ -13,6 +13,7 @@ public struct HostDashboardView: View {
     @State private var showHostStudio = false
     @State private var showHostRemotePopover = false
     @State private var showGenerator = false
+    @State private var generatorAutoStartVoice = false
     @State private var showOpenTrivia = false
     @State private var copiedToast: String?
     @State private var simVoiceInput: String = ""
@@ -65,7 +66,12 @@ public struct HostDashboardView: View {
             .frame(width: 820, height: 640)
         }
         .sheet(isPresented: $showGenerator) {
-            BoardGeneratorSheet(settings: settings, boardStore: boardStore, questionBank: boardStore.questionBank) { newBoard in
+            BoardGeneratorSheet(
+                settings: settings,
+                boardStore: boardStore,
+                questionBank: boardStore.questionBank,
+                autoStartVoice: generatorAutoStartVoice
+            ) { newBoard in
                 engine.selectBoard(newBoard)
                 let series = boardStore.seriesBoards(for: newBoard)
                 if series.count >= 2 {
@@ -615,6 +621,16 @@ public struct HostDashboardView: View {
                 .buttonStyle(StudioGlassButtonStyle())
 
                 Button {
+                    generatorAutoStartVoice = true
+                    showGenerator = true
+                } label: {
+                    Label("Voice Board", systemImage: "mic.fill")
+                }
+                .buttonStyle(StudioGlassButtonStyle(accent: gold))
+                .help("Speak a custom trivia theme right into your Mac mic to generate a board")
+
+                Button {
+                    generatorAutoStartVoice = false
                     showGenerator = true
                 } label: {
                     Label("AI Board", systemImage: "sparkles")

@@ -228,6 +228,28 @@ public struct PublicGameSnapshot: Codable, Sendable, Equatable {
 
 // MARK: - Client -> Server WebSocket Messages
 
+public struct PublicBoardSummary: Codable, Sendable, Equatable {
+    public let id: String
+    public let title: String
+    public let description: String
+    public let difficulty: String
+    public let isBundled: Bool
+    public let seriesTitle: String?
+    public let seriesIndex: Int?
+    public let seriesTotal: Int?
+
+    public init(from board: GameBoard) {
+        self.id = board.id
+        self.title = board.title
+        self.description = board.description
+        self.difficulty = board.difficulty
+        self.isBundled = board.isBundled
+        self.seriesTitle = board.seriesTitle
+        self.seriesIndex = board.seriesIndex
+        self.seriesTotal = board.seriesTotal
+    }
+}
+
 public struct ClientMessage: Codable, Sendable {
     public let type: String
     public let action: String?
@@ -245,6 +267,11 @@ public struct ClientMessage: Codable, Sendable {
     public let textAnswer: String?
     public let text: String?
     public let mode: String?
+    public let prompt: String?
+    public let boardId: String?
+    public let difficulty: String?
+    public let seriesCount: Int?
+    public let trulyRandom: Bool?
     public let audioBase64: String?
     public let audioMimeType: String?
 }
@@ -260,6 +287,12 @@ public struct ServerEnvelope: Codable, Sendable {
     public let sfx: String?
     public let audioURL: String?
     public let secretAnswer: String?
+    public let boards: [PublicBoardSummary]?
+    public let selectedBoardId: String?
+    public let hasConfiguredLLM: Bool?
+    public let boardGenRunning: Bool?
+    public let boardGenStatus: String?
+    public let boardGenTranscript: String?
 
     public init(
         type: String,
@@ -269,7 +302,13 @@ public struct ServerEnvelope: Codable, Sendable {
         lockoutMs: Int? = nil,
         sfx: String? = nil,
         audioURL: String? = nil,
-        secretAnswer: String? = nil
+        secretAnswer: String? = nil,
+        boards: [PublicBoardSummary]? = nil,
+        selectedBoardId: String? = nil,
+        hasConfiguredLLM: Bool? = nil,
+        boardGenRunning: Bool? = nil,
+        boardGenStatus: String? = nil,
+        boardGenTranscript: String? = nil
     ) {
         self.type = type
         self.snapshot = snapshot
@@ -279,5 +318,11 @@ public struct ServerEnvelope: Codable, Sendable {
         self.sfx = sfx
         self.audioURL = audioURL
         self.secretAnswer = secretAnswer
+        self.boards = boards
+        self.selectedBoardId = selectedBoardId
+        self.hasConfiguredLLM = hasConfiguredLLM
+        self.boardGenRunning = boardGenRunning
+        self.boardGenStatus = boardGenStatus
+        self.boardGenTranscript = boardGenTranscript
     }
 }

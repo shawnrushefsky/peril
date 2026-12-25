@@ -19,11 +19,17 @@ public final class LocalGameServer: ObservableObject {
 
     private let engine: GameEngine
     private let settings: SettingsStore
+    private let boardStore: BoardStore?
+    private let boardGenerator = BoardGeneratorService()
     private let networkQueue = DispatchQueue(label: "com.peril.server", qos: .userInitiated)
 
     private var httpListener: NWListener?
     private var httpsListener: NWListener?
     private var tlsCertificateDER: Data?
+    private var hostBoardGenTask: Task<Void, Never>?
+    private var hostBoardGenRunning: Bool = false
+    private var hostBoardGenStatus: String?
+    private var hostBoardGenTranscript: String?
 
     private final class ConnectionStore: @unchecked Sendable {
         private let lock = NSLock()
@@ -60,9 +66,10 @@ public final class LocalGameServer: ObservableObject {
 
     private let connectionStore = ConnectionStore()
 
-    public init(engine: GameEngine, settings: SettingsStore) {
+    public init(engine: GameEngine, settings: SettingsStore, boardStore: BoardStore? = nil) {
         self.engine = engine
         self.settings = settings
+        self.boardStore = boardStore
 
         engine.onBroadcastState = { [weak self] snapshot, sfx, audioURL in
             self?.broadcastSnapshot(snapshot, sfx: sfx, audioURL: audioURL)
@@ -361,6 +368,7 @@ public final class LocalGameServer: ObservableObject {
                 conn.isHostClient = true
                 let env = ServerEnvelope(type: "host_authed", snapshot: self.engine.makePublicSnapshot())
                 if let json = Self.encodeJSON(env) { conn.sendWebSocketText(json) }
+                self.sendHostBoardsState(to: conn)
 
             case "host_action":
                 guard conn.isHostClient else {
@@ -370,9 +378,53 @@ public final class LocalGameServer: ObservableObject {
                 }
                 switch msg.action ?? "" {
                 case "start_game":
-                    self.engine.startGame()
+                    if let store = self.boardStore {
+                        let series = store.seriesBoards(for: self.engine.selectedBoard)
+                        if series.count >= 2 {
+                            self.engine.startGame(
+                                tournamentGames: min(3, series.count),
+                                queuedBoardIds: series.map(\.id),
+                                seriesTitle: self.engine.selectedBoard.seriesTitle
+                            )
+                        } else {
+                            self.engine.startGame()
+                        }
+                    } else {
+                        self.engine.startGame()
+                    }
                 case "start_next_tournament_game":
                     self.engine.startNextTournamentGame()
+                case "return_to_lobby":
+                    self.engine.resetToLobby(keepPlayers: true)
+                case "list_boards":
+                    self.sendHostBoardsState(to: conn)
+                case "select_board":
+                    if let bid = msg.boardId,
+                       let store = self.boardStore,
+                       let found = store.boards.first(where: { $0.id == bid }) {
+                        if self.engine.phase == .gameOver {
+                            self.engine.resetToLobby(keepPlayers: true)
+                        }
+                        self.engine.selectBoard(found)
+                        self.broadcastHostBoardsState()
+                    }
+                case "deal_offline_board":
+                    if let store = self.boardStore, let dealt = try? store.dealOfflineBoard() {
+                        if self.engine.phase == .gameOver {
+                            self.engine.resetToLobby(keepPlayers: true)
+                        }
+                        self.engine.selectBoard(dealt)
+                        self.hostBoardGenStatus = "Dealt offline board: \(dealt.title)"
+                        self.broadcastHostBoardsState()
+                    }
+                case "generate_board_voice", "generate_board_prompt":
+                    self.handleHostBoardGeneration(msg: msg)
+                case "cancel_board_gen":
+                    self.hostBoardGenTask?.cancel()
+                    self.hostBoardGenTask = nil
+                    self.hostBoardGenRunning = false
+                    self.hostBoardGenStatus = "Board generation cancelled."
+                    self.broadcastHostBoardsState()
                 case "skip_intro":
                     self.engine.skipRoundIntro()
                 case "open_buzzers":
@@ -542,6 +594,183 @@ public final class LocalGameServer: ObservableObject {
 
         for client in targets {
             client.sendWebSocketText(text)
+        }
+    }
+
+    private func makeHostBoardsEnvelope(error: String? = nil) -> ServerEnvelope {
+        let summaries = (boardStore?.boards ?? [engine.selectedBoard]).map { PublicBoardSummary(from: $0) }
+        return ServerEnvelope(
+            type: "host_boards",
+            error: error,
+            boards: summaries,
+            selectedBoardId: engine.selectedBoard.id,
+            hasConfiguredLLM: settings.hasConfiguredLLM,
+            boardGenRunning: hostBoardGenRunning,
+            boardGenStatus: hostBoardGenStatus,
+            boardGenTranscript: hostBoardGenTranscript
+        )
+    }
+
+    private func sendHostBoardsState(to conn: ClientConnection, error: String? = nil) {
+        if let json = Self.encodeJSON(makeHostBoardsEnvelope(error: error)) {
+            conn.sendWebSocketText(json)
+        }
+    }
+
+    private func broadcastHostBoardsState(error: String? = nil) {
+        guard let json = Self.encodeJSON(makeHostBoardsEnvelope(error: error)) else { return }
+        for conn in connectionStore.webSocketConnections() where conn.isHostClient {
+            conn.sendWebSocketText(json)
+        }
+    }
+
+    private func handleHostBoardGeneration(msg: ClientMessage) {
+        guard let store = boardStore else {
+            broadcastHostBoardsState(error: "Board store unavailable.")
+            return
+        }
+        guard !hostBoardGenRunning else { return }
+
+        hostBoardGenTask?.cancel()
+        hostBoardGenRunning = true
+        hostBoardGenTranscript = nil
+
+        let audioData = msg.audioBase64.flatMap { Data(base64Encoded: $0) }
+        let audioMime = msg.audioMimeType ?? "audio/wav"
+        let typedPrompt = (msg.prompt ?? msg.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let requestedMode = msg.mode.flatMap { BoardGenerationMode(rawValue: $0) }
+        let requestedDifficulty = msg.difficulty
+        let requestedSeriesCount = msg.seriesCount
+        let requestedRandom = msg.trulyRandom ?? false
+
+        hostBoardGenStatus = (audioData != nil && typedPrompt.isEmpty)
+            ? "🎙️ Transcribing your voice board prompt..."
+            : "✨ Preparing custom board..."
+        broadcastHostBoardsState()
+
+        let sttCfg = engine.currentSTTConfig()
+        let llmCfg: LLMConfig? = settings.hasConfiguredLLM ? settings.makeActiveLLMConfig() : nil
+        let generator = self.boardGenerator
+
+        hostBoardGenTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                self.hostBoardGenRunning = false
+                self.hostBoardGenTask = nil
+            }
+
+            var rawPrompt = typedPrompt
+            if rawPrompt.isEmpty, let audio = audioData, !audio.isEmpty {
+                do {
+                    rawPrompt = try await self.engine.sttService.transcribe(
+                        audioData: audio,
+                        mimeType: audioMime,
+                        hintPhrases: ["Peril", "Jeopardy", "Champion of Champions", "truly random", "trilogy", "2-game", "3-game", "hybrid", "offline", "casual", "classic", "tournament"],
+                        config: sttCfg
+                    ).trimmingCharacters(in: .whitespacesAndNewlines)
+                } catch {
+                    self.hostBoardGenStatus = nil
+                    self.broadcastHostBoardsState(error: "Could not transcribe voice prompt: \(error.localizedDescription)")
+                    return
+                }
+            }
+
+            guard !Task.isCancelled else { return }
+
+            let parsed = VoiceBoardPromptParser.parse(rawPrompt)
+            if !parsed.rawTranscript.isEmpty {
+                self.hostBoardGenTranscript = parsed.rawTranscript
+            }
+
+            let effectiveRandom = requestedRandom || parsed.trulyRandom
+            let effectiveTheme = effectiveRandom ? "" : parsed.theme
+            let effectiveDifficulty = parsed.difficulty ?? requestedDifficulty ?? "Classic"
+            let effectiveSeriesCount = max(1, min(3, parsed.seriesGameCount ?? requestedSeriesCount ?? 1))
+            var effectiveMode = parsed.mode ?? requestedMode ?? (llmCfg != nil ? .hybridCurated : .bankOnly)
+            if effectiveMode != .bankOnly && llmCfg == nil {
+                effectiveMode = .bankOnly
+            }
+
+            if !effectiveRandom && effectiveTheme.isEmpty && audioData != nil {
+                self.hostBoardGenStatus = nil
+                self.broadcastHostBoardsState(error: "Didn't hear a board theme — try speaking again or type a theme below.")
+                return
+            }
+
+            let label = effectiveRandom ? "Truly Random" : (effectiveTheme.isEmpty ? "General Knowledge" : effectiveTheme)
+            self.hostBoardGenStatus = effectiveSeriesCount > 1
+                ? "✨ Building \(effectiveSeriesCount)-game series: \"\(label)\" (\(effectiveDifficulty))..."
+                : "✨ Building 61-clue board: \"\(label)\" (\(effectiveDifficulty))..."
+            self.broadcastHostBoardsState()
+
+            let candidateLimit = effectiveSeriesCount > 1 ? max(360, effectiveSeriesCount * 160) : 190
+            let candidates = store.questionBank.candidateSnapshot(
+                forTheme: effectiveTheme,
+                difficulty: effectiveDifficulty,
+                limit: candidateLimit,
+                trulyRandom: effectiveRandom
+            )
+
+            do {
+                if effectiveSeriesCount > 1 {
+                    let boards = try await generator.generateTournamentSeries(
+                        gameCount: effectiveSeriesCount,
+                        theme: effectiveTheme,
+                        difficulty: effectiveDifficulty,
+                        extraInstructions: "",
+                        mode: effectiveMode,
+                        trulyRandom: effectiveRandom,
+                        bankCandidates: candidates,
+                        config: llmCfg
+                    ) { status in
+                        Task { @MainActor [weak self] in
+                            guard let self else { return }
+                            self.hostBoardGenStatus = status
+                            self.broadcastHostBoardsState()
+                        }
+                    }
+                    guard !Task.isCancelled else { return }
+                    for b in boards {
+                        try? store.saveCustomBoard(b)
+                    }
+                    if let first = boards.first {
+                        if self.engine.phase == .gameOver {
+                            self.engine.resetToLobby(keepPlayers: true)
+                        }
+                        self.engine.selectBoard(first)
+                        self.hostBoardGenStatus = "✅ Ready! Queued \(boards.count)-game series: \(first.seriesTitle ?? first.title)"
+                    }
+                } else {
+                    let board = try await generator.generateBoard(
+                        theme: effectiveTheme,
+                        difficulty: effectiveDifficulty,
+                        extraInstructions: "",
+                        mode: effectiveMode,
+                        trulyRandom: effectiveRandom,
+                        bankCandidates: candidates,
+                        config: llmCfg
+                    ) { status in
+                        Task { @MainActor [weak self] in
+                            guard let self else { return }
+                            self.hostBoardGenStatus = status
+                            self.broadcastHostBoardsState()
+                        }
+                    }
+                    guard !Task.isCancelled else { return }
+                    try? store.saveCustomBoard(board)
+                    if self.engine.phase == .gameOver {
+                        self.engine.resetToLobby(keepPlayers: true)
+                    }
+                    self.engine.selectBoard(board)
+                    self.hostBoardGenStatus = "✅ Ready! Loaded \"\(board.title)\" — tap Start Game!"
+                }
+                self.hostBoardGenRunning = false
+                self.broadcastHostBoardsState()
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.hostBoardGenStatus = nil
+                self.broadcastHostBoardsState(error: error.localizedDescription)
+            }
         }
     }
 

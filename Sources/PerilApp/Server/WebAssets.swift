@@ -2846,6 +2846,36 @@ public enum WebAssets {
             text-transform: uppercase; text-align: center; outline: none;
           }
           .subtle { color: var(--muted); font-size: 12px; line-height: 1.35; }
+          .prompt-input {
+            width: 100%; padding: 11px 12px !important; border-radius: 10px !important;
+            border: 1.5px solid rgba(255,255,255,0.22) !important; background: rgba(4,7,46,0.88) !important;
+            color: #FFF !important; font-size: 14px !important; font-weight: 600 !important;
+            letter-spacing: 0 !important; text-transform: none !important; text-align: left !important;
+          }
+          .pill-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+          .opt-pill {
+            background: rgba(255,255,255,0.09); border: 1.5px solid rgba(255,255,255,0.18);
+            color: #DCE6FF; font-weight: 800; font-size: 12px; padding: 6px 10px;
+            border-radius: 999px; cursor: pointer;
+          }
+          .opt-pill.active { background: rgba(255,204,0,0.22); border-color: var(--gold); color: var(--gold-bright); }
+          .meter-bar { width: 100%; height: 9px; border-radius: 999px; background: rgba(255,255,255,0.14); overflow: hidden; margin-top: 8px; }
+          .meter-fill { height: 100%; width: 4%; background: linear-gradient(90deg, #16D67D, #FFCC00, #FF4757); transition: width 0.06s linear; }
+          .board-item {
+            display: flex; align-items: center; justify-content: space-between; gap: 8px;
+            padding: 9px 11px; border-radius: 10px; margin-bottom: 6px;
+            background: rgba(0,0,0,0.28); border: 1.5px solid rgba(255,255,255,0.14);
+            cursor: pointer; text-align: left; width: 100%; color: #FFF;
+          }
+          .board-item.selected { border-color: var(--gold); background: rgba(255,204,0,0.14); }
+          .gen-box {
+            margin-top: 10px; padding: 10px 12px; border-radius: 12px;
+            background: rgba(22, 214, 125, 0.12); border: 1.5px solid rgba(22, 214, 125, 0.5);
+            font-size: 13px; font-weight: 700; color: #D9FFEC; line-height: 1.35;
+          }
+          .gen-box.err {
+            background: rgba(255, 71, 87, 0.15); border-color: rgba(255, 71, 87, 0.65); color: #FFD0D6;
+          }
 
           /* iPad Producer Desk Layout (760px+) */
           @media (min-width: 760px) {
@@ -2899,6 +2929,154 @@ public enum WebAssets {
           let peekedAnswer = null;
           let lastClueKey = '';
           let showMiniBoard = false;
+          let showBoardStudioInGame = false;
+          let boardsList = [];
+          let selectedBoardId = null;
+          let hasConfiguredLLM = true;
+          let boardGenRunning = false;
+          let boardGenStatus = null;
+          let boardGenTranscript = null;
+          let boardGenError = null;
+          let hostPromptDraft = '';
+          let hostGenMode = 'hybrid_curated';
+          let hostGenSeries = 1;
+          let hostGenDiff = 'Classic';
+
+          // Host Remote Microphone Recorder (16kHz Mono PCM WAV)
+          let hostMicAvailable = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+          let hostMicStream = null;
+          let hostAudioCtx = null;
+          let hostScriptNode = null;
+          let hostSourceNode = null;
+          let hostSilentGain = null;
+          let hostChunks = [];
+          let hostRecording = false;
+          let hostRecStartedAt = 0;
+          let hostHeardSpeech = false;
+          let hostSpeechFrames = 0;
+          let hostLastSpeechAt = 0;
+          let hostAmbientFloor = 0.008;
+
+          async function ensureHostMic() {
+            if (!hostMicAvailable) throw new Error('Open this Host Remote over HTTPS to use the microphone.');
+            if (!hostMicStream) {
+              hostMicStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+            }
+            const AC = window.AudioContext || window.webkitAudioContext;
+            if (!hostAudioCtx) hostAudioCtx = new AC();
+            if (hostAudioCtx.state === 'suspended') await hostAudioCtx.resume();
+          }
+
+          function encodeHostWAVBase64(chunks, inputRate, targetRate) {
+            let totalLen = 0;
+            for (const c of chunks) totalLen += c.length;
+            const merged = new Float32Array(totalLen);
+            let offset = 0;
+            for (const c of chunks) { merged.set(c, offset); offset += c.length; }
+            const pad = Math.floor(inputRate * 0.25);
+            let sIdx = 0, eIdx = merged.length - 1;
+            while (sIdx < merged.length && Math.abs(merged[sIdx]) < 0.005) sIdx++;
+            while (eIdx > sIdx && Math.abs(merged[eIdx]) < 0.005) eIdx--;
+            const trimmed = merged.subarray(sIdx < eIdx ? Math.max(0, sIdx - pad) : 0, sIdx < eIdx ? Math.min(merged.length, eIdx + pad) : merged.length);
+            let peak = 0;
+            for (let i = 0; i < trimmed.length; i++) { const a = Math.abs(trimmed[i]); if (a > peak) peak = a; }
+            const gain = (peak > 0.015 && peak < 0.45) ? Math.min(3.5, 0.78 / peak) : 1.0;
+            const ratio = inputRate / targetRate;
+            const outLen = Math.max(1, Math.floor(trimmed.length / ratio));
+            const pcm = new Int16Array(outLen);
+            for (let i = 0; i < outLen; i++) {
+              const ws = Math.floor(i * ratio), we = Math.min(trimmed.length, Math.max(ws + 1, Math.floor((i + 1) * ratio)));
+              let acc = 0; for (let j = ws; j < we; j++) acc += trimmed[j];
+              const s = Math.max(-1, Math.min(1, (acc / (we - ws)) * gain));
+              pcm[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+            }
+            const buf = new ArrayBuffer(44 + pcm.length * 2);
+            const v = new DataView(buf);
+            const wstr = (o, str) => { for (let i = 0; i < str.length; i++) v.setUint8(o + i, str.charCodeAt(i)); };
+            wstr(0, 'RIFF'); v.setUint32(4, 36 + pcm.length * 2, true); wstr(8, 'WAVE');
+            wstr(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+            v.setUint32(24, targetRate, true); v.setUint32(28, targetRate * 2, true);
+            v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+            wstr(36, 'data'); v.setUint32(40, pcm.length * 2, true);
+            for (let i = 0, p = 44; i < pcm.length; i++, p += 2) v.setInt16(p, pcm[i], true);
+            const bytes = new Uint8Array(buf);
+            let bin = '';
+            for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+            return btoa(bin);
+          }
+
+          function stopHostMicNodes() {
+            hostRecording = false;
+            if (hostScriptNode) { try { hostScriptNode.disconnect(); } catch(_){} hostScriptNode = null; }
+            if (hostSourceNode) { try { hostSourceNode.disconnect(); } catch(_){} hostSourceNode = null; }
+            if (hostSilentGain) { try { hostSilentGain.disconnect(); } catch(_){} hostSilentGain = null; }
+          }
+
+          async function startHostVoicePrompt() {
+            boardGenError = null;
+            try {
+              await ensureHostMic();
+              hostChunks = [];
+              hostRecording = true;
+              hostRecStartedAt = Date.now();
+              hostLastSpeechAt = hostRecStartedAt;
+              hostHeardSpeech = false;
+              hostSpeechFrames = 0;
+              hostAmbientFloor = 0.008;
+              let floorSamples = 0, floorAccum = 0;
+              hostSourceNode = hostAudioCtx.createMediaStreamSource(hostMicStream);
+              hostScriptNode = hostAudioCtx.createScriptProcessor(4096, 1, 1);
+              hostSilentGain = hostAudioCtx.createGain();
+              hostSilentGain.gain.value = 0;
+              hostScriptNode.onaudioprocess = (ev) => {
+                if (!hostRecording) return;
+                const ch = ev.inputBuffer.getChannelData(0);
+                hostChunks.push(new Float32Array(ch));
+                let sum = 0; for (let i = 0; i < ch.length; i++) sum += ch[i] * ch[i];
+                const rms = Math.sqrt(sum / ch.length);
+                const mf = document.getElementById('hostMeterFill');
+                if (mf) mf.style.width = Math.min(100, Math.max(4, rms * 550)).toFixed(0) + '%';
+                const now = Date.now(), elapsed = now - hostRecStartedAt;
+                if (floorSamples < 5) { floorAccum += rms; floorSamples++; hostAmbientFloor = Math.min(0.035, Math.max(0.005, floorAccum / floorSamples)); }
+                const startT = Math.max(0.016, hostAmbientFloor * 2.5);
+                const holdT = Math.max(0.011, hostAmbientFloor * 1.65);
+                if (rms > startT) { hostSpeechFrames++; hostLastSpeechAt = now; if (hostSpeechFrames >= 4) hostHeardSpeech = true; }
+                else if (hostHeardSpeech && rms > holdT) { hostLastSpeechAt = now; }
+                else if (!hostHeardSpeech) { hostSpeechFrames = Math.max(0, hostSpeechFrames - 1); }
+                if ((hostHeardSpeech && elapsed > 1400 && (now - hostLastSpeechAt) > 1800) || elapsed > 14000) {
+                  finishAndSendHostVoicePrompt();
+                }
+              };
+              hostSourceNode.connect(hostScriptNode);
+              hostScriptNode.connect(hostSilentGain);
+              hostSilentGain.connect(hostAudioCtx.destination);
+              render();
+            } catch (e) {
+              stopHostMicNodes();
+              boardGenError = e.message;
+              render();
+            }
+          }
+
+          function finishAndSendHostVoicePrompt() {
+            if (!hostRecording) return;
+            const chunks = hostChunks.slice();
+            const rate = hostAudioCtx ? hostAudioCtx.sampleRate : 44100;
+            stopHostMicNodes();
+            if (!chunks.length) { render(); return; }
+            const wavB64 = encodeHostWAVBase64(chunks, rate, 16000);
+            boardGenRunning = true;
+            boardGenError = null;
+            boardGenStatus = '🎙️ Sending voice prompt to studio...';
+            act('generate_board_voice', {
+              audioBase64: wavB64,
+              audioMimeType: 'audio/wav',
+              mode: hostGenMode,
+              difficulty: hostGenDiff,
+              seriesCount: hostGenSeries
+            });
+            render();
+          }
 
           function esc(s) { return String(s || '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
           function money(n) { return (n < 0 ? '-$' : '$') + Math.abs(n).toLocaleString(); }
@@ -2932,6 +3110,18 @@ public enum WebAssets {
                 if (msg.type === 'host_answer') {
                   peekedAnswer = msg.secretAnswer || null;
                 }
+                if (msg.type === 'host_boards') {
+                  if (Array.isArray(msg.boards)) boardsList = msg.boards;
+                  if (msg.selectedBoardId) selectedBoardId = msg.selectedBoardId;
+                  if (typeof msg.hasConfiguredLLM === 'boolean') {
+                    hasConfiguredLLM = msg.hasConfiguredLLM;
+                    if (!hasConfiguredLLM && hostGenMode !== 'bank_only') hostGenMode = 'bank_only';
+                  }
+                  if (typeof msg.boardGenRunning === 'boolean') boardGenRunning = msg.boardGenRunning;
+                  if (msg.boardGenStatus !== undefined) boardGenStatus = msg.boardGenStatus;
+                  if (msg.boardGenTranscript !== undefined) boardGenTranscript = msg.boardGenTranscript;
+                  boardGenError = msg.error || null;
+                }
                 if (msg.snapshot) {
                   const ac = msg.snapshot.activeClue;
                   const newKey = ac ? `${ac.categoryTitle}|${ac.value}|${ac.prompt}` : (msg.snapshot.finalState ? `FINAL|${msg.snapshot.finalState.category}` : '');
@@ -2958,6 +3148,10 @@ public enum WebAssets {
           }
 
           function render() {
+            const activeEl = document.activeElement;
+            if (activeEl && activeEl.id === 'hostPromptInput') {
+              hostPromptDraft = activeEl.value;
+            }
             const sub = document.getElementById('subHdr');
             const pill = document.getElementById('phasePill');
             const root = document.getElementById('content');
@@ -3058,9 +3252,13 @@ public enum WebAssets {
               heroHTML = `<button class="btn btn-gold" data-act="reveal_next_final">▶ Reveal Next Contestant</button>`;
             } else if (phase === 'gameOver') {
               if (t && !t.isComplete) {
-                heroHTML = `<button class="btn btn-gold" data-act="start_next_tournament_game">🏆 Start Game ${t.currentGameNumber + 1} of ${t.totalGames}</button>`;
+                heroHTML = `
+                  <button class="btn btn-gold" data-act="start_next_tournament_game">🏆 Start Game ${t.currentGameNumber + 1} of ${t.totalGames}</button>
+                  <div style="height:8px;"></div>
+                  <button class="btn btn-glass btn-sm" data-act="return_to_lobby">↩ Return to Lobby</button>
+                `;
               } else {
-                heroHTML = `<div class="subtle" style="text-align:center;">Game complete! Use Mac console to pick the next board.</div>`;
+                heroHTML = `<button class="btn btn-gold" data-act="return_to_lobby">↩ Return to Lobby / New Game</button>`;
               }
             }
 
@@ -3113,6 +3311,61 @@ public enum WebAssets {
               `;
             }).join('') || `<div class="subtle">No players joined yet.</div>`;
 
+            // Voice Board Studio & Switcher card (always visible in Lobby/GameOver, toggleable mid-game)
+            const studioExpanded = (phase === 'lobby' || phase === 'gameOver' || showBoardStudioInGame || boardGenRunning || hostRecording);
+            const httpsHint = (!hostMicAvailable && state.httpsJoinURL && location.protocol !== 'https:')
+              ? `<div class="gen-box err" style="margin-bottom:8px;">For voice mic on mobile, open the secure Host Remote:<br><a href="${esc(state.httpsJoinURL.replace(/\/?$/, '/host?token=' + encodeURIComponent(hostToken)))}" style="color:#FFE066;font-weight:900;">Switch to HTTPS Mic Mode</a></div>`
+              : '';
+            const voiceStudioCardHTML = studioExpanded
+              ? `
+                <div class="card">
+                  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+                    <div class="sec-title" style="margin-bottom:0;">🎙️ Voice Board Studio &amp; Switcher</div>
+                    ${(phase !== 'lobby' && phase !== 'gameOver') ? `<button class="mini-btn" id="toggleStudioBtn">Hide</button>` : ''}
+                  </div>
+                  ${httpsHint}
+                  <button class="btn ${hostRecording ? 'btn-red' : 'btn-gold'}" id="hostVoiceBoardBtn" ${boardGenRunning ? 'disabled' : ''}>
+                    ${hostRecording ? '⏹️ Listening... Tap to Build Board' : (boardGenRunning ? '✨ Building Board...' : '🎙️ Speak Custom Board Prompt')}
+                  </button>
+                  ${hostRecording ? `<div class="meter-bar"><div class="meter-fill" id="hostMeterFill"></div></div><div class="subtle" style="text-align:center;margin-top:6px;">Say e.g. "90s sci-fi movies", "3-game winter holidays series", or "Truly random hard board"</div>` : ''}
+                  <div style="display:flex;gap:6px;margin-top:10px;">
+                    <input type="text" id="hostPromptInput" class="prompt-input" value="${esc(hostPromptDraft)}" placeholder="Or type a board theme (e.g. 90s Cinema)..." ${boardGenRunning ? 'disabled' : ''}>
+                    <button class="btn btn-green btn-sm" id="hostTextBuildBtn" style="width:auto;padding:0 14px;" ${boardGenRunning ? 'disabled' : ''}>Build</button>
+                  </div>
+                  <div class="pill-row">
+                    <button class="opt-pill ${hostGenMode === 'hybrid_curated' ? 'active' : ''}" data-gmode="hybrid_curated" ${!hasConfiguredLLM ? 'disabled style="opacity:0.4;"' : ''}>Hybrid</button>
+                    <button class="opt-pill ${hostGenMode === 'full_ai' ? 'active' : ''}" data-gmode="full_ai" ${!hasConfiguredLLM ? 'disabled style="opacity:0.4;"' : ''}>Full AI</button>
+                    <button class="opt-pill ${hostGenMode === 'bank_only' ? 'active' : ''}" data-gmode="bank_only">Offline Bank</button>
+                    <button class="opt-pill ${hostGenSeries === 1 ? 'active' : ''}" data-gser="1">1 Game</button>
+                    <button class="opt-pill ${hostGenSeries === 2 ? 'active' : ''}" data-gser="2">2-Game</button>
+                    <button class="opt-pill ${hostGenSeries === 3 ? 'active' : ''}" data-gser="3">3-Game</button>
+                    <button class="opt-pill ${hostGenDiff === 'Casual' ? 'active' : ''}" data-gdiff="Casual">Casual</button>
+                    <button class="opt-pill ${hostGenDiff === 'Classic' ? 'active' : ''}" data-gdiff="Classic">Classic</button>
+                    <button class="opt-pill ${hostGenDiff === 'Tournament' ? 'active' : ''}" data-gdiff="Tournament">Hard</button>
+                  </div>
+                  <div class="grid2" style="margin-top:10px;">
+                    <button class="btn btn-glass btn-sm" data-act="deal_offline_board" ${boardGenRunning ? 'disabled' : ''}>🎲 Deal Offline</button>
+                    <button class="btn btn-glass btn-sm" id="hostRandomBuildBtn" ${boardGenRunning ? 'disabled' : ''}>✨ Truly Random</button>
+                  </div>
+                  ${boardGenTranscript ? `<div class="subtle" style="margin-top:8px;">🎙️ Heard: <b style="color:#FFF;">"${esc(boardGenTranscript)}"</b></div>` : ''}
+                  ${boardGenStatus ? `<div class="gen-box">${esc(boardGenStatus)}${boardGenRunning ? ` <button class="mini-btn" data-act="cancel_board_gen" style="margin-left:8px;">Cancel</button>` : ''}</div>` : ''}
+                  ${boardGenError ? `<div class="gen-box err">${esc(boardGenError)}</div>` : ''}
+                  ${boardsList.length ? `
+                    <div style="margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.12);">
+                      <div class="sec-title">Saved &amp; Bundled Boards</div>
+                      <div style="max-height:190px;overflow-y:auto;">
+                        ${boardsList.slice(0, 12).map(b => {
+                          const isSel = b.id === selectedBoardId;
+                          const serTag = (b.seriesTotal && b.seriesTotal > 1) ? ` • G${b.seriesIndex || 1}/${b.seriesTotal}` : '';
+                          return `<button class="board-item ${isSel ? 'selected' : ''}" data-selboard="${esc(b.id)}"><div><div style="font-size:13px;font-weight:900;">${esc(b.title)}</div><div class="subtle">${esc(b.difficulty)}${esc(serTag)}</div></div><span style="color:var(--gold);font-weight:900;font-size:12px;">${isSel ? 'ACTIVE' : 'Load'}</span></button>`;
+                        }).join('')}
+                      </div>
+                    </div>
+                  ` : ''}
+                </div>
+              `
+              : `<button class="btn btn-glass btn-sm" id="toggleStudioBtn">🎙️ Voice Board Studio &amp; Switcher</button>`;
+
             root.innerHTML = `
               ${state.hostBannerText ? `<div class="banner">${esc(state.hostBannerText)}</div>` : ''}
               ${miniBoardHTML}
@@ -3123,6 +3376,7 @@ public enum WebAssets {
                     ${heroHTML}
                     ${peekHTML}
                   </div>
+                  ${voiceStudioCardHTML}
                   <div class="card">
                     <div class="sec-title">Host Delivery Speed (${curSpeed.toFixed(2)}×)</div>
                     <div class="speed-row">
@@ -3142,6 +3396,49 @@ public enum WebAssets {
             root.querySelectorAll('[data-act]').forEach(el => {
               el.onclick = () => act(el.dataset.act);
             });
+            const toggleStudioBtn = document.getElementById('toggleStudioBtn');
+            if (toggleStudioBtn) {
+              toggleStudioBtn.onclick = () => { showBoardStudioInGame = !showBoardStudioInGame; render(); };
+            }
+            const hostVoiceBtn = document.getElementById('hostVoiceBoardBtn');
+            if (hostVoiceBtn) {
+              hostVoiceBtn.onclick = () => {
+                if (hostRecording) finishAndSendHostVoicePrompt();
+                else startHostVoicePrompt();
+              };
+            }
+            const promptInp = document.getElementById('hostPromptInput');
+            if (promptInp) {
+              promptInp.oninput = (e) => { hostPromptDraft = e.target.value; };
+              const submitPrompt = () => {
+                const v = promptInp.value.trim();
+                if (!v || boardGenRunning) return;
+                hostPromptDraft = '';
+                boardGenRunning = true;
+                boardGenError = null;
+                boardGenStatus = '✨ Starting custom board...';
+                act('generate_board_prompt', { prompt: v, mode: hostGenMode, difficulty: hostGenDiff, seriesCount: hostGenSeries });
+                render();
+              };
+              const textBuildBtn = document.getElementById('hostTextBuildBtn');
+              if (textBuildBtn) textBuildBtn.onclick = submitPrompt;
+              promptInp.onkeydown = (e) => { if (e.key === 'Enter') submitPrompt(); };
+            }
+            const randBtn = document.getElementById('hostRandomBuildBtn');
+            if (randBtn) {
+              randBtn.onclick = () => {
+                if (boardGenRunning) return;
+                boardGenRunning = true;
+                boardGenError = null;
+                boardGenStatus = '🎲 Building truly random board...';
+                act('generate_board_prompt', { prompt: '', trulyRandom: true, mode: hostGenMode, difficulty: hostGenDiff, seriesCount: hostGenSeries });
+                render();
+              };
+            }
+            root.querySelectorAll('[data-gmode]').forEach(b => { b.onclick = () => { hostGenMode = b.dataset.gmode; render(); }; });
+            root.querySelectorAll('[data-gser]').forEach(b => { b.onclick = () => { hostGenSeries = Number(b.dataset.gser); render(); }; });
+            root.querySelectorAll('[data-gdiff]').forEach(b => { b.onclick = () => { hostGenDiff = b.dataset.gdiff; render(); }; });
+            root.querySelectorAll('[data-selboard]').forEach(b => { b.onclick = () => act('select_board', { boardId: b.dataset.selboard }); });
             const peekBtn = document.getElementById('peekBtn');
             if (peekBtn) {
               peekBtn.onclick = () => {

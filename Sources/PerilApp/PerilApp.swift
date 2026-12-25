@@ -14,7 +14,7 @@ final class AppCoordinator: ObservableObject {
         let boardStore = BoardStore(settings: settings)
         let initialBoard = boardStore.boards.first ?? BundledBoards.openingNightBoard()
         let engine = GameEngine(settings: settings, initialBoard: initialBoard)
-        let server = LocalGameServer(engine: engine, settings: settings)
+        let server = LocalGameServer(engine: engine, settings: settings, boardStore: boardStore)
         let tvManager = TVWindowManager()
 
         self.settings = settings
