@@ -306,6 +306,63 @@
       color: var(--text-soft);
     }
 
+    /* Mobile & Tablet Device Showcase */
+    .devices-grid {
+      display: grid;
+      grid-template-columns: 0.78fr 1.55fr 0.78fr;
+      gap: 22px;
+      align-items: center;
+    }
+    .device-item {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+    }
+    .device-bezel {
+      width: 100%;
+      background: linear-gradient(180deg, #212e63 0%, #091030 100%);
+      border: 2px solid rgba(247, 201, 72, 0.42);
+      box-shadow: 0 26px 70px rgba(0, 0, 0, 0.62), 0 0 42px rgba(29, 68, 216, 0.22);
+      overflow: hidden;
+    }
+    .device-bezel.phone {
+      max-width: 280px;
+      border-radius: 34px;
+      padding: 9px;
+    }
+    .device-bezel.phone img {
+      width: 100%;
+      height: auto;
+      display: block;
+      border-radius: 26px;
+    }
+    .device-bezel.tablet {
+      border-radius: 24px;
+      padding: 10px;
+    }
+    .device-bezel.tablet img {
+      width: 100%;
+      height: auto;
+      display: block;
+      border-radius: 15px;
+    }
+    .device-label {
+      text-align: center;
+    }
+    .device-label strong {
+      display: block;
+      font-size: 15px;
+      color: var(--gold-bright);
+      margin-bottom: 3px;
+    }
+    .device-label span {
+      display: block;
+      font-size: 13px;
+      color: var(--text-soft);
+      max-width: 340px;
+    }
+
     /* Sections */
     section { padding: 54px 0; }
     .section-kicker {
@@ -438,7 +495,7 @@
     }
 
     @media (max-width: 860px) {
-      .steps-grid, .features-grid, .modes-grid { grid-template-columns: 1fr; }
+      .steps-grid, .features-grid, .modes-grid, .devices-grid { grid-template-columns: 1fr; }
       .nav-links { display: none; }
     }
   </style>
@@ -529,6 +586,44 @@
         <p id="showcase-caption" class="shot-caption">
           Broadcast-grade 4K vector game board built for Apple TV AirPlay, HDMI 4K displays, or Chrome tab-cast to Chromecast.
         </p>
+      </div>
+    </section>
+
+    <section id="mobile-ui">
+      <div class="wrap">
+        <div class="section-kicker">ZERO APP INSTALL &bull; ANY PHONE OR TABLET</div>
+        <h2>In your hands: Buzzers, Tablet Lecterns &amp; Couch Remote</h2>
+        <div class="devices-grid">
+          <div class="device-item">
+            <div class="device-bezel phone">
+              <img src="/assets/mobile-buzzer.png" alt="PERIL! Phone Podium Buzzer Interface" loading="lazy" />
+            </div>
+            <div class="device-label">
+              <strong>Phone Podium &amp; 3D Buzzer</strong>
+              <span>Personal LED lectern, live captions, sequenced chime-to-mic auto-listening, and tactile plunger.</span>
+            </div>
+          </div>
+
+          <div class="device-item">
+            <div class="device-bezel tablet">
+              <img src="/assets/tablet-podium.png" alt="PERIL! Landscape Tablet Lectern Interface" loading="lazy" />
+            </div>
+            <div class="device-label">
+              <strong>Landscape Tablet Lectern</strong>
+              <span>Side-by-side clue monitor + live answering stage on any tablet, with stylus signatures &amp; Spacebar buzz-in.</span>
+            </div>
+          </div>
+
+          <div class="device-item">
+            <div class="device-bezel phone">
+              <img src="/assets/mobile-host-remote.png" alt="PERIL! Private Couch Host Remote Interface" loading="lazy" />
+            </div>
+            <div class="device-label">
+              <strong>Private Couch Host Remote</strong>
+              <span>Spoiler-shielded answer peek, one-tap Try Again mic rescue, speed control, and Voice Board Studio.</span>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
 

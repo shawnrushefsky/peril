@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import WebKit
 import XCTest
 @testable import PerilApp
 
@@ -1521,6 +1522,114 @@ final class PerilEngineTests: XCTestCase {
             width: 680,
             height: 620,
             to: "board-generator.png"
+        )
+
+        // 6-8. Mobile & Tablet Web UIs rendered directly via native WebKit (real HTML/CSS/JS!)
+        func snapshotWebHTML(
+            _ rawHTML: String,
+            mockMessagesJSON: [String],
+            width: CGFloat,
+            height: CGFloat,
+            to filename: String
+        ) async throws {
+            let messagesArrayJS = "[\(mockMessagesJSON.joined(separator: ","))]"
+            let mockScript = """
+            <script>
+            (function() {
+              const __MOCK_MSGS = \(messagesArrayJS);
+              try { localStorage.clear(); } catch (e) {}
+              window.WebSocket = class MockWebSocket {
+                static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3;
+                constructor() {
+                  this.readyState = 1;
+                  setTimeout(() => {
+                    if (this.onopen) this.onopen({});
+                    for (const msg of __MOCK_MSGS) {
+                      if (this.onmessage) this.onmessage({ data: JSON.stringify(msg) });
+                    }
+                  }, 30);
+                }
+                send() {}
+                close() {}
+              };
+            })();
+            </script>
+            """
+            let injectedHTML = rawHTML.replacingOccurrences(of: "</head>", with: "\(mockScript)\n</head>")
+
+            let cfg = WKWebViewConfiguration()
+            let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: width, height: height), configuration: cfg)
+            let win = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: width, height: height),
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            win.appearance = NSAppearance(named: .darkAqua)
+            win.contentView = webView
+            win.makeKeyAndOrderFront(nil)
+
+            webView.loadHTMLString(injectedHTML, baseURL: URL(string: "https://127.0.0.1:8443/"))
+            try await Task.sleep(for: .milliseconds(650))
+
+            let snapCfg = WKSnapshotConfiguration()
+            snapCfg.rect = NSRect(x: 0, y: 0, width: width, height: height)
+            let image = try await webView.takeSnapshot(configuration: snapCfg)
+            guard let tiff = image.tiffRepresentation,
+                  let rep = NSBitmapImageRep(data: tiff),
+                  let png = rep.representation(using: .png, properties: [:]) else {
+                XCTFail("Failed to encode WebKit PNG for \(filename)")
+                return
+            }
+            try png.write(to: outDir.appendingPathComponent(filename), options: .atomic)
+            win.orderOut(nil)
+        }
+
+        let encoder = JSONEncoder()
+        let liveAnsweringSnap = String(data: try encoder.encode(engine.makePublicSnapshot()), encoding: .utf8)!
+
+        // 6. Tablet Landscape Lectern (1180x820) — side-by-side clue monitor + live caption + massive studio plunger
+        try await snapshotWebHTML(
+            WebAssets.phoneControllerHTML(),
+            mockMessagesJSON: [
+                #"{"type":"joined","playerId":"\#(p3.id)"}"#,
+                #"{"type":"state","snapshot":\#(liveAnsweringSnap)}"#
+            ],
+            width: 1180,
+            height: 820,
+            to: "tablet-podium.png"
+        )
+
+        // 7. Mobile Host Couch Remote (390x844) — unlocked /host controls + revealed answer + Voice Board Studio
+        let hostBoardsJSON = #"{"type":"host_boards","boards":[{"id":"b1","title":"Opening Night Classic","source":"Bundled","clueCount":61},{"id":"b2","title":"90s Sci-Fi Trilogy — Game 1","source":"AI Series","clueCount":61}],"selectedBoardId":"b1","hasConfiguredLLM":true,"boardGenRunning":false}"#
+        let hostAnswerJSON = #"{"type":"host_answer","secretAnswer":"What is Ludwig van Beethoven?"}"#
+        try await snapshotWebHTML(
+            WebAssets.hostRemoteHTML(),
+            mockMessagesJSON: [
+                #"{"type":"host_authed"}"#,
+                hostBoardsJSON,
+                #"{"type":"state","snapshot":\#(liveAnsweringSnap)}"#,
+                hostAnswerJSON
+            ],
+            width: 390,
+            height: 844,
+            to: "mobile-host-remote.png"
+        )
+
+        // 8. Phone Portrait Podium Buzzer (390x844) — Buzzers OPEN with glowing green 3D plunger!
+        engine.selectClue(categoryIndex: 0, clueIndex: 1, byPlayerId: p1.id)
+        try await Task.sleep(for: .milliseconds(80))
+        engine.hostForceOpenBuzzers()
+        let openBuzzerSnap = String(data: try encoder.encode(engine.makePublicSnapshot()), encoding: .utf8)!
+        try await snapshotWebHTML(
+            WebAssets.phoneControllerHTML(),
+            mockMessagesJSON: [
+                #"{"type":"joined","playerId":"\#(p1.id)"}"#,
+                #"{"type":"state","snapshot":\#(openBuzzerSnap)}"#
+            ],
+            width: 390,
+            height: 844,
+            to: "mobile-buzzer.png"
         )
     }
 
