@@ -444,6 +444,10 @@ public final class LocalGameServer: ObservableObject {
                     self.broadcastHostBoardsState()
                 case "toggle_pause":
                     self.engine.togglePause()
+                case "resume_saved_game":
+                    self.engine.resumeSavedSession()
+                case "discard_saved_game":
+                    self.engine.discardSavedSession()
                 case "skip_intro":
                     self.engine.skipRoundIntro()
                 case "open_buzzers":

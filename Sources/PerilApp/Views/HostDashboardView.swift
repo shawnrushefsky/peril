@@ -685,6 +685,38 @@ public struct HostDashboardView: View {
 
     private var lobbyConsole: some View {
         VStack(alignment: .leading, spacing: 16) {
+            if let saved = engine.resumableSession {
+                StudioCard("Resume Interrupted Game", icon: "clock.arrow.circlepath", accent: gold) {
+                    HStack(spacing: 14) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(saved.board.title)
+                                .font(.headline.bold())
+                                .foregroundStyle(.white)
+                            Text(saved.shortSummary)
+                                .font(.caption.bold())
+                                .foregroundStyle(gold.opacity(0.95))
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text("Phones already open will automatically reconnect to their podiums with scores & board progress intact.")
+                                .font(.caption2)
+                                .foregroundStyle(softText.opacity(0.8))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer()
+                        Button("Discard") {
+                            engine.discardSavedSession()
+                        }
+                        .buttonStyle(StudioGlassButtonStyle(accent: crimson))
+                        Button {
+                            tvManager.openTVWindow(engine: engine)
+                            engine.resumeSavedSession()
+                        } label: {
+                            Label("Resume Game & Open TV", systemImage: "play.fill")
+                        }
+                        .buttonStyle(StudioGoldButtonStyle())
+                    }
+                }
+            }
+
             HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("TONIGHT'S GAME BOARD")

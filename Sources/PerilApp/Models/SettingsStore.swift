@@ -71,7 +71,7 @@ private struct PersistedSettings: Codable {
 @MainActor
 public final class SettingsStore: ObservableObject {
     private var isBootstrapping = true
-    private let persistToDisk: Bool
+    public let persistToDisk: Bool
 
     // MARK: - LLM Settings
     @Published public var llmProvider: LLMProviderKind { didSet { save() } }

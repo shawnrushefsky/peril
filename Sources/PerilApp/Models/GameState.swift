@@ -225,6 +225,54 @@ public struct PublicGameSnapshot: Codable, Sendable, Equatable {
     public let tournament: TournamentState?
     public let canRetryLastClue: Bool
     public let lastCompletedPlayerName: String?
+    public let resumableSessionSummary: String?
+}
+
+/// Persisted mid-game snapshot written to `saved_session.json` so restarting Peril.app
+/// lets the host seamlessly resume an interrupted game or multi-game tournament.
+public struct SavedGameSession: Codable, Sendable, Equatable {
+    public let savedAt: Date
+    public let board: GameBoard
+    public let phase: GamePhase
+    public let round: RoundKind
+    public let activeSingleCategories: [TriviaCategory]
+    public let activeDoubleCategories: [TriviaCategory]
+    public let players: [Player]
+    public let selectingPlayerId: String?
+    public let lastCategoryIndex: Int?
+    public let roundIntroCategoryIndex: Int
+    public let finalContext: FinalPerilContext?
+    public let tournament: TournamentState?
+    public let streakByPlayerId: [String: Int]
+    public let hostToken: String
+
+    public var remainingCluesInRound: Int {
+        switch round {
+        case .single:
+            return activeSingleCategories.flatMap(\.clues).filter { !$0.isUsed }.count
+        case .double:
+            return activeDoubleCategories.flatMap(\.clues).filter { !$0.isUsed }.count
+        case .final:
+            return phase == .gameOver ? 0 : 1
+        }
+    }
+
+    public var shortSummary: String {
+        let playerSummary = players.map { p in
+            let money = p.score < 0 ? "-$\(abs(p.score))" : "$\(p.score)"
+            return "\(p.name) \(money)"
+        }.joined(separator: " • ")
+        let roundLabel: String
+        if let t = tournament {
+            roundLabel = "Game \(t.currentGameNumber)/\(t.totalGames) • \(round.displayTitle)"
+        } else {
+            roundLabel = round.displayTitle
+        }
+        if round == .final {
+            return "\(board.title) (\(roundLabel)) — \(playerSummary)"
+        }
+        return "\(board.title) (\(roundLabel), \(remainingCluesInRound) clues left) — \(playerSummary)"
+    }
 }
 
 // MARK: - Client -> Server WebSocket Messages

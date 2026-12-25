@@ -29,6 +29,7 @@ public final class GameEngine: ObservableObject {
     @Published public private(set) var warmUpStatus: String = ""
     @Published public private(set) var warmUpProgress: Double = 0.0
     @Published public private(set) var isPaused: Bool = false
+    @Published public private(set) var resumableSession: SavedGameSession?
     @Published public private(set) var eventLog: [String] = []
 
     // Network URLs populated by LocalGameServer
@@ -63,6 +64,7 @@ public final class GameEngine: ObservableObject {
     private var pausedRemainingMs: Int64?
     private var prePauseBannerText: String?
     private var pausedDuringFinalClueRead: Bool = false
+    private let savedSessionURL: URL?
     private var prefetchedDoubleAhead = false
     private var prefetchedFinalAhead = false
     private var latestClipIdForWeb: String?
@@ -79,7 +81,8 @@ public final class GameEngine: ObservableObject {
         clueMedia: ClueMediaService = ClueMediaService(),
         judgeService: JudgeService = JudgeService(),
         sttService: STTService = STTService(),
-        voiceCommandParser: VoiceCommandParser = VoiceCommandParser()
+        voiceCommandParser: VoiceCommandParser = VoiceCommandParser(),
+        savedSessionURL: URL? = nil
     ) {
         self.settings = settings
         self.selectedBoard = initialBoard
@@ -89,7 +92,13 @@ public final class GameEngine: ObservableObject {
         self.judgeService = judgeService
         self.sttService = sttService
         self.voiceCommandParser = voiceCommandParser
-        self.hostToken = Self.generateHostToken()
+        let resolvedSessionURL = savedSessionURL
+            ?? (settings.persistToDisk ? settings.appSupportDirectory.appendingPathComponent("saved_session.json") : nil)
+        self.savedSessionURL = resolvedSessionURL
+        let loadedSession = Self.loadSavedSession(from: resolvedSessionURL)
+        self.resumableSession = loadedSession
+        // Reuse saved hostToken on launch so an already-open phone Host Remote stays paired across restarts!
+        self.hostToken = loadedSession?.hostToken ?? Self.generateHostToken()
         self.activeSingleCategories = initialBoard.singleRound
         self.activeDoubleCategories = initialBoard.doubleRound
         syncAudioSettings(autoStartLobby: false)
@@ -419,6 +428,7 @@ public final class GameEngine: ObservableObject {
     public func resetToLobby(keepPlayers: Bool = true) {
         cancelTimersAndSpeech()
         clearPauseState()
+        clearSavedSession()
         hostAudio.cancelPrefetch()
         prefetchedDoubleAhead = false
         prefetchedFinalAhead = false
@@ -465,6 +475,7 @@ public final class GameEngine: ObservableObject {
         }
         cancelTimersAndSpeech()
         clearPauseState()
+        resumableSession = nil
         sfx.stopLobbyMusic()
         syncAudioSettings()
         activeSingleCategories = resetUsage(selectedBoard.singleRound)
@@ -968,6 +979,174 @@ public final class GameEngine: ObservableObject {
             }
 
         case .board, .dailyDoubleWager, .finalCategoryWager, .finalReveal, .judging, .lobby, .gameOver:
+            broadcast()
+        }
+    }
+
+    // MARK: - Restart & Resume Saved Game Persistence
+
+    private static func loadSavedSession(from url: URL?) -> SavedGameSession? {
+        guard let url, let data = try? Data(contentsOf: url) else { return nil }
+        guard let session = try? JSONDecoder().decode(SavedGameSession.self, from: data) else { return nil }
+        // Ignore stale sessions older than 7 days or without players
+        guard !session.players.isEmpty, Date().timeIntervalSince(session.savedAt) < 7 * 86400 else {
+            try? FileManager.default.removeItem(at: url)
+            return nil
+        }
+        return session
+    }
+
+    private func clearSavedSession() {
+        resumableSession = nil
+        if let url = savedSessionURL {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    private func persistSessionSnapshotIfNeeded() {
+        guard let url = savedSessionURL else { return }
+
+        // Don't overwrite a pending resumable session while still sitting in the lobby before resuming/starting
+        if phase == .lobby { return }
+        if isWarmingUpShow { return }
+
+        // Once a single game or the final game of a tournament finishes cleanly, clear the saved session
+        if phase == .gameOver {
+            let unfinishedTournament = (tournament != nil && tournament?.isComplete == false)
+            if !unfinishedTournament {
+                clearSavedSession()
+                return
+            }
+        }
+
+        // If an unfinished clue is active (not yet resolved), un-mark it in the persisted board copy
+        // so resuming after a crash/restart lets players play that tile cleanly instead of losing it.
+        var savedSingle = activeSingleCategories
+        var savedDouble = activeDoubleCategories
+        let unfinishedCluePhases: Set<GamePhase> = [
+            .dailyDoubleIntro, .dailyDoubleWager, .clueReading, .reboundPause, .buzzersOpen, .playerAnswering, .judging
+        ]
+        if unfinishedCluePhases.contains(phase), let ctx = activeClue {
+            if round == .single, savedSingle.indices.contains(ctx.categoryIndex),
+               savedSingle[ctx.categoryIndex].clues.indices.contains(ctx.clueIndex) {
+                savedSingle[ctx.categoryIndex].clues[ctx.clueIndex].isUsed = false
+            } else if round == .double, savedDouble.indices.contains(ctx.categoryIndex),
+                      savedDouble[ctx.categoryIndex].clues.indices.contains(ctx.clueIndex) {
+                savedDouble[ctx.categoryIndex].clues[ctx.clueIndex].isUsed = false
+            }
+        }
+
+        let snapshot = SavedGameSession(
+            savedAt: Date(),
+            board: selectedBoard,
+            phase: phase,
+            round: round,
+            activeSingleCategories: savedSingle,
+            activeDoubleCategories: savedDouble,
+            players: players,
+            selectingPlayerId: selectingPlayerId,
+            lastCategoryIndex: lastCategoryIndex,
+            roundIntroCategoryIndex: roundIntroCategoryIndex,
+            finalContext: finalContext,
+            tournament: tournament,
+            streakByPlayerId: streakByPlayerId,
+            hostToken: hostToken
+        )
+
+        if let data = try? JSONEncoder().encode(snapshot) {
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    /// Discards any saved interrupted game on disk and hides the Resume banner.
+    public func discardSavedSession() {
+        clearSavedSession()
+        log("Discarded saved game session.")
+        broadcast()
+    }
+
+    /// Restores the saved mid-game session after an app restart with all scores, used tiles,
+    /// player profiles, tournament standings, and board control intact.
+    public func resumeSavedSession() {
+        guard let saved = resumableSession else { return }
+        cancelTimersAndSpeech()
+        clearPauseState()
+        sfx.stopLobbyMusic()
+        sfx.stopThinkingMusic()
+
+        // Keep any players whose phones already auto-reconnected in the lobby marked connected
+        let alreadyConnectedIds = Set(players.filter(\.isConnected).map(\.id))
+        let alreadyConnectedNames = Set(players.filter(\.isConnected).map { $0.name.lowercased() })
+
+        resumableSession = nil
+        selectedBoard = saved.board
+        round = saved.round
+        activeSingleCategories = saved.activeSingleCategories
+        activeDoubleCategories = saved.activeDoubleCategories
+        players = saved.players.map { p in
+            var copy = p
+            copy.isConnected = alreadyConnectedIds.contains(p.id) || alreadyConnectedNames.contains(p.name.lowercased())
+            return copy
+        }
+        selectingPlayerId = saved.selectingPlayerId ?? players.first?.id
+        lastCategoryIndex = saved.lastCategoryIndex
+        roundIntroCategoryIndex = saved.roundIntroCategoryIndex
+        activeClue = nil
+        lastCompletedClue = nil
+        highlightedCategoryIndex = nil
+        highlightedClueIndex = nil
+        buzzerLockoutUntilEpochMs = [:]
+        streakByPlayerId = saved.streakByPlayerId
+        tournament = saved.tournament
+        finalContext = saved.finalContext
+        hostToken = saved.hostToken
+        prefetchedDoubleAhead = (saved.round != .single)
+        prefetchedFinalAhead = (saved.round == .final)
+
+        switch saved.phase {
+        case .finalCategoryWager:
+            phase = .finalCategoryWager
+            hostBannerText = "Resumed Final Peril — lock in your wagers!"
+            log("Resumed saved Final Peril wager phase: \(saved.board.title)")
+            broadcast()
+
+        case .finalClueAnswering:
+            phase = .finalClueAnswering
+            if var fc = finalContext {
+                fc.answerDeadlineEpochMs = nil
+                finalContext = fc
+            }
+            // Start Final Peril clue answering paused so the host taps Resume once everyone's ready!
+            isPaused = true
+            pausedRemainingMs = Int64(settings.finalPerilSeconds * 1000)
+            pausedDuringFinalClueRead = false
+            prePauseBannerText = "FINAL PERIL — Submit your response."
+            hostBannerText = "⏸ Resumed Final Peril — press Resume when everyone's ready for the clock."
+            log("Resumed saved Final Peril clue (paused): \(saved.board.title)")
+            broadcast()
+
+        case .finalReveal:
+            phase = .finalReveal
+            hostBannerText = "Resumed Final Peril reveal — click Reveal Next Player to continue."
+            log("Resumed saved Final Peril reveal: \(saved.board.title)")
+            broadcast()
+
+        case .gameOver:
+            phase = .gameOver
+            hostBannerText = "Resumed tournament standings — ready for the next game!"
+            log("Resumed saved tournament standings: \(saved.board.title)")
+            broadcast()
+
+        default:
+            // Any Single/Double board, intro, or interrupted mid-clue phase restores cleanly to the live board
+            // (with any unfinished clue restored as available on the board).
+            let selectorName = player(id: selectingPlayerId)?.name ?? "Player 1"
+            phase = .board
+            hostBannerText = "Resumed \(saved.board.title) — \(selectorName), pick a category!"
+            log("Resumed saved game: \(saved.board.title) (\(saved.round.displayTitle), \(saved.remainingCluesInRound) clues left)")
+            prefetchLikelyNextClues()
+            clueMedia.prefetch(categories: currentCategories, elevenLabsAPIKey: settings.elevenLabsAPIKey)
             broadcast()
         }
     }
@@ -2837,7 +3016,8 @@ public final class GameEngine: ObservableObject {
             voiceRetryNonce: voiceRetryNonce,
             tournament: tournament,
             canRetryLastClue: (activeClue?.activeBuzzerPlayerId != nil || activeClue?.lastAnsweredPlayerId != nil || lastCompletedClue?.lastAnsweredPlayerId != nil),
-            lastCompletedPlayerName: player(id: activeClue?.lastAnsweredPlayerId ?? activeClue?.activeBuzzerPlayerId ?? lastCompletedClue?.lastAnsweredPlayerId)?.name
+            lastCompletedPlayerName: player(id: activeClue?.lastAnsweredPlayerId ?? activeClue?.activeBuzzerPlayerId ?? lastCompletedClue?.lastAnsweredPlayerId)?.name,
+            resumableSessionSummary: (phase == .lobby) ? resumableSession?.shortSummary : nil
         )
     }
 
@@ -2867,6 +3047,7 @@ public final class GameEngine: ObservableObject {
     }
 
     public func broadcast(sfx: String? = nil, audioURL: String? = nil) {
+        persistSessionSnapshotIfNeeded()
         onBroadcastState?(makePublicSnapshot(), sfx, audioURL)
     }
 

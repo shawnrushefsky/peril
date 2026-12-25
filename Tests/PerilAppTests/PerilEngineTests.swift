@@ -2400,4 +2400,68 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertTrue(WebAssets.tvBoardHTML().contains("state.isPaused"))
         XCTAssertTrue(WebAssets.hostRemoteHTML().contains("toggle_pause"))
     }
+
+    @MainActor
+    func testRestartAndResumeSavedGameSessionAcrossAppRelaunch() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("peril-session-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let sessionURL = tmpDir.appendingPathComponent("saved_session.json")
+
+        let settings = SettingsStore(persistToDisk: false)
+        settings.hostVoiceEnabled = false
+        settings.soundEffectsEnabled = false
+
+        // 1. Start a game, score points, consume a tile, and open an unfinished second tile (simulating crash mid-clue)
+        let engine1 = GameEngine(
+            settings: settings,
+            initialBoard: BundledBoards.openingNightBoard(),
+            sfx: SoundEffectsEngine(customSoundsDirectory: nil),
+            savedSessionURL: sessionURL
+        )
+        let originalToken = engine1.hostToken
+        let p1 = try engine1.registerOrReconnectPlayer(existingId: nil, name: "Siobhan", colorHex: "#00D2FF", signatureDataURL: nil, spokenName: "Shuh-vawn").get()
+        let p2 = try engine1.registerOrReconnectPlayer(existingId: nil, name: "Bob", colorHex: "#FF5A7E", signatureDataURL: nil).get()
+        engine1.startGame()
+        engine1.skipRoundIntro()
+        engine1.hostAdjustScore(playerId: p1.id, delta: 1200)
+        engine1.hostAdjustScore(playerId: p2.id, delta: -400)
+        engine1.hostGiveBoardControl(toPlayerId: p2.id)
+
+        // Complete clue (0, 0) via select + return to board, then open clue (0, 1) without finishing it
+        engine1.selectClue(categoryIndex: 0, clueIndex: 0, byPlayerId: p2.id)
+        engine1.hostReturnToBoard()
+        engine1.selectClue(categoryIndex: 0, clueIndex: 1, byPlayerId: p2.id)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sessionURL.path))
+
+        // 2. Simulate full app restart by instantiating a brand new GameEngine pointing at the same session file
+        let engine2 = GameEngine(
+            settings: settings,
+            initialBoard: BundledBoards.openingNightBoard(),
+            sfx: SoundEffectsEngine(customSoundsDirectory: nil),
+            savedSessionURL: sessionURL
+        )
+        XCTAssertEqual(engine2.phase, .lobby)
+        XCTAssertNotNil(engine2.resumableSession)
+        XCTAssertEqual(engine2.hostToken, originalToken, "Host Remote token should persist across restart")
+        XCTAssertNotNil(engine2.makePublicSnapshot().resumableSessionSummary)
+
+        // 3. Resume saved game: scores, spokenName, board control, used tile (0,0), and restored unfinished tile (0,1)
+        engine2.resumeSavedSession()
+        XCTAssertEqual(engine2.phase, .board)
+        XCTAssertNil(engine2.resumableSession)
+        XCTAssertEqual(engine2.players.count, 2)
+        XCTAssertEqual(engine2.player(id: p1.id)?.score, 1200)
+        XCTAssertEqual(engine2.player(id: p1.id)?.spokenName, "Shuh-vawn")
+        XCTAssertEqual(engine2.player(id: p2.id)?.score, -400)
+        XCTAssertEqual(engine2.selectingPlayerId, p2.id)
+        XCTAssertTrue(engine2.activeSingleCategories[0].clues[0].isUsed, "Completed clue stays used")
+        XCTAssertFalse(engine2.activeSingleCategories[0].clues[1].isUsed, "Unfinished mid-clue tile is restored cleanly")
+
+        // 4. Explicit reset to lobby clears the saved session file
+        engine2.resetToLobby(keepPlayers: true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sessionURL.path))
+        XCTAssertTrue(WebAssets.hostRemoteHTML().contains("resume_saved_game"))
+    }
 }

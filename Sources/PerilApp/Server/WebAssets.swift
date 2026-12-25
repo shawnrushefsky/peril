@@ -3410,7 +3410,20 @@ public enum WebAssets {
             // Primary contextual controls
             let heroHTML = '';
             if (phase === 'lobby') {
+              const resumeBlock = state.resumableSessionSummary
+                ? `
+                  <div style="margin-bottom:10px;padding:10px;border-radius:12px;background:rgba(255,204,0,0.12);border:1px solid rgba(255,204,0,0.45);">
+                    <div class="subtle" style="color:var(--gold);font-weight:900;margin-bottom:4px;">↩ Interrupted Game Available</div>
+                    <div class="subtle" style="color:#fff;margin-bottom:8px;">${esc(state.resumableSessionSummary)}</div>
+                    <div class="grid2">
+                      <button class="btn btn-gold btn-sm" data-act="resume_saved_game">▶ Resume Game</button>
+                      <button class="btn btn-glass btn-sm" data-act="discard_saved_game">Discard</button>
+                    </div>
+                  </div>
+                `
+                : '';
               heroHTML = `
+                ${resumeBlock}
                 <button class="btn btn-gold" data-act="start_game" ${state.players.length === 0 ? 'disabled' : ''}>▶ Start Game (${state.players.length} Player${state.players.length === 1 ? '' : 's'})</button>
                 <div style="height:8px;"></div>
                 <button class="btn btn-glass btn-sm" data-act="toggle_lobby_music">🎵 Toggle Lobby Music</button>
