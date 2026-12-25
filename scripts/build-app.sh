@@ -23,9 +23,15 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 cp "$BIN_PATH" "$MACOS_DIR/Peril"
 chmod +x "$MACOS_DIR/Peril"
 
-# Bundle pre-translated offline trivia bank & any SwiftPM resource bundles
+# Bundle pre-translated offline trivia bank, app icon, & any SwiftPM resource bundles
 if [[ -f "$ROOT_DIR/Sources/PerilApp/Resources/bundled_trivia_bank.json" ]]; then
   cp "$ROOT_DIR/Sources/PerilApp/Resources/bundled_trivia_bank.json" "$RESOURCES_DIR/bundled_trivia_bank.json"
+fi
+if [[ -f "$ROOT_DIR/Sources/PerilApp/Resources/AppIcon.icns" ]]; then
+  cp "$ROOT_DIR/Sources/PerilApp/Resources/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
+fi
+if [[ -f "$ROOT_DIR/Sources/PerilApp/Resources/app_icon_180.png" ]]; then
+  cp "$ROOT_DIR/Sources/PerilApp/Resources/app_icon_180.png" "$RESOURCES_DIR/app_icon_180.png"
 fi
 for b in "$ROOT_DIR"/.build/release/*.bundle; do
   if [[ -d "$b" ]]; then
@@ -50,6 +56,8 @@ cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
     <string>Peril</string>
     <key>CFBundleDisplayName</key>
     <string>PERIL!</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

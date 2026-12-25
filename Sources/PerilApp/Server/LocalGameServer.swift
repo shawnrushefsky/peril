@@ -268,6 +268,20 @@ public final class LocalGameServer: ObservableObject {
             conn.sendHTTPResponse(contentType: "application/json", body: Data("{\"ok\":true,\"app\":\"Peril\"}".utf8))
             return
         }
+        if path == "/icon.png" || path == "/apple-touch-icon.png" || path == "/favicon.ico" {
+            let iconURL = Bundle.main.url(forResource: "app_icon_180", withExtension: "png")
+                ?? Bundle.module.url(forResource: "app_icon_180", withExtension: "png")
+            if let url = iconURL, let data = try? Data(contentsOf: url) {
+                conn.sendHTTPResponse(
+                    contentType: "image/png",
+                    body: data,
+                    extraHeaders: ["Cache-Control": "public, max-age=86400"]
+                )
+            } else {
+                conn.sendHTTPResponse(status: "404 Not Found", contentType: "text/plain", body: Data("Icon not found".utf8))
+            }
+            return
+        }
         if path == "/qr.png" {
             Task { @MainActor in
                 let target = self.engine.joinURL
