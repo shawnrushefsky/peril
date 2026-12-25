@@ -1933,5 +1933,46 @@ final class PerilEngineTests: XCTestCase {
         try pyCheck.run()
         pyCheck.waitUntilExit()
         XCTAssertEqual(pyCheck.terminationStatus, 0, "Embedded kokoro_server.py must pass Python syntax compilation")
+
+        // 6. Kokoro primary model uses compact FP16 weights (~169 MB) for fast download
+        XCTAssertTrue(KokoroRuntimeManager.modelPrimaryURL.absoluteString.hasSuffix("kokoro-v1.0.fp16.onnx"))
+    }
+
+    func testLocalModelDownloadURLsMatchingAndSelectiveTidbitPrompt() throws {
+        // 1. Ollama & LM Studio download/status/load URL normalization
+        XCTAssertEqual(
+            try LLMClient.resolveOllamaPullURL(from: "http://127.0.0.1:11434/v1").absoluteString,
+            "http://127.0.0.1:11434/api/pull"
+        )
+        XCTAssertEqual(
+            try LLMClient.resolveLMStudioDownloadURL(from: "http://127.0.0.1:1234/v1").absoluteString,
+            "http://127.0.0.1:1234/api/v1/models/download"
+        )
+        XCTAssertEqual(
+            try LLMClient.resolveLMStudioDownloadStatusURL(from: "http://127.0.0.1:1234/v1", jobId: "job_123").absoluteString,
+            "http://127.0.0.1:1234/api/v1/models/download/status/job_123"
+        )
+        XCTAssertEqual(
+            try LLMClient.resolveLMStudioLoadURL(from: "http://127.0.0.1:1234/v1").absoluteString,
+            "http://127.0.0.1:1234/api/v1/models/load"
+        )
+
+        // 2. Installed model matching (exact, implicit :latest, and org/slug)
+        let installed = ["qwen3.5:9b", "llama3:latest", "lmstudio-community/qwen3.5-9b-mlx"]
+        XCTAssertTrue(LLMClient.isLocalModelInstalled("qwen3.5:9b", in: installed))
+        XCTAssertTrue(LLMClient.isLocalModelInstalled("llama3", in: installed))
+        XCTAssertTrue(LLMClient.isLocalModelInstalled("qwen3.5-9b-mlx", in: installed))
+        XCTAssertFalse(LLMClient.isLocalModelInstalled("qwen4:35b-a3b", in: installed))
+
+        // 3. Judge system prompt encourages brisk default rulings and selective tidbits (not every clue)
+        let judge = JudgeService()
+        let prompt = judge.buildJudgeSystemPrompt(
+            hostProfile: HostProfile(),
+            phrasingRule: "Accept declarative or question form.",
+            matchContext: JudgeMatchContext(),
+            includeTranscriptField: false
+        )
+        XCTAssertTrue(prompt.contains("do NOT force a routine factoid"))
+        XCTAssertTrue(prompt.contains("ONLY weave in a brief extra trivia tidbit"))
     }
 }

@@ -62,6 +62,34 @@ public struct LLMConfig: Sendable {
     }
 }
 
+/// Live progress updates emitted while pulling a missing local model in Ollama or LM Studio.
+public struct LocalModelDownloadProgress: Sendable, Equatable {
+    public let status: String
+    public let fraction: Double?
+    public let downloadedBytes: Int64?
+    public let totalBytes: Int64?
+
+    public init(status: String, fraction: Double? = nil, downloadedBytes: Int64? = nil, totalBytes: Int64? = nil) {
+        self.status = status
+        self.fraction = fraction
+        self.downloadedBytes = downloadedBytes
+        self.totalBytes = totalBytes
+    }
+
+    public var formattedDetail: String {
+        if let done = downloadedBytes, let total = totalBytes, total > 0 {
+            let doneStr = ByteCountFormatter.string(fromByteCount: done, countStyle: .file)
+            let totalStr = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+            let pct = Int((min(1.0, max(0.0, Double(done) / Double(total))) * 100.0).rounded())
+            return "\(status) — \(doneStr) / \(totalStr) (\(pct)%)"
+        }
+        if let frac = fraction {
+            return "\(status) (\(Int((min(1.0, max(0.0, frac)) * 100.0).rounded()))%)"
+        }
+        return status
+    }
+}
+
 /// Reads local Baseten Truss CLI credentials from `~/.trussrc` (written by `truss login --browser` / `baseten auth login`).
 public struct BasetenTrussCredential: Sendable, Equatable {
     public let profileName: String
@@ -494,9 +522,12 @@ public final class LLMClient: Sendable {
         return url
     }
 
-    /// Normalizes an Ollama host URL (e.g. `http://127.0.0.1:11434` or `http://localhost:11434/v1`) into `/api/tags`.
-    public static func resolveOllamaTagsURL(from raw: String) throws -> URL {
+    /// Normalizes a local Ollama / LM Studio base URL to its scheme+host+port root (without `/v1` or `/chat/completions`).
+    public static func resolveLocalServerRootURL(from raw: String) throws -> String {
         var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !trimmed.isEmpty else {
+            throw LLMError.invalidResponse("Local server URL is empty.")
+        }
         if trimmed.hasSuffix("/v1/chat/completions") {
             trimmed = String(trimmed.dropLast("/v1/chat/completions".count))
         } else if trimmed.hasSuffix("/v1") {
@@ -505,10 +536,302 @@ public final class LLMClient: Sendable {
         if !trimmed.hasPrefix("http://") && !trimmed.hasPrefix("https://") {
             trimmed = "http://\(trimmed)"
         }
-        guard let url = URL(string: "\(trimmed)/api/tags") else {
-            throw LLMError.invalidResponse("Invalid Ollama URL: \(trimmed)")
+        return trimmed
+    }
+
+    /// Normalizes an Ollama host URL (e.g. `http://127.0.0.1:11434` or `http://localhost:11434/v1`) into `/api/tags`.
+    public static func resolveOllamaTagsURL(from raw: String) throws -> URL {
+        let root = try resolveLocalServerRootURL(from: raw)
+        guard let url = URL(string: "\(root)/api/tags") else {
+            throw LLMError.invalidResponse("Invalid Ollama URL: \(root)")
         }
         return url
+    }
+
+    /// Normalizes an Ollama host URL into `POST /api/pull`.
+    public static func resolveOllamaPullURL(from raw: String) throws -> URL {
+        let root = try resolveLocalServerRootURL(from: raw)
+        guard let url = URL(string: "\(root)/api/pull") else {
+            throw LLMError.invalidResponse("Invalid Ollama pull URL: \(root)")
+        }
+        return url
+    }
+
+    /// Normalizes an LM Studio host URL into `POST /api/v1/models/download`.
+    public static func resolveLMStudioDownloadURL(from raw: String) throws -> URL {
+        let root = try resolveLocalServerRootURL(from: raw)
+        guard let url = URL(string: "\(root)/api/v1/models/download") else {
+            throw LLMError.invalidResponse("Invalid LM Studio download URL: \(root)")
+        }
+        return url
+    }
+
+    /// Normalizes an LM Studio host URL into `GET /api/v1/models/download/status/<jobId>`.
+    public static func resolveLMStudioDownloadStatusURL(from raw: String, jobId: String) throws -> URL {
+        let root = try resolveLocalServerRootURL(from: raw)
+        let encoded = jobId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? jobId
+        guard let url = URL(string: "\(root)/api/v1/models/download/status/\(encoded)") else {
+            throw LLMError.invalidResponse("Invalid LM Studio download status URL: \(root)")
+        }
+        return url
+    }
+
+    /// Normalizes an LM Studio host URL into `POST /api/v1/models/load`.
+    public static func resolveLMStudioLoadURL(from raw: String) throws -> URL {
+        let root = try resolveLocalServerRootURL(from: raw)
+        guard let url = URL(string: "\(root)/api/v1/models/load") else {
+            throw LLMError.invalidResponse("Invalid LM Studio load URL: \(root)")
+        }
+        return url
+    }
+
+    /// Checks whether a requested local model ID is already installed in Ollama / LM Studio.
+    public static func isLocalModelInstalled(_ requested: String, in installed: [String]) -> Bool {
+        let clean = requested.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !clean.isEmpty, clean != "local-model" else { return !installed.isEmpty }
+        for item in installed {
+            let candidate = item.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if candidate == clean { return true }
+            if !clean.contains(":"), candidate == "\(clean):latest" { return true }
+            if clean.hasSuffix(":latest"), String(clean.dropLast(":latest".count)) == candidate { return true }
+            // LM Studio often prefixes repo orgs (e.g. `lmstudio-community/qwen3.5-9b` or `qwen/qwen3.5-9b`)
+            if let lastSegment = candidate.split(separator: "/").last,
+               String(lastSegment) == clean || candidate.contains(clean) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Kicks off and monitors a local model download in Ollama (`POST /api/pull`) or LM Studio
+    /// (`POST /api/v1/models/download` + status polling + auto-load, with `lms get` CLI fallback).
+    public func pullLocalModel(
+        provider: LLMProviderKind,
+        baseURL: String,
+        model: String,
+        onProgress: @escaping @Sendable (LocalModelDownloadProgress) -> Void
+    ) async throws {
+        let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanModel.isEmpty else {
+            throw LLMError.invalidResponse("Enter a model name to download first.")
+        }
+
+        switch provider {
+        case .ollama:
+            try await pullOllamaModel(baseURL: baseURL, model: cleanModel, onProgress: onProgress)
+        case .lmStudio:
+            try await pullLMStudioModel(baseURL: baseURL, model: cleanModel, onProgress: onProgress)
+        default:
+            throw LLMError.invalidResponse("Automatic model downloads apply to local Ollama and LM Studio servers.")
+        }
+    }
+
+    private func pullOllamaModel(
+        baseURL: String,
+        model: String,
+        onProgress: @escaping @Sendable (LocalModelDownloadProgress) -> Void
+    ) async throws {
+        let url = try Self.resolveOllamaPullURL(from: baseURL)
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "name": model,
+            "stream": true
+        ])
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 120
+        cfg.timeoutIntervalForResource = 3600
+        let pullSession = URLSession(configuration: cfg)
+        defer { pullSession.invalidateAndCancel() }
+
+        onProgress(LocalModelDownloadProgress(status: "Requesting Ollama pull for \(model)..."))
+        let (bytes, response) = try await pullSession.bytes(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw LLMError.invalidResponse("No HTTP response from Ollama at \(baseURL).")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            var errBody = ""
+            for try await line in bytes.lines {
+                errBody += line
+                if errBody.count > 400 { break }
+            }
+            throw LLMError.httpError(http.statusCode, errBody.isEmpty ? "Ollama pull failed for \(model)" : errBody)
+        }
+
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  let data = trimmed.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                continue
+            }
+            if let err = obj["error"] as? String, !err.isEmpty {
+                throw LLMError.invalidResponse("Ollama pull error: \(err)")
+            }
+            let status = (obj["status"] as? String) ?? "Downloading \(model)"
+            let completed = (obj["completed"] as? NSNumber)?.int64Value
+            let total = (obj["total"] as? NSNumber)?.int64Value
+            let fraction: Double?
+            if let c = completed, let t = total, t > 0 {
+                fraction = min(1.0, max(0.0, Double(c) / Double(t)))
+            } else if status.lowercased() == "success" {
+                fraction = 1.0
+            } else {
+                fraction = nil
+            }
+            onProgress(LocalModelDownloadProgress(
+                status: status,
+                fraction: fraction,
+                downloadedBytes: completed,
+                totalBytes: total
+            ))
+        }
+    }
+
+    private func pullLMStudioModel(
+        baseURL: String,
+        model: String,
+        onProgress: @escaping @Sendable (LocalModelDownloadProgress) -> Void
+    ) async throws {
+        let downloadURL = try Self.resolveLMStudioDownloadURL(from: baseURL)
+        var req = URLRequest(url: downloadURL)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["model": model])
+        req.timeoutInterval = 30
+
+        onProgress(LocalModelDownloadProgress(status: "Requesting LM Studio download for \(model)..."))
+        let (data, resp) = try await performLocalAwareRequest(req, provider: .lmStudio, baseURL: baseURL)
+        guard let http = resp as? HTTPURLResponse else {
+            throw LLMError.invalidResponse("No HTTP response from LM Studio at \(baseURL).")
+        }
+
+        // Older LM Studio (<0.4.0) doesn't expose `/api/v1/models/download` — fall back to `lms get` CLI if available!
+        if http.statusCode == 404 || http.statusCode == 405 || http.statusCode == 501 {
+            if let lmsBin = Self.findLMStudioCLI() {
+                try await pullViaLMStudioCLI(lmsPath: lmsBin, model: model, onProgress: onProgress)
+                return
+            }
+            throw LLMError.invalidResponse("This version of LM Studio doesn't expose `/api/v1/models/download` and the `lms` CLI wasn't found. Update LM Studio (0.4+) or download \(model) in LM Studio's Discover tab.")
+        }
+
+        guard (200..<300).contains(http.statusCode) else {
+            let body = String(data: data, encoding: .utf8) ?? ""
+            throw LLMError.httpError(http.statusCode, body.isEmpty ? "LM Studio download request failed for \(model)" : body)
+        }
+
+        let json = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        let initialStatus = (json["status"] as? String)?.lowercased() ?? ""
+        let jobId = json["job_id"] as? String
+
+        if initialStatus == "failed" {
+            let errMsg = (json["error"] as? String) ?? "LM Studio could not download \(model)."
+            throw LLMError.invalidResponse(errMsg)
+        }
+
+        if initialStatus != "already_downloaded" && initialStatus != "completed", let jobId, !jobId.isEmpty {
+            let statusURL = try Self.resolveLMStudioDownloadStatusURL(from: baseURL, jobId: jobId)
+            onProgress(LocalModelDownloadProgress(status: "Downloading \(model) in LM Studio..."))
+
+            while true {
+                try Task.checkCancellation()
+                try await Task.sleep(nanoseconds: 750_000_000)
+
+                var pollReq = URLRequest(url: statusURL)
+                pollReq.httpMethod = "GET"
+                pollReq.timeoutInterval = 15
+                let (pollData, pollResp) = try await session.data(for: pollReq)
+                guard let pollHTTP = pollResp as? HTTPURLResponse, (200..<300).contains(pollHTTP.statusCode),
+                      let statusObj = try? JSONSerialization.jsonObject(with: pollData) as? [String: Any] else {
+                    continue
+                }
+
+                let state = (statusObj["status"] as? String)?.lowercased() ?? "downloading"
+                let done = (statusObj["downloaded_bytes"] as? NSNumber)?.int64Value
+                let total = (statusObj["total_size_bytes"] as? NSNumber)?.int64Value
+                let frac: Double? = (done != nil && total != nil && total! > 0)
+                    ? min(1.0, max(0.0, Double(done!) / Double(total!)))
+                    : nil
+
+                if state == "completed" || state == "already_downloaded" {
+                    onProgress(LocalModelDownloadProgress(status: "Downloaded \(model)", fraction: 1.0, downloadedBytes: done, totalBytes: total))
+                    break
+                } else if state == "failed" || state == "cancelled" {
+                    let msg = (statusObj["error"] as? String) ?? "LM Studio download \(state) for \(model)."
+                    throw LLMError.invalidResponse(msg)
+                } else {
+                    onProgress(LocalModelDownloadProgress(status: "Downloading \(model)", fraction: frac, downloadedBytes: done, totalBytes: total))
+                }
+            }
+        }
+
+        // Best-effort load so LM Studio immediately has the model ready for chat completions
+        if let loadURL = try? Self.resolveLMStudioLoadURL(from: baseURL) {
+            onProgress(LocalModelDownloadProgress(status: "Loading \(model) in LM Studio...", fraction: 0.98))
+            var loadReq = URLRequest(url: loadURL)
+            loadReq.httpMethod = "POST"
+            loadReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            loadReq.httpBody = try? JSONSerialization.data(withJSONObject: ["model": model])
+            loadReq.timeoutInterval = 60
+            _ = try? await session.data(for: loadReq)
+        }
+        onProgress(LocalModelDownloadProgress(status: "\(model) is ready in LM Studio!", fraction: 1.0))
+    }
+
+    public static func findLMStudioCLI(homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser) -> String? {
+        let localLMS = homeDirectory.appendingPathComponent(".lmstudio/bin/lms").path
+        if FileManager.default.isExecutableFile(atPath: localLMS) {
+            return localLMS
+        }
+        return BasetenCLIService.findBinary(named: "lms", homeDirectory: homeDirectory)
+    }
+
+    private func pullViaLMStudioCLI(
+        lmsPath: String,
+        model: String,
+        onProgress: @escaping @Sendable (LocalModelDownloadProgress) -> Void
+    ) async throws {
+        onProgress(LocalModelDownloadProgress(status: "Running `lms get \(model)`..."))
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: lmsPath)
+        proc.arguments = ["get", model, "--yes"]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = pipe
+        pipe.fileHandleForReading.readabilityHandler = { handle in
+            let data = handle.availableData
+            guard !data.isEmpty, let chunk = String(data: data, encoding: .utf8) else { return }
+            let line = chunk.components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .last(where: { !$0.isEmpty })
+            if let line {
+                onProgress(LocalModelDownloadProgress(status: line))
+            }
+        }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                proc.terminationHandler = { p in
+                    pipe.fileHandleForReading.readabilityHandler = nil
+                    if p.terminationStatus == 0 {
+                        cont.resume()
+                    } else {
+                        cont.resume(throwing: LLMError.invalidResponse("`lms get \(model)` exited with code \(p.terminationStatus)."))
+                    }
+                }
+                do {
+                    try proc.run()
+                } catch {
+                    pipe.fileHandleForReading.readabilityHandler = nil
+                    cont.resume(throwing: error)
+                }
+            }
+        } onCancel: {
+            if proc.isRunning { proc.terminate() }
+        }
+        onProgress(LocalModelDownloadProgress(status: "Downloaded \(model) via LM Studio CLI.", fraction: 1.0))
     }
 
     public func transcribeWithGemini(
@@ -796,6 +1119,19 @@ public final class LLMClient: Sendable {
         }
 
         var (data, http) = try await execute(withResponseFormat: expectJSON)
+        // If Ollama or LM Studio says the requested model isn't downloaded/loaded yet, automatically pull it and retry!
+        if config.provider.isLocal && (http.statusCode == 404 || http.statusCode == 400) {
+            let errLower = (String(data: data, encoding: .utf8) ?? "").lowercased()
+            let missingModel = http.statusCode == 404
+                || errLower.contains("not found")
+                || errLower.contains("model_not_found")
+                || errLower.contains("no models loaded")
+            if missingModel {
+                let localBase = config.customBaseURL ?? endpointURL.absoluteString
+                try? await pullLocalModel(provider: config.provider, baseURL: localBase, model: config.model) { _ in }
+                (data, http) = try await execute(withResponseFormat: expectJSON)
+            }
+        }
         // Some local/custom endpoints (Ollama, LM Studio, vLLM, Baseten Truss) reject `response_format` with 400/422; auto-retry cleanly!
         if expectJSON && (http.statusCode == 400 || http.statusCode == 422) && (config.provider == .custom || config.provider.isLocal) {
             (data, http) = try await execute(withResponseFormat: false)

@@ -24,6 +24,10 @@ public struct SettingsView: View {
     @State private var isSigningInBasetenCLI = false
     @State private var basetenCLITask: Task<Void, Never>?
     @State private var localServerReachable: Bool? = nil
+    @State private var isDownloadingLocalModel = false
+    @State private var localDownloadStatus: String? = nil
+    @State private var localDownloadProgress: Double? = nil
+    @State private var localDownloadTask: Task<Void, Never>?
     @State private var isGeneratingAudioPack = false
     @State private var audioPackStatus: String?
     @State private var customCuePresence: [SoundCue: Bool] = [:]
@@ -743,7 +747,63 @@ public struct SettingsView: View {
             Button(isFetchingModels ? "Scanning..." : "Scan Models") {
                 probeActiveLocalServer()
             }
-            .disabled(isFetchingModels)
+            .disabled(isFetchingModels || isDownloadingLocalModel)
+        }
+
+        // Inline one-click model downloader when the requested Ollama / LM Studio model isn't available locally yet!
+        let requestedModel = modelBinding.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let modelMissingLocally = (localServerReachable == true)
+            && !requestedModel.isEmpty
+            && requestedModel != "local-model"
+            && !LLMClient.isLocalModelInstalled(requestedModel, in: fetchedModels)
+
+        if isDownloadingLocalModel {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.mini)
+                    Text(localDownloadStatus ?? "Downloading \(requestedModel)...")
+                        .font(.caption.bold())
+                        .foregroundStyle(StudioPalette.goldBright)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Cancel") {
+                        localDownloadTask?.cancel()
+                        localDownloadTask = nil
+                        isDownloadingLocalModel = false
+                        localDownloadProgress = nil
+                        localDownloadStatus = nil
+                        llmStatus = "Model download cancelled."
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+                if let frac = localDownloadProgress {
+                    ProgressView(value: min(max(frac, 0.01), 1.0))
+                        .tint(StudioPalette.gold)
+                } else {
+                    ProgressView()
+                        .progressViewStyle(.linear)
+                        .tint(StudioPalette.gold)
+                }
+            }
+            .padding(8)
+            .background(StudioPalette.gold.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+        } else if modelMissingLocally {
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .foregroundStyle(StudioPalette.gold)
+                Text("`\(requestedModel)` isn't downloaded in \(provider.shortLabel) yet.")
+                    .font(.caption.bold())
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button("Download \(requestedModel)") {
+                    startLocalModelDownload(provider: provider, baseURL: urlBinding.wrappedValue, model: requestedModel)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+            .padding(8)
+            .background(StudioPalette.gold.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
         }
 
         if provider == .ollama {
@@ -759,9 +819,60 @@ public struct SettingsView: View {
             .controlSize(.small)
         }
 
-        Text(setupHint + " Tip: Pair with Apple On-Device Speech (STT) + the bundled 6,106-clue offline bank for a 100% private, $0 setup.")
+        Text(setupHint + " Tip: If a model isn't installed yet, click Download (or Test Active LLM) and Peril will pull it automatically.")
             .font(.caption)
             .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func startLocalModelDownload(provider: LLMProviderKind, baseURL: String, model: String, testAfter: Bool = false) {
+        let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanModel.isEmpty else { return }
+        localDownloadTask?.cancel()
+        isDownloadingLocalModel = true
+        localDownloadProgress = nil
+        localDownloadStatus = "Starting \(provider.shortLabel) download for \(cleanModel)..."
+        llmStatus = "Downloading \(cleanModel) via \(provider.shortLabel)..."
+
+        localDownloadTask = Task {
+            do {
+                try await llmClient.pullLocalModel(provider: provider, baseURL: baseURL, model: cleanModel) { progress in
+                    Task { @MainActor in
+                        localDownloadStatus = progress.formattedDetail
+                        localDownloadProgress = progress.fraction
+                        llmStatus = progress.formattedDetail
+                    }
+                }
+                let probe = await llmClient.probeLocalServer(provider: provider, baseURL: baseURL)
+                await MainActor.run {
+                    isDownloadingLocalModel = false
+                    localDownloadTask = nil
+                    localDownloadProgress = nil
+                    localDownloadStatus = nil
+                    localServerReachable = probe.reachable
+                    fetchedModels = probe.models
+                    llmStatus = "Downloaded \(cleanModel) in \(provider.shortLabel)!"
+                    if testAfter {
+                        testLLM()
+                    }
+                }
+            } catch is CancellationError {
+                await MainActor.run {
+                    isDownloadingLocalModel = false
+                    localDownloadTask = nil
+                    localDownloadProgress = nil
+                    localDownloadStatus = nil
+                }
+            } catch {
+                await MainActor.run {
+                    isDownloadingLocalModel = false
+                    localDownloadTask = nil
+                    localDownloadProgress = nil
+                    localDownloadStatus = nil
+                    llmStatus = "Download failed: \(error.localizedDescription)"
+                }
+            }
+        }
     }
 
     private func probeActiveLocalServer() {
@@ -1407,9 +1518,16 @@ public struct SettingsView: View {
     }
 
     private func testLLM() {
+        let cfg = settings.makeActiveLLMConfig()
+        if cfg.provider.isLocal && localServerReachable == true
+            && !cfg.model.isEmpty && cfg.model != "local-model"
+            && !LLMClient.isLocalModelInstalled(cfg.model, in: fetchedModels) {
+            let base = (cfg.provider == .ollama) ? settings.ollamaBaseURL : settings.lmStudioBaseURL
+            startLocalModelDownload(provider: cfg.provider, baseURL: base, model: cfg.model, testAfter: true)
+            return
+        }
         isTestingLLM = true
         llmStatus = "Testing \(settings.activeLLMDisplayLabel)..."
-        let cfg = settings.makeActiveLLMConfig()
         Task {
             do {
                 let resp = try await llmClient.testConnection(config: cfg)

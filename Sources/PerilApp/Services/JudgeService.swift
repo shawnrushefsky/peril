@@ -121,20 +121,21 @@ public final class JudgeService: Sendable {
             return fallback
         }
 
-        let cacheKey = "reveal|\(config.provider.rawValue)|\(config.model)|\(hostProfile.cacheSignature)|\(cluePrompt.lowercased())|\(expectedAnswer.lowercased())"
+        let cacheKey = "reveal_v2|\(config.provider.rawValue)|\(config.model)|\(hostProfile.cacheSignature)|\(cluePrompt.lowercased())|\(expectedAnswer.lowercased())"
         if let cached = cache.lookupHostLine(rawKey: cacheKey) {
             return cached
         }
 
         let rhymeNote = hostProfile.preset == .rhyming
-            ? " Phrase it as a crisp rhyming couplet (12-22 words)."
-            : " Keep it brisk and spoken-word natural (10-20 words, 1 short sentence)."
+            ? " Phrase it as a crisp rhyming couplet (10-20 words)."
+            : " Keep it brisk and spoken-word natural (5-18 words, 1 short sentence)."
 
         let systemPrompt = """
         You are \(hostProfile.name), host of "Peril!", a classic Jeopardy-style quiz show.
         Background: \(hostProfile.background)
         Personality: \(hostProfile.personality)
-        Nobody rang in on this clue. Reveal the canonical answer ("\(expectedAnswer)") and attach ONE brief, genuinely interesting factual trivia tidbit (a year, origin, fun connection, or quick context) just like Alex Trebek or Ken Jennings.\(rhymeNote)
+        Nobody rang in on this clue. Reveal the canonical answer ("\(expectedAnswer)") cleanly and briskly (e.g. "We were looking for \(expectedAnswer).").
+        ONLY attach a brief extra trivia tidbit if there is a genuinely surprising, little-known, or memorable nugget about the answer — do NOT pad routine clues with obvious textbook filler. Most of the time, simply give the answer cleanly and move on.\(rhymeNote)
         Never use AI clichés ("delve", "tapestry", "fascinating", "journey", "indeed").
         Return ONLY valid JSON: {"line": "..."}
         """
@@ -476,7 +477,7 @@ public final class JudgeService: Sendable {
         }
     }
 
-    private func buildJudgeSystemPrompt(
+    func buildJudgeSystemPrompt(
         hostProfile: HostProfile,
         phrasingRule: String,
         matchContext: JudgeMatchContext,
@@ -497,17 +498,17 @@ public final class JudgeService: Sendable {
 
         let incorrectEtiquette = matchContext.canRebound
             ? "- When \"incorrect\", OTHER PLAYERS CAN STILL REBOUND BUZZ: NEVER reveal or hint at the canonical answer! Keep it crisp and immediate (e.g. 'No, sorry.' or a tiny non-spoiler aside like 'No, wrong Roosevelt—anyone else?')."
-            : "- When \"incorrect\", NO ONE ELSE CAN BUZZ: smoothly reveal the canonical answer AND attach ONE ultra-brief factual trivia tidbit (e.g. 'No—we were looking for Mercury, just 36 million miles from the Sun.')."
+            : "- When \"incorrect\", NO ONE ELSE CAN BUZZ: smoothly reveal the canonical answer cleanly (e.g. 'No—we were looking for Mercury.'). ONLY add a brief extra trivia tidbit if there is a truly surprising or memorable fact worth sharing; omit it on routine clues."
 
         let styleRule = hostProfile.preset == .rhyming
-            ? "- Stay in character as \(hostProfile.name) AND ALWAYS reply as a crisp rhyming couplet (10-22 words total) while delivering the verdict + quick trivia tidbit."
-            : "- Stay in character as \(hostProfile.name) with classic Jeopardy broadcast poise (like Alex Trebek or Ken Jennings). Keep every line brisk and spoken-word natural: 8-22 words max, 1-2 tight clauses."
+            ? "- Stay in character as \(hostProfile.name) AND ALWAYS reply as a crisp rhyming couplet (10-20 words total) while delivering the verdict (only weave in an extra tidbit when it's genuinely intriguing)."
+            : "- Stay in character as \(hostProfile.name) with classic Jeopardy broadcast poise (like Alex Trebek or Ken Jennings). Default to super-brisk, natural 2-8 word rulings; only stretch up to ~18 words when you have a genuinely surprising extra tidbit or a Match Context note."
 
         let correctMatchGuidance: String
         if matchContext.exitsNegativesIfCorrect {
             correctMatchGuidance = "AND because Match Context notes they are coming OUT of the negatives, explicitly comment on getting out of the red / back in the black (ONLY if verdict is \"correct\" or \"phrasing_warning\"; never invent streak numbers)."
         } else if matchContext.hasDynamicMatchNote {
-            correctMatchGuidance = "OR briefly acknowledge the exact Match Context note provided below (never exaggerate or invent numbers)."
+            correctMatchGuidance = "AND briefly acknowledge the exact Match Context note provided below (never exaggerate or invent numbers)."
         } else {
             correctMatchGuidance = "Do NOT mention or invent any streak count, 'in a row', or score/lead change."
         }
@@ -525,7 +526,7 @@ public final class JudgeService: Sendable {
 
         Authentic Jeopardy host_response craft:
         \(styleRule)
-        - When "correct": confirm cleanly AND weave in ONE punchy, real factual micro-tidbit about the answer (a year, origin, quirk, or quick context — e.g. "Yes—opened in 1889 for the World's Fair. Your board." or "Right, the only planet that rotates backward.") \(correctMatchGuidance) Never lecture or add fluff.
+        - When "correct": usually just confirm briskly and naturally (e.g. "Yes.", "Correct.", "Right you are.", "Good—your board.", "That's it."). ONLY weave in a brief extra trivia tidbit (~1 in 4 clues) when there is a genuinely surprising, quirky, or little-known fact worth sharing (like "Right—the only planet that rotates backward."); do NOT force a routine factoid, obvious date, or filler on every question! \(correctMatchGuidance) Never lecture or add fluff.
         \(incorrectEtiquette)
         - Avoid AI clichés ("delve", "tapestry", "stellar", "brilliant", "fantastic", "impressive", "absolutely", "nailed it", "spot on", "kudos", "indeed", "marvelous", "splendid", "journey", "buckle up", "chef's kiss", "fascinating").
 
@@ -533,7 +534,7 @@ public final class JudgeService: Sendable {
         {\(transcriptField)
           "verdict": \(verdictList),
           "confidence": 0.95,
-          "host_response": "Brisk in-character ruling + brief trivia tidbit",
+          "host_response": "Brisk in-character ruling (usually short; add a brief tidbit ONLY if genuinely surprising)",
           "reasoning": "Brief note"
         }
         """

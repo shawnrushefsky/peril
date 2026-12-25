@@ -78,15 +78,16 @@ public final class KokoroRuntimeManager: ObservableObject {
     private var logBuffer = ""
     private var terminationObserver: NSObjectProtocol?
 
-    // Official Kokoro-82M v1.0 ONNX assets + Hugging Face fallback mirrors
-    public static let modelPrimaryURL = URL(string: "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx")!
-    public static let modelFallbackURL = URL(string: "https://huggingface.co/fastrtc/kokoro-onnx/resolve/main/kokoro-v1.0.onnx")!
+    // Official Kokoro-82M v1.0 ONNX assets: FP16 (~169 MB, half the size, studio quality) + FP32 fallback mirrors
+    public static let modelPrimaryURL = URL(string: "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.fp16.onnx")!
+    public static let modelFallbackURL = URL(string: "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx")!
+    public static let modelHuggingFaceFallbackURL = URL(string: "https://huggingface.co/fastrtc/kokoro-onnx/resolve/main/kokoro-v1.0.onnx")!
     public static let voicesPrimaryURL = URL(string: "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin")!
     public static let voicesFallbackURL = URL(string: "https://huggingface.co/fastrtc/kokoro-onnx/resolve/main/voices-v1.0.bin")!
 
     private static let depsMarkerName = ".deps_installed_v1"
-    private static let minModelBytes: Int64 = 50_000_000   // ~326 MB expected
-    private static let minVoicesBytes: Int64 = 1_000_000   // ~28 MB expected
+    private static let minModelBytes: Int64 = 50_000_000   // ~169 MB FP16 or ~310 MB FP32
+    private static let minVoicesBytes: Int64 = 1_000_000   // ~27 MB expected
 
     public init(runtimeDirectory: URL? = nil) {
         let base = runtimeDirectory ?? SettingsStore.defaultAppSupportDirectory()
@@ -118,7 +119,18 @@ public final class KokoroRuntimeManager: ObservableObject {
     public var venvPythonURL: URL { venvDirectory.appendingPathComponent("bin/python") }
     public var depsMarkerURL: URL { runtimeDirectory.appendingPathComponent(Self.depsMarkerName) }
     public var modelsDirectory: URL { runtimeDirectory.appendingPathComponent("models", isDirectory: true) }
-    public var modelFileURL: URL { modelsDirectory.appendingPathComponent("kokoro-v1.0.onnx") }
+    public var fp16ModelFileURL: URL { modelsDirectory.appendingPathComponent("kokoro-v1.0.fp16.onnx") }
+    public var legacyFP32ModelFileURL: URL { modelsDirectory.appendingPathComponent("kokoro-v1.0.onnx") }
+    /// Prefers FP16 (~169 MB) for fast download & load, while automatically reusing a previously downloaded FP32 file.
+    public var modelFileURL: URL {
+        if Self.fileSize(at: fp16ModelFileURL) >= Self.minModelBytes {
+            return fp16ModelFileURL
+        }
+        if Self.fileSize(at: legacyFP32ModelFileURL) >= Self.minModelBytes {
+            return legacyFP32ModelFileURL
+        }
+        return fp16ModelFileURL
+    }
     public var voicesFileURL: URL { modelsDirectory.appendingPathComponent("voices-v1.0.bin") }
     public var serverScriptURL: URL { runtimeDirectory.appendingPathComponent("kokoro_server.py") }
     public var managedUVURL: URL { binDirectory.appendingPathComponent("uv") }
@@ -587,12 +599,12 @@ public final class KokoroRuntimeManager: ObservableObject {
 
         if force || Self.fileSize(at: modelFileURL) < Self.minModelBytes {
             try await downloadFile(
-                urls: [Self.modelPrimaryURL, Self.modelFallbackURL],
-                destination: modelFileURL,
+                urls: [Self.modelPrimaryURL, Self.modelFallbackURL, Self.modelHuggingFaceFallbackURL],
+                destination: fp16ModelFileURL,
                 minBytes: Self.minModelBytes,
                 progressBase: 0.48,
                 progressSpan: 0.42,
-                label: "Kokoro-82M voice model"
+                label: "Kokoro-82M FP16 model"
             )
         }
     }
@@ -627,6 +639,157 @@ public final class KokoroRuntimeManager: ObservableObject {
         throw lastError
     }
 
+    /// Streams files natively at full wire speed via `URLSessionDownloadTask` (CFNetwork direct-to-disk I/O,
+    /// avoiding Swift AsyncBytes per-byte overhead which is 30-50x slower on multi-hundred-MB models).
+    private final class NativeFileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+        private let lock = NSLock()
+        private let destination: URL
+        private let minBytes: Int64
+        private let label: String
+        private let onProgress: @Sendable (Int64, Int64) -> Void
+        private var continuation: CheckedContinuation<Void, Error>?
+        private var session: URLSession?
+        private var task: URLSessionDownloadTask?
+        private var lastProgressDate = Date.distantPast
+        private var finished = false
+
+        init(
+            destination: URL,
+            minBytes: Int64,
+            label: String,
+            onProgress: @escaping @Sendable (Int64, Int64) -> Void
+        ) {
+            self.destination = destination
+            self.minBytes = minBytes
+            self.label = label
+            self.onProgress = onProgress
+        }
+
+        func download(from url: URL) async throws {
+            let config = URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest = 60
+            config.timeoutIntervalForResource = 900
+            config.httpMaximumConnectionsPerHost = 4
+
+            let sess = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+            var request = URLRequest(url: url)
+            request.setValue("PerilApp/1.0 (macOS)", forHTTPHeaderField: "User-Agent")
+            let dlTask = sess.downloadTask(with: request)
+
+            lock.withLock {
+                self.session = sess
+                self.task = dlTask
+            }
+
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                    let shouldStart = self.lock.withLock { () -> Bool in
+                        if self.finished { return false }
+                        self.continuation = cont
+                        return true
+                    }
+                    if shouldStart {
+                        dlTask.resume()
+                    } else {
+                        cont.resume(throwing: CancellationError())
+                    }
+                }
+            } onCancel: {
+                self.cancel()
+            }
+        }
+
+        private func cancel() {
+            lock.lock()
+            let t = task
+            let s = session
+            let cont = finishLocked()
+            lock.unlock()
+            t?.cancel()
+            s?.invalidateAndCancel()
+            cont?.resume(throwing: CancellationError())
+        }
+
+        private func finishLocked() -> CheckedContinuation<Void, Error>? {
+            guard !finished else { return nil }
+            finished = true
+            let cont = continuation
+            continuation = nil
+            return cont
+        }
+
+        private func complete(with result: Result<Void, Error>) {
+            lock.lock()
+            let s = session
+            let cont = finishLocked()
+            lock.unlock()
+            s?.finishTasksAndInvalidate()
+            guard let cont else { return }
+            switch result {
+            case .success: cont.resume()
+            case .failure(let err): cont.resume(throwing: err)
+            }
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            downloadTask: URLSessionDownloadTask,
+            didWriteData bytesWritten: Int64,
+            totalBytesWritten: Int64,
+            totalBytesExpectedToWrite: Int64
+        ) {
+            let now = Date()
+            lock.lock()
+            let shouldEmit = now.timeIntervalSince(lastProgressDate) >= 0.15
+            if shouldEmit { lastProgressDate = now }
+            lock.unlock()
+            if shouldEmit {
+                onProgress(totalBytesWritten, totalBytesExpectedToWrite)
+            }
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            downloadTask: URLSessionDownloadTask,
+            didFinishDownloadingTo location: URL
+        ) {
+            if let http = downloadTask.response as? HTTPURLResponse,
+               !(200..<300).contains(http.statusCode) {
+                complete(with: .failure(KokoroRuntimeError.downloadFailed(
+                    "HTTP \(http.statusCode) while downloading \(label)."
+                )))
+                return
+            }
+
+            let fileSize = (try? FileManager.default.attributesOfItem(atPath: location.path)[.size] as? NSNumber)?.int64Value ?? 0
+            guard fileSize >= minBytes else {
+                complete(with: .failure(KokoroRuntimeError.downloadFailed(
+                    "\(label) file was unexpectedly small (\(fileSize) bytes)."
+                )))
+                return
+            }
+
+            do {
+                let fm = FileManager.default
+                try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? fm.removeItem(at: destination)
+                try fm.moveItem(at: location, to: destination)
+                complete(with: .success(()))
+            } catch {
+                complete(with: .failure(error))
+            }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            guard let error else { return }
+            if (error as NSError).code == NSURLErrorCancelled {
+                complete(with: .failure(CancellationError()))
+            } else {
+                complete(with: .failure(KokoroRuntimeError.downloadFailed(error.localizedDescription)))
+            }
+        }
+    }
+
     private func streamDownload(
         from url: URL,
         to destination: URL,
@@ -635,80 +798,27 @@ public final class KokoroRuntimeManager: ObservableObject {
         progressSpan: Double,
         label: String
     ) async throws {
-        let partURL = destination.appendingPathExtension("part")
-        try? FileManager.default.removeItem(at: partURL)
-        FileManager.default.createFile(atPath: partURL.path, contents: nil)
-
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 60
-        config.timeoutIntervalForResource = 900
-        let session = URLSession(configuration: config)
-        defer { session.invalidateAndCancel() }
-
-        var request = URLRequest(url: url)
-        request.setValue("PerilApp/1.0 (macOS)", forHTTPHeaderField: "User-Agent")
-
-        let (bytes, response) = try await session.bytes(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            try? FileManager.default.removeItem(at: partURL)
-            throw KokoroRuntimeError.downloadFailed("HTTP \(status) while downloading \(label) from \(url.host ?? "mirror").")
-        }
-
-        let expectedBytes = http.expectedContentLength
-        let handle = try FileHandle(forWritingTo: partURL)
-        var written: Int64 = 0
-        var chunk = Data()
-        chunk.reserveCapacity(262_144)
-        var lastUIUpdate = Date.distantPast
-
-        do {
-            for try await byte in bytes {
-                if Task.isCancelled {
-                    try? handle.close()
-                    try? FileManager.default.removeItem(at: partURL)
-                    throw CancellationError()
+        state = .installing(step: "Downloading \(label)...", progress: progressBase)
+        let downloader = NativeFileDownloader(
+            destination: destination,
+            minBytes: minBytes,
+            label: label
+        ) { [weak self] written, expected in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let frac = expected > 0 ? min(1.0, Double(written) / Double(expected)) : 0.35
+                let mbDone = Double(written) / 1_048_576.0
+                let stepText: String
+                if expected > 0 {
+                    let mbTotal = Double(expected) / 1_048_576.0
+                    stepText = String(format: "Downloading %@ — %.0f / %.0f MB", label, mbDone, mbTotal)
+                } else {
+                    stepText = String(format: "Downloading %@ — %.0f MB", label, mbDone)
                 }
-                chunk.append(byte)
-                if chunk.count >= 262_144 {
-                    try handle.write(contentsOf: chunk)
-                    written += Int64(chunk.count)
-                    chunk.removeAll(keepingCapacity: true)
-
-                    let now = Date()
-                    if now.timeIntervalSince(lastUIUpdate) >= 0.25 {
-                        lastUIUpdate = now
-                        let frac = expectedBytes > 0 ? min(1.0, Double(written) / Double(expectedBytes)) : 0.35
-                        let mbDone = Double(written) / 1_048_576.0
-                        let stepText: String
-                        if expectedBytes > 0 {
-                            let mbTotal = Double(expectedBytes) / 1_048_576.0
-                            stepText = String(format: "Downloading %@ — %.0f / %.0f MB", label, mbDone, mbTotal)
-                        } else {
-                            stepText = String(format: "Downloading %@ — %.0f MB", label, mbDone)
-                        }
-                        state = .installing(step: stepText, progress: progressBase + progressSpan * frac)
-                    }
-                }
+                self.state = .installing(step: stepText, progress: progressBase + progressSpan * frac)
             }
-            if !chunk.isEmpty {
-                try handle.write(contentsOf: chunk)
-                written += Int64(chunk.count)
-            }
-            try handle.close()
-        } catch {
-            try? handle.close()
-            try? FileManager.default.removeItem(at: partURL)
-            throw error
         }
-
-        guard written >= minBytes else {
-            try? FileManager.default.removeItem(at: partURL)
-            throw KokoroRuntimeError.downloadFailed("\(label) file was unexpectedly small (\(written) bytes).")
-        }
-
-        try? FileManager.default.removeItem(at: destination)
-        try FileManager.default.moveItem(at: partURL, to: destination)
+        try await downloader.download(from: url)
         state = .installing(step: "Downloaded \(label).", progress: progressBase + progressSpan)
     }
 

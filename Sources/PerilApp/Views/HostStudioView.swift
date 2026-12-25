@@ -27,7 +27,7 @@ public struct HostStudioView: View {
     private let openAIKeysURL = URL(string: "https://platform.openai.com/api-keys")!
 
     private let flavorChips: [(label: String, snippet: String)] = [
-        ("+ Trivia tidbits", "Share brief 1-phrase trivia tidbits on right answers."),
+        ("+ Occasional tidbits", "Share a brief trivia tidbit only when there's a genuinely surprising nugget; keep most rulings brisk."),
         ("+ Dry wit", "Use dry, deadpan raised-eyebrow wit."),
         ("+ Always rhymes", "Speak every intro and ruling in a crisp rhyming couplet."),
         ("+ Spooky poise", "Speak with polite, eerie Victorian theatricality."),
@@ -241,7 +241,7 @@ public struct HostStudioView: View {
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
-                            Text("One-time automatic install (~354 MB). macOS Speech plays smoothly until ready.")
+                            Text("One-time automatic install (~196 MB). macOS Speech plays smoothly until ready.")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary.opacity(0.85))
                                 .fixedSize(horizontal: false, vertical: true)
