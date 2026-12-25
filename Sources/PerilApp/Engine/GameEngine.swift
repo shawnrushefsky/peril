@@ -5,7 +5,7 @@ import SwiftUI
 public final class GameEngine: ObservableObject {
     // MARK: - Published Core State
 
-    @Published public private(set) var roomCode: String
+    @Published public private(set) var hostToken: String
     @Published public private(set) var phase: GamePhase = .lobby
     @Published public private(set) var round: RoundKind = .single
     @Published public var selectedBoard: GameBoard
@@ -46,7 +46,7 @@ public final class GameEngine: ObservableObject {
     /// Broadcast hook wired by LocalGameServer to push live state & SFX to all WebSocket clients.
     public var onBroadcastState: ((PublicGameSnapshot, String?, String?) -> Void)?
     public var onNotifyPlayerLockout: ((String, Int) -> Void)?
-    public var onRoomCodeChanged: (() -> Void)?
+    public var onHostTokenChanged: (() -> Void)?
 
     private var timerTask: Task<Void, Never>?
     private var speechFlowTask: Task<Void, Never>?
@@ -79,7 +79,7 @@ public final class GameEngine: ObservableObject {
         self.judgeService = judgeService
         self.sttService = sttService
         self.voiceCommandParser = voiceCommandParser
-        self.roomCode = Self.generateRoomCode()
+        self.hostToken = Self.generateHostToken()
         self.activeSingleCategories = initialBoard.singleRound
         self.activeDoubleCategories = initialBoard.doubleRound
         syncAudioSettings(autoStartLobby: false)
@@ -264,6 +264,13 @@ public final class GameEngine: ObservableObject {
         return t.cumulativeTotal(for: playerId, liveScore: live)
     }
 
+    /// Rotates the secret host-only token so any previously scanned /host QR link is invalidated.
+    public func rotateHostToken() {
+        hostToken = Self.generateHostToken()
+        onHostTokenChanged?()
+        log("Rotated Host Remote QR token.")
+    }
+
     public func resetToLobby(keepPlayers: Bool = true) {
         cancelTimersAndSpeech()
         hostAudio.cancelPrefetch()
@@ -295,9 +302,7 @@ public final class GameEngine: ObservableObject {
             players = []
             selectingPlayerId = nil
         }
-        roomCode = Self.generateRoomCode()
-        onRoomCodeChanged?()
-        log("Reset to lobby (Room \(roomCode)).")
+        log("Reset to lobby.")
         syncAudioSettings(autoStartLobby: true)
         broadcast()
     }
@@ -2310,7 +2315,6 @@ public final class GameEngine: ObservableObject {
         }
 
         return PublicGameSnapshot(
-            roomCode: roomCode,
             phase: phase,
             round: round,
             boardTitle: selectedBoard.title,
@@ -2409,9 +2413,9 @@ public final class GameEngine: ObservableObject {
         Int64(Date().timeIntervalSince1970 * 1000)
     }
 
-    public static func generateRoomCode() -> String {
-        let chars = Array("ABCDEFGHJKLMNPQRSTUVWXYZ")
-        return String((0..<4).map { _ in chars.randomElement()! })
+    public static func generateHostToken() -> String {
+        let chars = Array("abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789")
+        return String((0..<12).map { _ in chars.randomElement()! })
     }
 }
 

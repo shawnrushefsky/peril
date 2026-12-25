@@ -773,7 +773,7 @@ public enum WebAssets {
             ws = new WebSocket(`${proto}//${location.host}/ws`);
             ws.onopen = () => {
               if (joined && myName) {
-                send({ type: 'join', playerId: myPlayerId, name: myName, colorHex: myColor, roomCode: joinedRoomCode });
+                send({ type: 'join', playerId: myPlayerId, name: myName, colorHex: myColor });
               }
               render(true);
             };
@@ -785,7 +785,6 @@ public enum WebAssets {
                   localStorage.setItem('peril_player_id', myPlayerId);
                   joined = true;
                   lastError = null;
-                  if (msg.snapshot && msg.snapshot.roomCode) joinedRoomCode = msg.snapshot.roomCode;
                   requestWakeLock();
                 }
                 if (msg.type === 'error') lastError = msg.error;
@@ -807,7 +806,6 @@ public enum WebAssets {
                   state = msg.snapshot;
                   if (myPlayerId && state.players.some(p => p.id === myPlayerId)) {
                     joined = true;
-                    joinedRoomCode = state.roomCode;
                   }
                   updateScoreAnimation();
                   updateCountdownBounds(state);
@@ -1368,7 +1366,7 @@ public enum WebAssets {
                 <div class="lectern-header">
                   <div class="lectern-top-row">
                     <div class="logo-sm">PERIL!</div>
-                    <div class="rank-pill">${!ws || ws.readyState !== WebSocket.OPEN ? 'Connecting...' : (state ? 'ROOM ' + escapeHtml(state.roomCode) : 'Studio Ready')}</div>
+                    <div class="rank-pill">${!ws || ws.readyState !== WebSocket.OPEN ? 'Connecting...' : 'Studio Ready'}</div>
                   </div>
                 </div>
               `;
@@ -1555,14 +1553,11 @@ public enum WebAssets {
               if (errEl) errEl.textContent = lastError || '';
               return;
             }
-            const codeVal = prefillCode || (state ? state.roomCode : '');
             container.innerHTML = `
               <div class="card" id="joinForm" style="border-top:6px solid ${escapeHtml(myColor)};box-shadow:0 12px 30px rgba(0,0,0,0.45), 0 0 22px ${escapeHtml(myColor)}38;">
                 <h2 style="color:var(--gold);text-align:center;">Step Up to Your Podium</h2>
                 <p class="subtle">Your phone is your handheld studio buzzer, mic & voice board picker.</p>
                 <div id="joinErr" style="color:#FF7B89;font-size:13px;font-weight:700;text-align:center;margin-top:6px;">${lastError || ''}</div>
-                <label>Room Code</label>
-                <input id="codeInput" type="text" maxlength="6" value="${escapeHtml(codeVal)}" placeholder="ABCD" style="text-transform:uppercase;letter-spacing:4px;text-align:center;">
                 <label>Contestant Name</label>
                 <input id="nameInput" type="text" maxlength="20" value="${escapeHtml(myName)}" placeholder="Enter your name">
                 <label>Podium Highlight Color</label>
@@ -1586,14 +1581,13 @@ public enum WebAssets {
             initSignaturePad();
             document.getElementById('joinBtn').onclick = async () => {
               const name = document.getElementById('nameInput').value.trim();
-              const code = document.getElementById('codeInput').value.trim().toUpperCase();
               if (!name) { lastError = 'Enter your name first!'; render(true); return; }
-              myName = name; joinedRoomCode = code;
+              myName = name;
               localStorage.setItem('peril_player_name', myName);
               localStorage.setItem('peril_player_color', myColor);
               playPhoneBeep('click');
               if (micAvailable) { try { await ensureMic(); } catch (_) {} }
-              send({ type: 'join', playerId: myPlayerId, roomCode: code, name: myName, colorHex: myColor, signatureDataURL: mySigDataURL });
+              send({ type: 'join', playerId: myPlayerId, name: myName, colorHex: myColor, signatureDataURL: mySigDataURL });
             };
           }
 
@@ -1638,7 +1632,7 @@ public enum WebAssets {
               try { await ensureMic(); playPhoneBeep('click'); render(true); } catch (e) { alert('Mic permission error: ' + e.message); }
             };
             bindColorPicker(container, 'lobbyColorPicker', (hex) => {
-              send({ type: 'join', playerId: myPlayerId, roomCode: joinedRoomCode || state.roomCode, name: player.name, colorHex: hex, signatureDataURL: mySigDataURL });
+              send({ type: 'join', playerId: myPlayerId, name: player.name, colorHex: hex, signatureDataURL: mySigDataURL });
             });
           }
 
@@ -2203,7 +2197,6 @@ public enum WebAssets {
           <div class="header-bar">
             <div class="brand" id="brandTitle">PERIL!</div>
             <div class="host-strip" id="hostStrip"></div>
-            <div class="room-tag" id="roomTag">ROOM ----</div>
           </div>
           <div class="tv-timer-track" id="tvTimerTrack"><div class="tv-timer-fill" id="tvTimerFill"></div></div>
           <div class="stage" id="stage"></div>
@@ -2397,7 +2390,6 @@ public enum WebAssets {
             const baseTitle = state.round === 'double' ? 'DOUBLE PERIL!' : state.round === 'final' ? 'FINAL PERIL!' : 'PERIL!';
             document.getElementById('brandTitle').textContent = baseTitle + (t ? ` • 🏆 G${t.currentGameNumber}/${t.totalGames}` : '');
             document.getElementById('hostStrip').textContent = state.hostBannerText || '';
-            document.getElementById('roomTag').textContent = 'ROOM ' + state.roomCode;
             document.getElementById('edgeLights').className = 'edge-lights' + (state.phase === 'buzzersOpen' ? ' open' : '');
 
             const stage = document.getElementById('stage');
@@ -2414,8 +2406,8 @@ public enum WebAssets {
                     <div style="margin-top:24px;font-size:22px;font-weight:800;color:var(--gold);">${esc(state.joinURL)}</div>
                   </div>
                   <div style="text-align:center;">
-                    <div class="qr-box"><img src="/qr.png?code=${esc(state.roomCode)}" alt="Join QR"></div>
-                    <div style="margin-top:14px;font-size:30px;font-weight:900;letter-spacing:6px;color:var(--gold);">CODE: ${esc(state.roomCode)}</div>
+                    <div class="qr-box"><img src="/qr.png" alt="Join QR"></div>
+                    <div style="margin-top:14px;font-size:24px;font-weight:900;letter-spacing:4px;color:var(--gold);">SCAN TO JOIN</div>
                   </div>
                 </div>
               `;
@@ -2715,7 +2707,7 @@ public enum WebAssets {
         <script>
         (() => {
           const qs = new URLSearchParams(location.search);
-          let roomCode = (qs.get('code') || localStorage.getItem('peril_host_code') || '').trim().toUpperCase();
+          let hostToken = (qs.get('token') || localStorage.getItem('peril_host_token') || '').trim();
           let ws = null;
           let state = null;
           let authed = false;
@@ -2739,7 +2731,7 @@ public enum WebAssets {
             const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
             ws = new WebSocket(`${proto}//${location.host}/ws`);
             ws.onopen = () => {
-              if (roomCode) send({ type: 'host_subscribe', roomCode });
+              if (hostToken) send({ type: 'host_subscribe', hostToken });
               render();
             };
             ws.onmessage = (ev) => {
@@ -2748,7 +2740,7 @@ public enum WebAssets {
                 if (msg.type === 'host_authed') {
                   authed = true;
                   lastError = null;
-                  localStorage.setItem('peril_host_code', roomCode);
+                  localStorage.setItem('peril_host_token', hostToken);
                 }
                 if (msg.type === 'error') {
                   lastError = msg.error;
@@ -2787,23 +2779,23 @@ public enum WebAssets {
             const root = document.getElementById('content');
 
             if (!authed) {
-              sub.textContent = (!ws || ws.readyState !== WebSocket.OPEN) ? 'Connecting to studio...' : 'Enter Room Code';
+              sub.textContent = (!ws || ws.readyState !== WebSocket.OPEN) ? 'Connecting to studio...' : 'Private Host QR Required';
               pill.textContent = 'LOCKED';
               root.innerHTML = `
                 <div class="card" style="text-align:center;">
-                  <div class="sec-title">Unlock Couch Host Remote</div>
-                  <p class="subtle" style="margin:0 0 12px;">Enter the 4-letter Room Code shown on the TV to control gameplay from your phone.</p>
+                  <div class="sec-title">Host-Only Remote</div>
+                  <p class="subtle" style="margin:0 0 12px;">Scan the private <b>Remote</b> QR code in Peril's Mac toolbar to unlock couch host controls.</p>
                   ${lastError ? `<div style="color:#FF7B89;font-size:13px;font-weight:800;margin-bottom:10px;">${esc(lastError)}</div>` : ''}
-                  <input type="text" id="hostCodeInput" maxlength="6" value="${esc(roomCode)}" placeholder="ABCD">
+                  <input type="text" id="hostTokenInput" maxlength="24" value="${esc(hostToken)}" placeholder="HOST TOKEN" style="letter-spacing:2px;text-transform:none;font-size:16px;">
                   <div style="height:12px;"></div>
                   <button class="btn btn-gold" id="unlockBtn">Unlock Host Remote</button>
                 </div>
               `;
-              const inp = document.getElementById('hostCodeInput');
+              const inp = document.getElementById('hostTokenInput');
               const submit = () => {
-                roomCode = inp.value.trim().toUpperCase();
-                if (!roomCode) return;
-                send({ type: 'host_subscribe', roomCode });
+                hostToken = inp.value.trim();
+                if (!hostToken) return;
+                send({ type: 'host_subscribe', hostToken });
               };
               document.getElementById('unlockBtn').onclick = submit;
               inp.onkeydown = (e) => { if (e.key === 'Enter') submit(); };
@@ -2819,7 +2811,7 @@ public enum WebAssets {
             const ac = state.activeClue;
             const phase = state.phase;
             const roundLabel = state.round === 'double' ? 'DOUBLE' : state.round === 'final' ? 'FINAL' : 'SINGLE';
-            sub.textContent = `Room ${state.roomCode} • ${state.boardTitle}` + (t ? ` • 🏆 G${t.currentGameNumber}/${t.totalGames}` : '');
+            sub.textContent = state.boardTitle + (t ? ` • 🏆 G${t.currentGameNumber}/${t.totalGames}` : '');
             pill.textContent = `${roundLabel} • ${phase.replace(/([A-Z])/g, ' $1').toUpperCase()}`;
 
             // Primary contextual controls

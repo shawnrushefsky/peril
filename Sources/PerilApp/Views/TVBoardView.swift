@@ -115,15 +115,6 @@ public struct TVBoardView: View {
             }
 
             Spacer(minLength: 12)
-
-            Text("ROOM \(engine.roomCode)")
-                .font(.system(size: 18 * scale, weight: .black, design: .monospaced))
-                .tracking(2 * scale)
-                .foregroundStyle(gold)
-                .padding(.horizontal, 16 * scale)
-                .padding(.vertical, 7 * scale)
-                .background(Color.white.opacity(0.10), in: Capsule())
-                .overlay(Capsule().stroke(gold.opacity(0.55), lineWidth: 1.5))
         }
     }
 
@@ -214,9 +205,9 @@ public struct TVBoardView: View {
 
                 VStack(spacing: 16 * scale) {
                     QRCodeView(urlString: engine.joinURL, size: qrSize)
-                    Text("CODE: \(engine.roomCode)")
-                        .font(.system(size: 36 * scale, weight: .black, design: .monospaced))
-                        .tracking(6 * scale)
+                    Text("SCAN TO JOIN")
+                        .font(.system(size: 24 * scale, weight: .black, design: .rounded))
+                        .tracking(4 * scale)
                         .foregroundStyle(gold)
                     Text("\(engine.players.count) contestant\(engine.players.count == 1 ? "" : "s") ready")
                         .font(.system(size: 19 * scale, weight: .semibold))

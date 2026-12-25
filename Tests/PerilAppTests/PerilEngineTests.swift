@@ -154,8 +154,8 @@ final class PerilEngineTests: XCTestCase {
             initialBoard: BundledBoards.openingNightBoard(),
             sfx: SoundEffectsEngine(customSoundsDirectory: nil)
         )
-        var roomCodeChangedCalls = 0
-        engine.onRoomCodeChanged = { roomCodeChangedCalls += 1 }
+        var hostTokenChangedCalls = 0
+        engine.onHostTokenChanged = { hostTokenChangedCalls += 1 }
 
         let p1 = try! engine.registerOrReconnectPlayer(existingId: nil, name: "Alice", colorHex: nil, signatureDataURL: nil).get()
         let p2 = try! engine.registerOrReconnectPlayer(existingId: nil, name: "Bob", colorHex: nil, signatureDataURL: nil).get()
@@ -199,10 +199,13 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertEqual(engine.activeClue?.effectiveWager, 1000)
         XCTAssertEqual(engine.phase, .clueReading)
 
-        // Reset to lobby notifies server to refresh QR / join URLs
+        // Reset to lobby and rotating host QR token fires hook cleanly
+        let priorToken = engine.hostToken
         engine.resetToLobby(keepPlayers: true)
         XCTAssertEqual(engine.phase, .lobby)
-        XCTAssertEqual(roomCodeChangedCalls, 1)
+        engine.rotateHostToken()
+        XCTAssertNotEqual(engine.hostToken, priorToken)
+        XCTAssertEqual(hostTokenChangedCalls, 1)
     }
 
     // MARK: - WebSocket RFC 6455 Handshake Verification
@@ -222,7 +225,7 @@ final class PerilEngineTests: XCTestCase {
             initialBoard: BundledBoards.openingNightBoard(),
             sfx: SoundEffectsEngine(customSoundsDirectory: nil)
         )
-        engine.joinURL = "https://192.168.1.42:8443/?code=\(engine.roomCode)"
+        engine.joinURL = "https://192.168.1.42:8443"
 
         let hosting = NSHostingController(rootView: TVBoardView(engine: engine))
         hosting.sizingOptions = []
@@ -1365,8 +1368,11 @@ final class PerilEngineTests: XCTestCase {
         let html = WebAssets.hostRemoteHTML()
         XCTAssertTrue(html.contains("PERIL! HOST REMOTE"))
         XCTAssertTrue(html.contains("host_subscribe"))
+        XCTAssertTrue(html.contains("hostToken"))
         XCTAssertTrue(html.contains("retry_last_answer"))
         XCTAssertTrue(html.contains("peek_answer"))
+        // Player join HTML no longer asks for or renders Room Code
+        XCTAssertFalse(WebAssets.phoneControllerHTML().contains("Room Code"))
 
         let settings = SettingsStore(persistToDisk: false)
         settings.hostVoiceEnabled = false

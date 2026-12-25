@@ -128,23 +128,19 @@ public struct HostDashboardView: View {
                 )
             }
 
-            // Room Code Pill
+            // Live LAN Server Status Pill
             HStack(spacing: 6) {
                 Circle()
                     .fill(server.isRunning ? emerald : crimson)
                     .frame(width: 7, height: 7)
-                Text("ROOM \(engine.roomCode)")
-                    .font(.system(size: 12, weight: .black, design: .monospaced))
-                    .tracking(1.4)
-                    .foregroundStyle(gold)
-                Text("• \(server.lanIP)")
-                    .font(.caption2)
-                    .foregroundStyle(softText.opacity(0.78))
+                Text(server.lanIP)
+                    .font(.system(size: 12, weight: .bold, design: .monospaced))
+                    .foregroundStyle(softText)
             }
             .padding(.horizontal, 11)
             .padding(.vertical, 5)
             .background(Color.black.opacity(0.32), in: Capsule())
-            .overlay(Capsule().stroke(gold.opacity(0.35), lineWidth: 1))
+            .overlay(Capsule().stroke(gold.opacity(0.30), lineWidth: 1))
 
             // Quick Host Persona Pill -> opens Host Casting Studio!
             Button {
@@ -304,7 +300,7 @@ public struct HostDashboardView: View {
                         .font(.system(size: 14, weight: .black, design: .rounded))
                         .tracking(1.4)
                         .foregroundStyle(gold)
-                    Text("Scan on your phone to control Try Again, Overrides, Open Buzzers, Speed & Spoiler-Safe Answer Peek from the couch.")
+                    Text("Host-only private QR — scan on your phone for Try Again, Overrides, Open Buzzers, Speed & Spoiler-Safe Answer Peek.")
                         .font(.caption)
                         .foregroundStyle(softText.opacity(0.9))
                         .multilineTextAlignment(.center)
@@ -317,7 +313,7 @@ public struct HostDashboardView: View {
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 8) {
-                        Button("Copy /host URL") {
+                        Button("Copy Link") {
                             copyToPasteboard(engine.hostRemoteURL, label: "Copied Host Remote URL!")
                         }
                         .buttonStyle(StudioGlassButtonStyle(accent: gold))
@@ -327,6 +323,12 @@ public struct HostDashboardView: View {
                             }
                         }
                         .buttonStyle(StudioGlassButtonStyle())
+                        Button("New QR") {
+                            engine.rotateHostToken()
+                            showToast("Rotated private Host Remote QR!")
+                        }
+                        .buttonStyle(StudioGlassButtonStyle(accent: StudioPalette.cyanGlow))
+                        .help("Generate a fresh unique host token (invalidates previously scanned host links)")
                     }
                 }
                 .padding(16)

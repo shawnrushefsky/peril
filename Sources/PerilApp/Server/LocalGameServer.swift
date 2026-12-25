@@ -70,7 +70,7 @@ public final class LocalGameServer: ObservableObject {
         engine.onNotifyPlayerLockout = { [weak self] playerId, lockoutMs in
             self?.sendLockoutNotice(toPlayerId: playerId, lockoutMs: lockoutMs)
         }
-        engine.onRoomCodeChanged = { [weak self] in
+        engine.onHostTokenChanged = { [weak self] in
             self?.refreshURLs()
         }
     }
@@ -114,21 +114,21 @@ public final class LocalGameServer: ObservableObject {
 
     private func updateEngineURLs() {
         let custom = settings.customPublicURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let code = engine.roomCode
+        let token = engine.hostToken
 
         if !custom.isEmpty {
-            engine.joinURL = "\(custom)/?code=\(code)"
-            engine.httpsJoinURL = custom.hasPrefix("https://") ? "\(custom)/?code=\(code)" : nil
-            engine.hostRemoteURL = "\(custom)/host?code=\(code)"
+            engine.joinURL = custom
+            engine.httpsJoinURL = custom.hasPrefix("https://") ? custom : nil
+            engine.hostRemoteURL = "\(custom)/host?token=\(token)"
         } else if let httpsPort = activeHTTPSPort, tlsEnabled {
             let httpsBase = "https://\(lanIP):\(httpsPort)"
-            engine.httpsJoinURL = "\(httpsBase)/?code=\(code)"
-            engine.joinURL = "\(httpsBase)/?code=\(code)"
-            engine.hostRemoteURL = "\(httpsBase)/host?code=\(code)"
+            engine.httpsJoinURL = httpsBase
+            engine.joinURL = httpsBase
+            engine.hostRemoteURL = "\(httpsBase)/host?token=\(token)"
         } else {
             engine.httpsJoinURL = nil
-            engine.joinURL = "http://\(lanIP):\(activeHTTPPort)/?code=\(code)"
-            engine.hostRemoteURL = "http://\(lanIP):\(activeHTTPPort)/host?code=\(code)"
+            engine.joinURL = "http://\(lanIP):\(activeHTTPPort)"
+            engine.hostRemoteURL = "http://\(lanIP):\(activeHTTPPort)/host?token=\(token)"
         }
         engine.tvWebURL = "http://\(lanIP):\(activeHTTPPort)/tv"
     }
@@ -352,9 +352,9 @@ public final class LocalGameServer: ObservableObject {
                 if let json = Self.encodeJSON(env) { conn.sendWebSocketText(json) }
 
             case "host_subscribe":
-                let code = msg.roomCode?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() ?? ""
-                guard code == self.engine.roomCode else {
-                    let errEnv = ServerEnvelope(type: "error", error: "Enter the active 4-letter Room Code (\(self.engine.roomCode)) to unlock Host Remote.")
+                let token = (msg.hostToken ?? msg.roomCode)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard !token.isEmpty, token == self.engine.hostToken else {
+                    let errEnv = ServerEnvelope(type: "error", error: "Invalid Host Remote link — scan the Remote QR code from the Mac toolbar.")
                     if let json = Self.encodeJSON(errEnv) { conn.sendWebSocketText(json) }
                     return
                 }
@@ -420,12 +420,6 @@ public final class LocalGameServer: ObservableObject {
                 }
 
             case "join":
-                if let code = msg.roomCode?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
-                   !code.isEmpty, code != self.engine.roomCode {
-                    let errEnv = ServerEnvelope(type: "error", snapshot: nil, playerId: nil, error: "Room code \(code) does not match active room \(self.engine.roomCode).", lockoutMs: nil, sfx: nil, audioURL: nil)
-                    if let json = Self.encodeJSON(errEnv) { conn.sendWebSocketText(json) }
-                    return
-                }
                 let result = self.engine.registerOrReconnectPlayer(
                     existingId: msg.playerId,
                     name: msg.name ?? "",

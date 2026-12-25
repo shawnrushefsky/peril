@@ -198,7 +198,6 @@ public struct PublicFinalState: Codable, Sendable, Equatable {
 }
 
 public struct PublicGameSnapshot: Codable, Sendable, Equatable {
-    public let roomCode: String
     public let phase: GamePhase
     public let round: RoundKind
     public let boardTitle: String
@@ -232,6 +231,7 @@ public struct PublicGameSnapshot: Codable, Sendable, Equatable {
 public struct ClientMessage: Codable, Sendable {
     public let type: String
     public let action: String?
+    public let hostToken: String?
     public let playerId: String?
     public let roomCode: String?
     public let name: String?
