@@ -247,12 +247,18 @@ public final class BoardGeneratorService: Sendable {
         // Pick a challenging unused bank clue with a unique answer (or generate one in hybrid mode) for Final Peril
         onProgress("Selecting Final Peril & placing Daily Doubles...")
         let usedCatTitles = Set((singleCats + doubleCats).map { $0.title.uppercased() })
+        let themeTokens = trulyRandom ? [] : QuestionBankStore.themeTokens(from: theme)
         let remainingHard = candidates
             .filter {
                 !usedBankIds.contains($0.id)
                 && !usedAnswerKeys.contains(OpenTriviaService.normalizedAnswerKey($0.answer))
             }
             .sorted { a, b in
+                if !themeTokens.isEmpty {
+                    let aRel = QuestionBankStore.themeRelevanceScore(clue: a, tokens: themeTokens)
+                    let bRel = QuestionBankStore.themeRelevanceScore(clue: b, tokens: themeTokens)
+                    if aRel != bRel { return aRel > bRel }
+                }
                 let aFresh = !usedCatTitles.contains(a.category.uppercased())
                 let bFresh = !usedCatTitles.contains(b.category.uppercased())
                 if aFresh != bFresh { return aFresh }
@@ -265,7 +271,21 @@ public final class BoardGeneratorService: Sendable {
         var bankCount = singleResult.bankClueCount + doubleResult.bankClueCount
         var aiCount = singleResult.aiClueCount + doubleResult.aiClueCount
 
-        if let pickedFinal = remainingHard.first {
+        // In themed Hybrid mode, only pull Final Peril from the bank if it genuinely matches the theme;
+        // otherwise author a dedicated on-theme Final Peril so the finale fits the episode!
+        let bestBankFinal: BankClue?
+        if let candidate = remainingHard.first {
+            if allowOriginalGapFill && !themeTokens.isEmpty {
+                let rel = QuestionBankStore.themeRelevanceScore(clue: candidate, tokens: themeTokens)
+                bestBankFinal = rel >= 2.5 ? candidate : nil
+            } else {
+                bestBankFinal = candidate
+            }
+        } else {
+            bestBankFinal = nil
+        }
+
+        if let pickedFinal = bestBankFinal {
             usedBankIds.insert(pickedFinal.id)
             bankCount += 1
             finalClue = FinalClue(
@@ -351,17 +371,39 @@ public final class BoardGeneratorService: Sendable {
         let values = round.baseValues
         let valuesList = values.map { "$\($0)" }.joined(separator: ", ")
 
-        let catalogLines = pool.prefix(80).map { c in
-            "[\(c.id)] (cat:\(c.category), diff:\(c.difficultyRank)) Q: \(c.prompt) | A: \(c.answer)"
-        }.joined(separator: "\n")
+        // In Hybrid mode with a user-chosen theme, ONLY surface bank clues that actually relate to the theme
+        // so unrelated general-trivia entries never hijack a themed board (like "Winter Holidays")!
+        let themeTokens = trulyRandom ? [] : QuestionBankStore.themeTokens(from: theme)
+        let catalogCandidates: [BankClue]
+        if allowOriginalGapFill && !themeTokens.isEmpty {
+            catalogCandidates = pool.filter { QuestionBankStore.themeRelevanceScore(clue: $0, tokens: themeTokens) > 0 }
+        } else {
+            catalogCandidates = pool
+        }
 
-        let gapRule = allowOriginalGapFill
-            ? "PREFER selecting pre-validated clues from the catalog by setting \"bankId\". Polish \"prompt\" into crisp, authentic Jeopardy declarative style (an answer statement—NEVER a question with \"?\") while keeping the exact verified fact/answer. Only omit \"bankId\" and write an original declarative \"prompt\" + \"answer\" if the catalog lacks enough clues for a fresh category."
-            : "EVERY clue MUST reference a valid \"bankId\" from the catalog below. Do NOT invent new clues or change factual answers. Group bank clues into clever ALL-CAPS category titles and ensure every \"prompt\" is phrased in crisp Jeopardy declarative style (a statement, NEVER a question ending in \"?\")."
+        let catalogLines: String
+        if catalogCandidates.isEmpty {
+            catalogLines = "(No directly theme-matching clues in local bank — author crisp, 100% factually accurate original clues with \"bankId\": null for all themed categories.)"
+        } else {
+            catalogLines = catalogCandidates.prefix(80).map { c in
+                "[\(c.id)] (cat:\(c.category), diff:\(c.difficultyRank)) Q: \(c.prompt) | A: \(c.answer)"
+            }.joined(separator: "\n")
+        }
+
+        let gapRule: String
+        if allowOriginalGapFill {
+            if !trulyRandom {
+                gapRule = "THEME-FIRST HYBRID SOURCING: Use pre-validated catalog clues (\"bankId\") ONLY when they genuinely fit \"\(theme)\" and your category — NEVER force an unrelated catalog clue onto a themed board! Whenever the catalog lacks enough on-theme clues, freely set \"bankId\": null and write crisp, 100% factually accurate original declarative clues + answers tailored to \"\(theme)\". Polish any selected catalog \"prompt\" into authentic Jeopardy declarative style (a statement—NEVER a question with \"?\") while keeping its verified answer."
+            } else {
+                gapRule = "PREFER selecting pre-validated clues from the catalog by setting \"bankId\". Polish \"prompt\" into crisp, authentic Jeopardy declarative style (an answer statement—NEVER a question with \"?\") while keeping the exact verified fact/answer. Only omit \"bankId\" and write an original declarative \"prompt\" + \"answer\" if the catalog lacks enough clues for a fresh category."
+            }
+        } else {
+            gapRule = "EVERY clue MUST reference a valid \"bankId\" from the catalog below. Do NOT invent new clues or change factual answers. Group bank clues into clever ALL-CAPS category titles and ensure every \"prompt\" is phrased in crisp Jeopardy declarative style (a statement, NEVER a question ending in \"?\")."
+        }
 
         let themeGuidance = trulyRandom
             ? "- TRULY RANDOM EPISODE: There is NO overarching theme! Pick 6 wildly varied, completely unrelated classic Jeopardy categories at random (mixing history, pop culture, science, geography, food, music, wordplay, oddball trivia)."
-            : "- Treat the user's theme/topics as a LOOSE CREATIVE INSPIRATION — NOT a rigid checklist or literal category list! Riff freely on unexpected sub-angles, adjacent subjects, pop-culture twists, wordplay categories, and a couple of fun wildcard categories so the board feels like an authentic, varied Jeopardy episode rather than literal copies of the prompt words."
+            : "- STRONG THEME FIDELITY (\"\(theme)\"): This is a dedicated \"\(theme)\" episode! At least 5 of the 6 categories (and ideally all 6) MUST clearly connect to \"\(theme)\" through rich, varied, clever Jeopardy angles — e.g. movies/TV, music/songs, global traditions, history, literature, food & drink, science/nature, pop culture, or wordplay centered on \"\(theme)\". At most 1 category may be a playfully adjacent spin-off. Never drift into generic unrelated trivia!"
 
         let uniquenessRule: String
         if !avoidCategoryTitles.isEmpty {
@@ -424,7 +466,7 @@ public final class BoardGeneratorService: Sendable {
             : "\nDO NOT REUSE ANY OF THESE ALREADY-USED ANSWERS: \(avoidAnswerLabels.joined(separator: ", "))"
         let themeLine = trulyRandom
             ? "Mode: TRULY RANDOM (no overarching theme — choose 6 eclectic, unrelated categories!)"
-            : "General Theme Inspiration (loose guide, not strict requirements): \(theme)"
+            : "Episode Theme (anchor at least 5 of 6 categories in varied, creative angles on this theme): \(theme)"
         let archetypeSection = (allowOriginalGapFill && !archetypes.isEmpty)
             ? "\n" + ClassicCategoryArchetypes.formatPromptGuide(for: archetypes, trulyRandom: trulyRandom)
             : ""
@@ -658,7 +700,7 @@ public final class BoardGeneratorService: Sendable {
 
         let themeGuidance = trulyRandom
             ? "- TRULY RANDOM EPISODE: There is NO overarching theme! Pick 6 wildly varied, completely unrelated classic Jeopardy categories at random (mixing history, pop culture, science, geography, food, music, wordplay, oddball trivia)."
-            : "- Treat the user's theme/topics as a LOOSE CREATIVE INSPIRATION — NOT a rigid checklist or literal category list! Riff freely on clever sub-angles, adjacent topics, playful wordplay categories (like quoted letters, Before & After, or Rhyme Time), and fresh surprise angles so the show feels richly varied."
+            : "- STRONG THEME FIDELITY (\"\(theme)\"): This is a dedicated \"\(theme)\" episode! At least 5 of the 6 categories (and ideally all 6) MUST clearly connect to \"\(theme)\" through rich, varied, clever Jeopardy angles — e.g. movies/TV, music/songs, global traditions, history, literature, food & drink, science/nature, pop culture, or wordplay centered on \"\(theme)\". At most 1 category may be a playfully adjacent spin-off. Keep every category distinct and lively without drifting into unrelated generic trivia!"
 
         let uniquenessRule = avoidCategoryTitles.isEmpty
             ? "- Make all 6 categories clearly distinct with zero topic overlap."
@@ -704,7 +746,7 @@ public final class BoardGeneratorService: Sendable {
             : "\nDO NOT REUSE ANY OF THESE ALREADY-USED ANSWERS: \(avoidAnswers.joined(separator: ", "))"
         let themeLine = trulyRandom
             ? "Mode: TRULY RANDOM (no overarching theme — choose 6 eclectic, completely unrelated categories!)"
-            : "General Theme Inspiration (loose guide, not strict requirements): \(theme)"
+            : "Episode Theme (anchor at least 5 of 6 categories in varied, creative angles on this theme): \(theme)"
         let archetypeSection = !archetypes.isEmpty
             ? "\n" + ClassicCategoryArchetypes.formatPromptGuide(for: archetypes, trulyRandom: trulyRandom)
             : ""
@@ -762,7 +804,7 @@ public final class BoardGeneratorService: Sendable {
     ) async throws -> (title: String?, description: String?, finalClue: FinalClue) {
         let systemPrompt = """
         Write a memorable Final Peril clue plus a catchy 2-5 word show title and crisp, playful 1-sentence TV-guide episode description (highlighting a few of tonight's categories—no clue counts or AI clichés).
-        The Final Peril clue should be challenging, clever, and have an unmistakable, iconic single answer that was NOT already used earlier in the game.
+        The Final Peril clue MUST clearly fit the episode's theme, be challenging and clever, and have an unmistakable, iconic single answer that was NOT already used earlier in the game.
         Return ONLY valid JSON:
         {
           "title": "Catchy Episode Title",

@@ -1166,6 +1166,23 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertNotNil(engine.activeClue?.answerDeadlineEpochMs)
     }
 
+    func testThemedBoardTokenStemmingAndFormatLensesStayOnTheme() {
+        let tokens = QuestionBankStore.themeTokens(from: "Winter Holidays")
+        XCTAssertTrue(tokens.contains("winter"))
+        XCTAssertTrue(tokens.contains("holiday")) // singular stem matches "holiday" clues!
+
+        let onTheme = BankClue(id: "1", source: "Test", category: "HOLIDAY TRADITIONS", prompt: "This holiday lights eight candles.", answer: "Hanukkah")
+        let offTheme = BankClue(id: "2", source: "Test", category: "BIOLOGY", prompt: "The powerhouse of the cell.", answer: "Mitochondria")
+
+        XCTAssertGreaterThan(QuestionBankStore.themeRelevanceScore(clue: onTheme, tokens: tokens), 0)
+        XCTAssertEqual(QuestionBankStore.themeRelevanceScore(clue: offTheme, tokens: tokens), 0)
+
+        let blueprint = ClassicCategoryArchetypes.sampleEpisodeBlueprint()
+        let themedGuide = ClassicCategoryArchetypes.formatPromptGuide(for: blueprint.singleRound, trulyRandom: false)
+        XCTAssertTrue(themedGuide.contains("through the lens of the theme"))
+        XCTAssertFalse(themedGuide.contains("WORLD CAPITALS"))
+    }
+
     @MainActor
     func testCaptureReadmeScreenshotsIfRequested() async throws {
         guard ProcessInfo.processInfo.environment["PERIL_CAPTURE_SCREENSHOTS"] == "1" else { return }

@@ -246,8 +246,15 @@ public enum ClassicCategoryArchetypes {
     public static func formatPromptGuide(for archetypes: [CategoryArchetype], trulyRandom: Bool) -> String {
         let header = trulyRandom
             ? "Classic Quiz-Show Episode Blueprint (use this exact balanced mix of 6 eclectic archetypes—invent punchy ALL-CAPS titles for each):"
-            : "Classic Quiz-Show Style Palette (blend 1–2 of these signature wordplay/framing archetypes alongside categories loosely inspired by the theme):"
-        let slice = trulyRandom ? archetypes : Array(archetypes.prefix(3))
+            : "Optional Format Lenses (apply 1–2 of these Jeopardy category FORMATS through the lens of the theme — e.g. themed wordplay or a themed Photo/Musical clue — NEVER let these pull categories off-theme):"
+        // For themed boards, only offer format-based wordplay & multimedia lenses rather than unrelated subject buckets!
+        let slice: [CategoryArchetype]
+        if trulyRandom {
+            slice = archetypes
+        } else {
+            let lenses = archetypes.filter { $0.bucket == .wordplay || $0.bucket == .multimedia }
+            slice = lenses.isEmpty ? Array(archetypes.prefix(2)) : Array(lenses.prefix(2))
+        }
         let lines = slice.enumerated().map { idx, a in
             let ruleNote = a.spokenRuleHint.map { " [Host Rule Subtitle: \($0)]" } ?? ""
             return "  \(idx + 1). \(a.titleHint) — \(a.description)\(ruleNote)"

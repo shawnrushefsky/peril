@@ -104,7 +104,7 @@ public struct BoardGeneratorSheet: View {
                 TextField(
                     trulyRandom
                         ? "Truly Random — all 12 categories will be chosen randomly!"
-                        : "Loose vibe or starting topics (e.g. Science & Space, Classic Cinema, Cozy Night In)...",
+                        : "Episode theme (e.g. Winter Holidays, 90s Cinema, Science & Space, Cozy Night In)...",
                     text: $theme
                 )
                 .textFieldStyle(.roundedBorder)
@@ -113,7 +113,7 @@ public struct BoardGeneratorSheet: View {
                 Text(
                     trulyRandom
                         ? "Zero theme constraints — picks 12 completely random, unrelated categories (plus occasional Photo & Musical clues!)."
-                        : "Used as creative inspiration — Peril riffs freely with varied angles, wordplay, and occasional Photo & Musical clues."
+                        : "Guides the whole board — Peril builds varied Jeopardy angles, themed wordplay, Final Peril, and Photo/Musical clues around your theme."
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)

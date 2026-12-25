@@ -308,6 +308,51 @@ public final class QuestionBankStore: ObservableObject {
         return totalAdded
     }
 
+    /// Extracts normalized + lightly stemmed keywords from a user theme (e.g. "Winter Holidays" -> ["winter", "holidays", "holiday"]).
+    public nonisolated static func themeTokens(from theme: String) -> [String] {
+        let stopWords: Set<String> = [
+            "the", "and", "for", "with", "mix", "trivia", "board", "general",
+            "knowledge", "classic", "random", "truly", "about", "theme", "night", "edition"
+        ]
+        let raw = theme
+            .lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { $0.count >= 3 && !stopWords.contains($0) }
+
+        var expanded: [String] = []
+        var seen = Set<String>()
+        for tok in raw {
+            if seen.insert(tok).inserted { expanded.append(tok) }
+            // Light plural stemming so "holidays" matches "holiday", "movies" matches "movie", "stories" matches "story"
+            if tok.hasSuffix("ies"), tok.count >= 5 {
+                let stem = String(tok.dropLast(3)) + "y"
+                if seen.insert(stem).inserted { expanded.append(stem) }
+            } else if tok.hasSuffix("es"), tok.count >= 5 {
+                let stem = String(tok.dropLast(2))
+                if seen.insert(stem).inserted { expanded.append(stem) }
+            } else if tok.hasSuffix("s"), !tok.hasSuffix("ss"), tok.count >= 4 {
+                let stem = String(tok.dropLast())
+                if seen.insert(stem).inserted { expanded.append(stem) }
+            }
+        }
+        return expanded
+    }
+
+    /// Computes how directly a bank clue matches a user's theme tokens (0.0 means no theme match).
+    public nonisolated static func themeRelevanceScore(clue: BankClue, tokens: [String]) -> Double {
+        guard !tokens.isEmpty else { return 0 }
+        let catLower = clue.category.lowercased()
+        let promptLower = clue.prompt.lowercased()
+        let ansLower = clue.answer.lowercased()
+        var score = 0.0
+        for tok in tokens {
+            if catLower.contains(tok) { score += 5.0 }
+            if promptLower.contains(tok) { score += 2.6 }
+            if ansLower.contains(tok) { score += 2.2 }
+        }
+        return score
+    }
+
     /// Retrieves pre-validated clues for a theme/difficulty — or a pure random spread across all categories when `trulyRandom` is true!
     public nonisolated static func selectCandidates(
         from allClues: [BankClue],
@@ -348,43 +393,27 @@ public final class QuestionBankStore: ObservableObject {
             return picked.shuffled()
         }
 
-        let tokens = theme
-            .lowercased()
-            .components(separatedBy: CharacterSet.alphanumerics.inverted)
-            .filter { $0.count >= 3 && !["the", "and", "for", "with", "mix", "trivia", "board", "general", "knowledge", "classic", "random", "truly"].contains($0) }
+        let tokens = themeTokens(from: theme)
 
-        let scored: [(clue: BankClue, score: Double)] = allClues.map { clue in
-            var score = Double.random(in: 0.0...0.35) // subtle variety across runs
-            let catLower = clue.category.lowercased()
-            let promptLower = clue.prompt.lowercased()
-            let ansLower = clue.answer.lowercased()
-
-            if !tokens.isEmpty {
-                for tok in tokens {
-                    if catLower.contains(tok) { score += 5.0 }
-                    if promptLower.contains(tok) { score += 2.6 }
-                    if ansLower.contains(tok) { score += 2.2 }
-                }
-            } else {
-                score += 1.0
-            }
-
+        let scored: [(clue: BankClue, themeScore: Double, totalScore: Double)] = allClues.map { clue in
+            let tScore = tokens.isEmpty ? 1.0 : themeRelevanceScore(clue: clue, tokens: tokens)
             let diffDist = abs(clue.difficultyRank - targetRank)
-            score += (diffDist == 0 ? 0.6 : (diffDist == 1 ? 0.3 : 0.0))
-            return (clue, score)
+            let diffBonus = (diffDist == 0 ? 0.6 : (diffDist == 1 ? 0.3 : 0.0))
+            let total = tScore + diffBonus + Double.random(in: 0.0...0.35)
+            return (clue, tScore, total)
         }
 
-        let sorted = scored.sorted { $0.score > $1.score }
+        let sorted = scored.sorted { $0.totalScore > $1.totalScore }
         var picked: [BankClue] = []
         var pickedIds = Set<String>()
         var perCatCount: [String: Int] = [:]
-        // Treat theme tokens as general inspiration (~65% theme-matched, ~35% diverse wildcard categories)
-        // so Single & Double Peril always have wide, lively Jeopardy variety instead of repeating the same 3-4 topics!
-        let maxPerCat = tokens.isEmpty ? 14 : 18
-        let themeQuota = tokens.isEmpty ? limit : Int(Double(limit) * 0.65)
+        // Favor strongly theme-matched clues first (~85% theme-matched when available) so themed boards stay on-theme!
+        let maxPerCat = tokens.isEmpty ? 14 : 24
+        let themeQuota = tokens.isEmpty ? limit : Int(Double(limit) * 0.85)
 
         for entry in sorted {
             if picked.count >= themeQuota { break }
+            if !tokens.isEmpty && entry.themeScore <= 0 { break }
             let count = perCatCount[entry.clue.category, default: 0]
             if count < maxPerCat, pickedIds.insert(entry.clue.id).inserted {
                 picked.append(entry.clue)
