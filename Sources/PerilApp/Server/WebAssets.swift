@@ -632,9 +632,10 @@ public enum WebAssets {
                 g.gain.setValueAtTime(0.14, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.05);
                 osc.start(t); osc.stop(t + 0.06);
               } else if (kind === 'win_buzz') {
-                osc.type = 'sine'; osc.frequency.setValueAtTime(660, t); osc.frequency.setValueAtTime(990, t + 0.045);
-                g.gain.setValueAtTime(0.14, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
-                osc.start(t); osc.stop(t + 0.15);
+                // Ultra-crisp 75ms chime so it finishes well before the mic opens (never leaks into answer WAV!)
+                osc.type = 'sine'; osc.frequency.setValueAtTime(660, t); osc.frequency.setValueAtTime(990, t + 0.03);
+                g.gain.setValueAtTime(0.11, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.075);
+                osc.start(t); osc.stop(t + 0.08);
               } else if (kind === 'lockout') {
                 osc.type = 'sawtooth'; osc.frequency.setValueAtTime(160, t);
                 g.gain.setValueAtTime(0.12, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
@@ -856,17 +857,18 @@ public enum WebAssets {
                 playPhoneBeep('win_buzz');
                 if (navigator.vibrate) navigator.vibrate(55);
                 if (autoMicEnabled && micAvailable && !recordingMode) {
-                  // Let the 140ms phone buzz-in chime finish before opening the mic so it never enters the WAV (without clipping fast answers!)
+                  // Wait 200ms so the 75ms phone blip finishes completely before opening the mic;
+                  // VAD arming itself ignores the first 800ms so TV speaker buzz-in chimes can NEVER trigger early auto-submit!
                   autoMicTimer = setTimeout(() => {
                     autoMicTimer = null;
                     if (state && state.phase === 'playerAnswering' && state.activeClue && state.activeClue.activeBuzzerPlayerId === myPlayerId && !recordingMode && autoMicEnabled) {
                       const remMs = state.activeClue.answerDeadlineEpochMs
-                        ? Math.max(2000, state.activeClue.answerDeadlineEpochMs - (Date.now() + serverClockOffsetMs) - 150)
+                        ? Math.max(2500, state.activeClue.answerDeadlineEpochMs - (Date.now() + serverClockOffsetMs) - 150)
                         : 8000;
-                      // Stays open across the full timeout while thinking, and auto-submits 0.9s after you finish speaking!
-                      startRecording('answer', 900, remMs);
+                      // Stays open across the full timeout while thinking, and auto-submits 1.35s after you finish speaking!
+                      startRecording('answer', 1350, remMs);
                     }
-                  }, 165);
+                  }, 200);
                 }
               }
             } else if (recordingMode === 'answer' && nextState.phase !== 'playerAnswering') {
@@ -1027,32 +1029,45 @@ public enum WebAssets {
                 const now = Date.now();
                 const elapsed = now - recordingStartedAt;
 
-                // Discard just the first 50ms of audio to strip any mic-open click/chime tail without clipping fast answers!
-                if (elapsed < 50) {
+                // Discard the first 100ms of audio to strip any mic-open click or phone beep tail
+                if (elapsed < 100) {
                   recordedChunks.pop();
                   return;
                 }
 
-                // Calibrate ambient room noise floor over the next ~250ms (5 frames)
+                // Immunity window for TV/soundbar buzz-in chime + room echo:
+                // We STILL record audio during this window so fast speakers aren't clipped,
+                // but we NEVER allow a living-room buzz-in chime to arm auto-submit!
+                const vadArmDelayMs = (mode === 'answer') ? 800 : 350;
+                if (elapsed < vadArmDelayMs) {
+                  if (elapsed >= 350 && floorSamples < 5) {
+                    // Gently observe ambient floor without letting loud chime spikes set heardSpeech
+                    ambientNoiseFloor = Math.min(0.03, ambientNoiseFloor * 0.9 + Math.min(rms, 0.03) * 0.1);
+                  }
+                  return;
+                }
+
+                // Calibrate ambient room noise floor right AFTER any TV chime has finished
                 if (floorSamples < 5) {
                   floorAccum += rms;
                   floorSamples++;
                   ambientNoiseFloor = Math.min(0.035, Math.max(0.005, floorAccum / floorSamples));
                 }
 
-                // Hysteresis thresholds: require sustained speech (~180ms / 4 frames) to arm auto-stop,
-                // so a tap/click/cough never causes a premature cutoff!
-                const startThresh = Math.max(0.016, ambientNoiseFloor * 2.5);
-                const holdThresh = Math.max(0.011, ambientNoiseFloor * 1.7);
+                // Hysteresis thresholds: require sustained human speech (~270ms / 6 frames for answers, 4 for picks)
+                // to arm auto-stop, so a chime tail, cough, or tap can NEVER cut off a contestant!
+                const startThresh = Math.max(0.018, ambientNoiseFloor * 2.6);
+                const holdThresh = Math.max(0.012, ambientNoiseFloor * 1.7);
+                const requiredFrames = (mode === 'answer') ? 6 : 4;
 
                 if (rms > startThresh) {
                   speechFrameCount++;
                   lastSpeechAt = now;
-                  if (speechFrameCount >= 4) heardSpeech = true;
+                  if (speechFrameCount >= requiredFrames) heardSpeech = true;
                 } else if (heardSpeech && rms > holdThresh) {
                   lastSpeechAt = now;
                 } else if (!heardSpeech) {
-                  // Decay stray 1-frame noise spikes and gently track quiet room floor
+                  // Decay stray spikes and gently track quiet room floor
                   speechFrameCount = Math.max(0, speechFrameCount - 1);
                   ambientNoiseFloor = ambientNoiseFloor * 0.96 + Math.min(rms, 0.03) * 0.04;
                 }
@@ -1067,7 +1082,8 @@ public enum WebAssets {
                   } catch (_) {}
                 }
 
-                if (autoSilenceMs > 0 && heardSpeech && (now - lastSpeechAt) > autoSilenceMs && elapsed > 900) {
+                const minElapsedBeforeAutoStop = (mode === 'answer') ? 1600 : 1000;
+                if (autoSilenceMs > 0 && heardSpeech && (now - lastSpeechAt) > autoSilenceMs && elapsed > minElapsedBeforeAutoStop) {
                   stopAndSendRecording();
                 } else if (elapsed > recordingMaxMs) {
                   // On board_pick / wager, don't send empty silence if nobody spoke; on answer, always submit at timeout!
@@ -1601,9 +1617,9 @@ public enum WebAssets {
                 if (recordingMode === 'answer') stopAndSendRecording(true);
                 else {
                   const remMs = (state && state.activeClue && state.activeClue.answerDeadlineEpochMs)
-                    ? Math.max(2000, state.activeClue.answerDeadlineEpochMs - (Date.now() + serverClockOffsetMs) - 150)
+                    ? Math.max(2500, state.activeClue.answerDeadlineEpochMs - (Date.now() + serverClockOffsetMs) - 150)
                     : 8000;
-                  startRecording('answer', 900, remMs);
+                  startRecording('answer', 1350, remMs);
                 }
               };
               const inp = document.getElementById('textAnsInput');

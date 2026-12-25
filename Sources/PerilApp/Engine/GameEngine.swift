@@ -17,6 +17,7 @@ public final class GameEngine: ObservableObject {
     @Published public private(set) var lastCategoryIndex: Int?
     @Published public private(set) var roundIntroCategoryIndex: Int = -1
     @Published public private(set) var activeClue: ActiveClueContext?
+    @Published public private(set) var lastCompletedClue: ActiveClueContext?
     @Published public private(set) var finalContext: FinalPerilContext?
     @Published public private(set) var hostBannerText: String?
     @Published public private(set) var highlightedCategoryIndex: Int?
@@ -271,6 +272,7 @@ public final class GameEngine: ObservableObject {
         activeSingleCategories = resetUsage(selectedBoard.singleRound)
         activeDoubleCategories = resetUsage(selectedBoard.doubleRound)
         activeClue = nil
+        lastCompletedClue = nil
         finalContext = nil
         highlightedCategoryIndex = nil
         highlightedClueIndex = nil
@@ -406,6 +408,9 @@ public final class GameEngine: ObservableObject {
     }
 
     private func enterBoardPhase(announceSelector: Bool) {
+        if let completed = activeClue, completed.lastAnsweredPlayerId != nil {
+            lastCompletedClue = completed
+        }
         activeClue = nil
         highlightedCategoryIndex = nil
         highlightedClueIndex = nil
@@ -692,6 +697,7 @@ public final class GameEngine: ObservableObject {
         guard !clue.isUsed else { return }
 
         cancelTimersAndSpeech()
+        lastCompletedClue = nil
         highlightedCategoryIndex = nil
         highlightedClueIndex = nil
         lastCategoryIndex = categoryIndex
@@ -1071,7 +1077,7 @@ public final class GameEngine: ObservableObject {
         beginPlayerAnswering(playerId: playerId, buzzMs: reactionMs)
     }
 
-    private func beginPlayerAnswering(playerId: String, buzzMs: Int?) {
+    private func beginPlayerAnswering(playerId: String, buzzMs: Int?, playBuzzChime: Bool = true) {
         guard var ctx = activeClue else { return }
         cancelTimersAndSpeech()
 
@@ -1083,7 +1089,7 @@ public final class GameEngine: ObservableObject {
         activeClue = ctx
         phase = .playerAnswering
 
-        if let idx = players.firstIndex(where: { $0.id == playerId }) {
+        if playBuzzChime, let idx = players.firstIndex(where: { $0.id == playerId }) {
             players[idx].stats.buzzWins += 1
             if let ms = buzzMs {
                 if let fastest = players[idx].stats.fastestBuzzMs {
@@ -1095,9 +1101,15 @@ public final class GameEngine: ObservableObject {
         }
 
         let pName = player(id: playerId)?.name ?? "Player"
-        hostBannerText = "\(pName) buzzed in! Listening for your question..."
-        log("\(pName) buzzed in" + (buzzMs.map { " (\($0)ms)" } ?? "") + ".")
-        playSFX(.buzzIn)
+        hostBannerText = playBuzzChime
+            ? "\(pName) buzzed in! Listening for your question..."
+            : "Try again, \(pName) — your mic is live!"
+        log(playBuzzChime
+            ? "\(pName) buzzed in" + (buzzMs.map { " (\($0)ms)" } ?? "") + "."
+            : "Host reopened mic for \(pName) to try again.")
+        if playBuzzChime {
+            playSFX(.buzzIn)
+        }
         broadcast()
 
         let answerSecs = settings.answerTimeSeconds
@@ -1398,12 +1410,55 @@ public final class GameEngine: ObservableObject {
         }
     }
 
-    // MARK: - Host Override Controls
+    // MARK: - Host Override & Try Again Controls
+
+    /// Reverses any score/stat impact from the active (or just-completed) clue and immediately
+    /// re-opens the contestant's microphone with a fresh full timer (with zero buzz-in chime interference!).
+    public func hostRetryLastAnswer(playerId explicitPlayerId: String? = nil) {
+        let sourceCtx: ActiveClueContext?
+        if let live = activeClue {
+            sourceCtx = live
+        } else if let prev = lastCompletedClue {
+            sourceCtx = prev
+        } else {
+            return
+        }
+        guard var ctx = sourceCtx else { return }
+        guard let targetId = explicitPlayerId ?? ctx.lastAnsweredPlayerId ?? ctx.activeBuzzerPlayerId else { return }
+
+        cancelTimersAndSpeech()
+
+        // Reverse any score & stat change if this player was already judged on this clue
+        if ctx.lastAnsweredPlayerId == targetId,
+           let prevDelta = ctx.lastAwardedDelta,
+           let idx = players.firstIndex(where: { $0.id == targetId }) {
+            players[idx].score -= prevDelta
+            if prevDelta > 0 {
+                players[idx].stats.correctCount = max(0, players[idx].stats.correctCount - 1)
+            } else if prevDelta < 0 {
+                players[idx].stats.incorrectCount = max(0, players[idx].stats.incorrectCount - 1)
+            }
+        }
+
+        ctx.attemptedPlayerIds.removeAll { $0 == targetId }
+        ctx.lastJudgeResult = nil
+        ctx.lastAwardedDelta = nil
+        ctx.lastAnsweredPlayerId = nil
+        ctx.liveTranscript = nil
+        activeClue = ctx
+        lastCompletedClue = nil
+
+        beginPlayerAnswering(playerId: targetId, buzzMs: nil, playBuzzChime: false)
+    }
 
     public func hostOverrideLastVerdict(accept: Bool) {
-        guard var ctx = activeClue,
+        let restoringFromBoard = (activeClue == nil && lastCompletedClue != nil)
+        guard var ctx = activeClue ?? lastCompletedClue,
               let lastPlayerId = ctx.lastAnsweredPlayerId,
               let idx = players.firstIndex(where: { $0.id == lastPlayerId }) else { return }
+        if restoringFromBoard {
+            lastCompletedClue = nil
+        }
 
         cancelTimersAndSpeech()
         let prevDelta = ctx.lastAwardedDelta ?? 0

@@ -756,6 +756,17 @@ public struct HostDashboardView: View {
                                     .foregroundStyle(StudioPalette.cyanGlow)
                             }
                             Spacer()
+                            if let retryPid = ctx.activeBuzzerPlayerId ?? ctx.lastAnsweredPlayerId,
+                               let retryName = engine.player(id: retryPid)?.name {
+                                Button {
+                                    engine.hostRetryLastAnswer(playerId: retryPid)
+                                } label: {
+                                    Label("Try Again (\(retryName))", systemImage: "arrow.counterclockwise")
+                                }
+                                .buttonStyle(StudioGlassButtonStyle(accent: gold))
+                                .keyboardShortcut("r", modifiers: [.command, .shift])
+                                .help("Undo any deduction and reopen \(retryName)'s mic with a fresh timer (⌘⇧R)")
+                            }
                             if ctx.resolvedMediaKind == .audio {
                                 Button {
                                     engine.hostReplayClueAudio()
@@ -820,6 +831,12 @@ public struct HostDashboardView: View {
                                     .font(.caption)
                                     .foregroundStyle(softText)
                                 Spacer()
+                                Button {
+                                    engine.hostRetryLastAnswer()
+                                } label: {
+                                    Label("Try Again", systemImage: "arrow.counterclockwise")
+                                }
+                                .buttonStyle(StudioGlassButtonStyle(accent: gold))
                                 Button("Override: Accept") { engine.hostOverrideLastVerdict(accept: true) }
                                     .buttonStyle(StudioGlassButtonStyle(accent: emerald))
                                     .keyboardShortcut("a", modifiers: [.command, .shift])
@@ -861,6 +878,44 @@ public struct HostDashboardView: View {
                     }
                 }
             } else if engine.phase == .board {
+                if let prev = engine.lastCompletedClue,
+                   let pid = prev.lastAnsweredPlayerId,
+                   let pName = engine.player(id: pid)?.name {
+                    HStack(spacing: 10) {
+                        Image(systemName: "arrow.uturn.backward.circle.fill")
+                            .foregroundStyle(gold)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Last Clue: \(prev.categoryTitle) ($\(prev.effectiveWager)) — \(pName)")
+                                .font(.caption.bold())
+                                .foregroundStyle(.white)
+                            if let spoken = prev.liveTranscript, !spoken.isEmpty {
+                                Text("Heard: \"\(spoken)\" • Expected: \(prev.clue.answer)")
+                                    .font(.caption2)
+                                    .foregroundStyle(softText.opacity(0.85))
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer()
+                        Button {
+                            engine.hostRetryLastAnswer(playerId: pid)
+                        } label: {
+                            Label("Try Again (\(pName))", systemImage: "arrow.counterclockwise")
+                        }
+                        .buttonStyle(StudioGlassButtonStyle(accent: gold))
+                        .keyboardShortcut("r", modifiers: [.command, .shift])
+
+                        Button("Credit Correct") {
+                            engine.hostOverrideLastVerdict(accept: true)
+                        }
+                        .buttonStyle(StudioGlassButtonStyle(accent: emerald))
+                        .keyboardShortcut("a", modifiers: [.command, .shift])
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(gold.opacity(0.35), lineWidth: 1))
+                }
+
                 // Authentic Mini Jeopardy Host Board (with secret ★ Daily Double markers!)
                 StudioCard("Interactive Host Board • \(engine.player(id: engine.selectingPlayerId)?.name ?? "Player") controls the board", icon: "square.grid.3x2.fill", accent: gold) {
                     VStack(spacing: 12) {

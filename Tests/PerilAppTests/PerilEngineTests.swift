@@ -880,6 +880,37 @@ final class PerilEngineTests: XCTestCase {
     }
 
     @MainActor
+    func testHostRetryLastAnswerRestoresScoreAndReopensMic() async throws {
+        let settings = SettingsStore(persistToDisk: false)
+        settings.hostVoiceEnabled = false
+        settings.soundEffectsEnabled = false
+        settings.llmProvider = .gemini
+        settings.geminiAPIKey = ""
+        let engine = GameEngine(settings: settings, initialBoard: BundledBoards.openingNightBoard())
+        let p1 = try engine.registerOrReconnectPlayer(existingId: nil, name: "Mom", colorHex: nil, signatureDataURL: nil).get()
+
+        engine.startGame()
+        engine.skipRoundIntro()
+        engine.hostAdjustScore(playerId: p1.id, delta: 1000)
+        engine.selectClue(categoryIndex: 0, clueIndex: 0, byPlayerId: p1.id)
+        engine.hostForceOpenBuzzers()
+        engine.handleBuzz(playerId: p1.id)
+        XCTAssertEqual(engine.phase, .playerAnswering)
+
+        // Simulate empty / missed-mic submission docking $200
+        engine.evaluatePlayerResponse(playerId: p1.id, audioData: nil, mimeType: nil, textAnswer: "")
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(engine.player(id: p1.id)?.score, 800)
+
+        // Host clicks "Try Again": score returns to $1,000 and Mom's mic reopens with a fresh timer!
+        engine.hostRetryLastAnswer()
+        XCTAssertEqual(engine.player(id: p1.id)?.score, 1000)
+        XCTAssertEqual(engine.phase, .playerAnswering)
+        XCTAssertEqual(engine.activeClue?.activeBuzzerPlayerId, p1.id)
+        XCTAssertFalse(engine.activeClue?.attemptedPlayerIds.contains(p1.id) == true)
+    }
+
+    @MainActor
     func testCaptureReadmeScreenshotsIfRequested() async throws {
         guard ProcessInfo.processInfo.environment["PERIL_CAPTURE_SCREENSHOTS"] == "1" else { return }
 
