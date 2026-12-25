@@ -2303,4 +2303,51 @@ final class PerilEngineTests: XCTestCase {
         let emptyPrompt = JudgeService.buildHostIntroPrompt(hostProfile: HostProfile(), boardTitle: "Opening Night", playerNames: [])
         XCTAssertTrue(emptyPrompt.contains("NEVER say 'lone contestant'"))
     }
+
+    @MainActor
+    func testPlayerSpokenNamePronunciationSubstitutionAndCleanup() throws {
+        // 1. Whole-word TTS substitution keeps display spellings intact while replacing spoken names
+        let p1 = Player(name: "Siobhan", spokenName: "Shuh-vawn")
+        let p2 = Player(name: "Niamh", spokenName: "Neeve")
+        let substituted = Player.applySpokenNameSubstitutions(
+            to: "That's it, Siobhan! Niamh, you're up next—and Siobhan takes the lead!",
+            players: [p1, p2]
+        )
+        XCTAssertEqual(
+            substituted,
+            "That's it, Shuh-vawn! Neeve, you're up next—and Shuh-vawn takes the lead!"
+        )
+
+        // 2. Phonetic cleanup strips natural spoken prefixes & rhyme explanations
+        XCTAssertEqual(
+            JudgeService.cleanPhoneticRespelling("It's pronounced Shuh-vawn, rhymes with dawn.", fallback: "Siobhan"),
+            "Shuh-vawn"
+        )
+        XCTAssertEqual(
+            JudgeService.cleanPhoneticRespelling("Call me Wah-keen!", fallback: "Joaquin"),
+            "Wah-keen"
+        )
+
+        // 3. GameEngine stores spokenName without altering display name & applies it in spokenTextForTTS
+        let settings = SettingsStore(persistToDisk: false)
+        settings.hostVoiceEnabled = false
+        settings.soundEffectsEnabled = false
+        let engine = GameEngine(settings: settings, initialBoard: BundledBoards.openingNightBoard())
+        let joined = try engine.registerOrReconnectPlayer(
+            existingId: nil,
+            name: "Siobhan",
+            colorHex: nil,
+            signatureDataURL: nil,
+            spokenName: "Shuh-vawn"
+        ).get()
+        XCTAssertEqual(joined.name, "Siobhan")
+        XCTAssertEqual(joined.spokenName, "Shuh-vawn")
+        XCTAssertEqual(engine.spokenTextForTTS("Right you are, Siobhan."), "Right you are, Shuh-vawn.")
+
+        // 4. Mobile podium HTML includes teach/test pronunciation controls & localStorage persistence
+        let mobileHTML = WebAssets.phoneControllerHTML()
+        XCTAssertTrue(mobileHTML.contains("teach_name_pronunciation"))
+        XCTAssertTrue(mobileHTML.contains("test_name_pronunciation"))
+        XCTAssertTrue(mobileHTML.contains("peril_player_spoken_name"))
+    }
 }

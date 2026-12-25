@@ -183,18 +183,24 @@ public final class GameEngine: ObservableObject {
         existingId: String?,
         name: String,
         colorHex: String?,
-        signatureDataURL: String?
+        signatureDataURL: String?,
+        spokenName: String? = nil
     ) -> Result<Player, EngineError> {
         let cleanName = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(20))
         guard !cleanName.isEmpty else {
             return .failure(.invalidInput("Please enter your name."))
         }
+        let cleanSpoken: String? = {
+            guard let raw = spokenName?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+            return String(raw.prefix(36))
+        }()
 
         if let existingId, let idx = players.firstIndex(where: { $0.id == existingId }) {
             players[idx].name = cleanName
             players[idx].isConnected = true
             if let c = colorHex, !c.isEmpty { players[idx].colorHex = c }
             if let sig = signatureDataURL, !sig.isEmpty { players[idx].signatureDataURL = sig }
+            if spokenName != nil { players[idx].spokenName = cleanSpoken }
             log("\(cleanName) reconnected.")
             broadcast()
             return .success(players[idx])
@@ -205,6 +211,7 @@ public final class GameEngine: ObservableObject {
             players[idx].isConnected = true
             if let c = colorHex, !c.isEmpty { players[idx].colorHex = c }
             if let sig = signatureDataURL, !sig.isEmpty { players[idx].signatureDataURL = sig }
+            if spokenName != nil { players[idx].spokenName = cleanSpoken }
             log("\(cleanName) rejoined.")
             broadcast()
             return .success(players[idx])
@@ -218,6 +225,7 @@ public final class GameEngine: ObservableObject {
         let assignedColor = (colorHex?.isEmpty == false) ? colorHex! : palette[players.count % palette.count]
         let player = Player(
             name: cleanName,
+            spokenName: cleanSpoken,
             colorHex: assignedColor,
             score: 0,
             isConnected: true,
@@ -233,6 +241,73 @@ public final class GameEngine: ObservableObject {
             warmUpStudioInBackground()
         }
         return .success(player)
+    }
+
+    /// Updates a player's phonetic pronunciation override without changing their on-screen display name.
+    public func setPlayerSpokenName(playerId: String, spokenName: String?) {
+        guard let idx = players.firstIndex(where: { $0.id == playerId }) else { return }
+        let trimmed = spokenName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        players[idx].spokenName = trimmed.isEmpty ? nil : String(trimmed.prefix(36))
+        log("Updated pronunciation for \(players[idx].name) → \"\(players[idx].effectiveSpokenName)\".")
+        broadcast()
+        if phase == .lobby {
+            warmUpStudioInBackground()
+        }
+    }
+
+    /// Resolves a player's spoken name-pronunciation clip into a phonetic respelling, saves it if joined,
+    /// and speaks a short host confirmation when in the lobby so the player can hear it right away.
+    public func teachPlayerNamePronunciation(
+        playerId: String?,
+        displayName: String,
+        audioData: Data?,
+        mimeType: String,
+        transcriptHint: String?
+    ) async -> JudgeService.NamePronunciationResolution {
+        let resolvedDisplay: String
+        if let pid = playerId, let existing = player(id: pid) {
+            resolvedDisplay = existing.name
+        } else {
+            let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            resolvedDisplay = trimmed.isEmpty ? "Player" : trimmed
+        }
+
+        let resolution = await judgeService.resolveNamePronunciation(
+            displayName: resolvedDisplay,
+            audioData: audioData,
+            mimeType: mimeType,
+            transcriptHint: transcriptHint,
+            sttService: sttService,
+            sttConfig: currentSTTConfig(),
+            llmConfig: currentLLMConfig()
+        )
+
+        if let pid = playerId, player(id: pid) != nil {
+            setPlayerSpokenName(playerId: pid, spokenName: resolution.spokenName)
+        }
+
+        if phase == .lobby {
+            testPlayerSpokenName(displayName: resolvedDisplay, spokenName: resolution.spokenName)
+        }
+        return resolution
+    }
+
+    /// Plays a brief host voice greeting using the player's phonetic pronunciation (lobby only so it never interrupts live clues).
+    public func testPlayerSpokenName(displayName: String, spokenName: String?) {
+        guard phase == .lobby else { return }
+        let cleanSpoken = spokenName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let target = cleanSpoken.isEmpty ? displayName.trimmingCharacters(in: .whitespacesAndNewlines) : cleanSpoken
+        guard !target.isEmpty else { return }
+        speechFlowTask?.cancel()
+        speechFlowTask = Task { @MainActor [weak self] in
+            await self?.speakHost("Welcome to Peril, \(target)!")
+        }
+    }
+
+    /// Applies any player phonetic `spokenName` overrides right before sending text to TTS,
+    /// leaving on-screen TV and podium display spellings untouched.
+    public func spokenTextForTTS(_ text: String) -> String {
+        Player.applySpokenNameSubstitutions(to: text, players: players)
     }
 
     public func markPlayerDisconnected(_ playerId: String) {
@@ -317,7 +392,8 @@ public final class GameEngine: ObservableObject {
                 var warmQueue: [String] = [introLine]
                 warmQueue.append(contentsOf: categories.map(\.spokenIntroduction))
                 warmQueue.append(contentsOf: hostProfile.prewarmableStudioLines(playerNames: playerNames))
-                self.hostAudio.prefetch(texts: warmQueue, config: ttsCfg, maxConcurrent: 1, replaceExisting: true)
+                let spokenQueue = warmQueue.map { self.spokenTextForTTS($0) }
+                self.hostAudio.prefetch(texts: spokenQueue, config: ttsCfg, maxConcurrent: 1, replaceExisting: true)
             }
             self.clueMedia.prefetch(categories: categories, elevenLabsAPIKey: self.settings.elevenLabsAPIKey)
         }
@@ -587,7 +663,7 @@ public final class GameEngine: ObservableObject {
                             : "Pre-generating category \(idx) of \(categories.count)…"
                         self.warmUpProgress = 0.68 + 0.28 * (Double(idx) / Double(max(1, priorityClips.count)))
                         self.broadcast()
-                        await self.hostAudio.warmClip(clipText, config: refreshedTTS)
+                        await self.hostAudio.warmClip(self.spokenTextForTTS(clipText), config: refreshedTTS)
                     }
                 }
 
@@ -668,7 +744,8 @@ public final class GameEngine: ObservableObject {
             var roundQueue = categories.map(\.spokenIntroduction)
             roundQueue.append(contentsOf: hostProfile.prewarmableStudioLines(playerNames: playerNames))
             roundQueue.append(contentsOf: buildRoundPrefetchQueue(includeCategoryIntros: false, categories: categories))
-            hostAudio.prefetch(texts: roundQueue, config: ttsCfg, maxConcurrent: 3, replaceExisting: true)
+            let spokenQueue = roundQueue.map { spokenTextForTTS($0) }
+            hostAudio.prefetch(texts: spokenQueue, config: ttsCfg, maxConcurrent: 3, replaceExisting: true)
         }
         clueMedia.prefetch(categories: categories, elevenLabsAPIKey: settings.elevenLabsAPIKey)
 
@@ -2577,7 +2654,8 @@ public final class GameEngine: ObservableObject {
 
     private func speakHost(_ text: String) async {
         let cfg = currentTTSConfig()
-        _ = await hostAudio.speak(text, enabled: settings.hostVoiceEnabled, config: cfg) { [weak self] clipId in
+        let spoken = spokenTextForTTS(text)
+        _ = await hostAudio.speak(spoken, enabled: settings.hostVoiceEnabled, config: cfg) { [weak self] clipId in
             guard let self else { return }
             self.latestClipIdForWeb = clipId
             self.broadcast(audioURL: "/audio/\(clipId).mp3")

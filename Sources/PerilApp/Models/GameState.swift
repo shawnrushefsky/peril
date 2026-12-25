@@ -257,6 +257,7 @@ public struct ClientMessage: Codable, Sendable {
     public let playerId: String?
     public let roomCode: String?
     public let name: String?
+    public let spokenName: String?
     public let colorHex: String?
     public let signatureDataURL: String?
     public let categoryIndex: Int?
@@ -293,6 +294,8 @@ public struct ServerEnvelope: Codable, Sendable {
     public let boardGenRunning: Bool?
     public let boardGenStatus: String?
     public let boardGenTranscript: String?
+    public let spokenName: String?
+    public let heardText: String?
 
     public init(
         type: String,
@@ -308,7 +311,9 @@ public struct ServerEnvelope: Codable, Sendable {
         hasConfiguredLLM: Bool? = nil,
         boardGenRunning: Bool? = nil,
         boardGenStatus: String? = nil,
-        boardGenTranscript: String? = nil
+        boardGenTranscript: String? = nil,
+        spokenName: String? = nil,
+        heardText: String? = nil
     ) {
         self.type = type
         self.snapshot = snapshot
@@ -324,5 +329,7 @@ public struct ServerEnvelope: Codable, Sendable {
         self.boardGenRunning = boardGenRunning
         self.boardGenStatus = boardGenStatus
         self.boardGenTranscript = boardGenTranscript
+        self.spokenName = spokenName
+        self.heardText = heardText
     }
 }

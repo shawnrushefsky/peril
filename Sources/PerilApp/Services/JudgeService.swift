@@ -56,6 +56,159 @@ public final class JudgeService: Sendable {
         let line: String
     }
 
+    public struct NamePronunciationResolution: Sendable, Equatable {
+        public let spokenName: String
+        public let heardText: String?
+
+        public init(spokenName: String, heardText: String?) {
+            self.spokenName = spokenName
+            self.heardText = heardText
+        }
+    }
+
+    private struct NamePronunciationPayload: Codable {
+        let heard: String?
+        let phonetic: String?
+    }
+
+    /// Cleans a spoken pronunciation cue or phonetic respelling (e.g. `"It's pronounced Shuh-vawn."` -> `"Shuh-vawn"`).
+    public static func cleanPhoneticRespelling(_ raw: String, fallback: String) -> String {
+        var text = raw
+            .replacingOccurrences(of: "’", with: "'")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let prefixPatterns = [
+            #"^(?:actually\s+)?(?:it'?s\s+)?(?:pronounced|pronounce\s+it|said|spelled|sounds)\s+(?:like\s+|as\s+)?"#,
+            #"^(?:my\s+name\s+is|call\s+me|say\s+it\s+like|say\s+it|it\s+is)\s+"#
+        ]
+        for pattern in prefixPatterns {
+            text = text.replacingOccurrences(of: pattern, with: "", options: [.regularExpression, .caseInsensitive])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        // Strip trailing rhyme explanations if no LLM rewrote it (e.g. "Shuh-vawn, rhymes with dawn" -> "Shuh-vawn")
+        if let rhymeRange = text.range(of: #",?\s*(?:it\s+)?rhymes?\s+with\b.*$"#, options: [.regularExpression, .caseInsensitive]) {
+            text.removeSubrange(rhymeRange)
+        }
+
+        text = text.trimmingCharacters(in: CharacterSet(charactersIn: "\"'“”.,!?;:() "))
+        let filtered = String(text.filter { $0.isLetter || $0 == " " || $0 == "-" || $0 == "'" })
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let capped = String(filtered.prefix(36)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return capped.isEmpty ? fallback : capped
+    }
+
+    /// Converts a player's verbal pronunciation clip (e.g. saying their name aloud or explaining "pronounced Shuh-vawn, rhymes with dawn")
+    /// into a clean English phonetic respelling that works across Kokoro, ElevenLabs, OpenAI Audio, and macOS Speech.
+    public func resolveNamePronunciation(
+        displayName: String,
+        audioData: Data?,
+        mimeType: String,
+        transcriptHint: String?,
+        sttService: STTService,
+        sttConfig: STTConfig,
+        llmConfig: LLMConfig?
+    ) async -> NamePronunciationResolution {
+        let cleanDisplay = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallback = cleanDisplay.isEmpty ? "Player" : cleanDisplay
+
+        // Path A: Direct multimodal audio LLM (Gemini or Baseten audio) hears the exact vowels & stress directly!
+        if let audioData, !audioData.isEmpty,
+           let config = llmConfig, config.isConfigured,
+           config.supportsDirectAudioJudging {
+            let systemPrompt = """
+            You are a pronunciation coach for a television quiz-show host's text-to-speech engine.
+            Listen carefully to how the contestant pronounces their name ("\(fallback)").
+            They may simply say their name aloud OR explain it (e.g., "It's pronounced Shuh-vawn, rhymes with dawn").
+            Return ONLY valid JSON: {"heard": "<short transcript of what they said>", "phonetic": "<simple English phonetic respelling>"}.
+            Rules for "phonetic":
+            - Use plain English spelling/syllables with optional hyphens (e.g., "Shuh-vawn" for Siobhan, "Neeve" for Niamh, "Wah-keen" for Joaquin, "Win" for Nguyen).
+            - NEVER use IPA symbols, brackets, slashes, or explanations — ONLY the speakable phonetic name (1-4 words max).
+            """
+            if let jsonStr = try? await llmClient.completeAudioJSON(
+                systemPrompt: systemPrompt,
+                userPrompt: "Written name: \(fallback). Listen to the attached audio and return the best English TTS phonetic respelling.",
+                audioData: audioData,
+                mimeType: mimeType,
+                config: config,
+                temperature: 0.1,
+                maxTokens: 120
+            ),
+               let data = jsonStr.data(using: .utf8),
+               let parsed = try? JSONDecoder().decode(NamePronunciationPayload.self, from: data),
+               let phonetic = parsed.phonetic,
+               !phonetic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let cleaned = Self.cleanPhoneticRespelling(phonetic, fallback: fallback)
+                return NamePronunciationResolution(
+                    spokenName: cleaned,
+                    heardText: parsed.heard?.trimmingCharacters(in: .whitespacesAndNewlines)
+                )
+            }
+        }
+
+        // Path B: Transcribe WITHOUT biasing STT toward `displayName` so STT writes down what it actually heard phonetically!
+        var heard = transcriptHint?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if let audioData, !audioData.isEmpty {
+            if let sttText = try? await sttService.transcribe(
+                audioData: audioData,
+                mimeType: mimeType,
+                hintPhrases: [],
+                config: sttConfig
+            ), !sttText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                heard = sttText.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+
+        guard !heard.isEmpty else {
+            return NamePronunciationResolution(spokenName: fallback, heardText: nil)
+        }
+        let finalHeard = heard
+
+        // Refine spoken cue (e.g. "rhymes with dawn", "like yawn with a J", or phonetic STT) via LLM if available
+        if let config = llmConfig, config.isConfigured {
+            let systemPrompt = """
+            You are a pronunciation coach for a text-to-speech engine.
+            A contestant's written name is "\(fallback)".
+            Their voice input about how to pronounce their name transcribed as: "\(finalHeard)".
+            Return ONLY valid JSON: {"phonetic": "<simple English phonetic respelling>"}.
+            Rules:
+            - Output ONLY a plain English phonetic respelling (letters, spaces, hyphens — NO IPA symbols, NO explanations, 1-4 words max) that a standard English TTS voice will pronounce accurately.
+            - If they gave a rhyme or cue (e.g. "rhymes with dawn", "like Sean", "soft G"), apply it accurately.
+            """
+            let work: @Sendable () async -> String? = { [llmClient] in
+                if let jsonStr = try? await llmClient.completeJSON(
+                    systemPrompt: systemPrompt,
+                    userPrompt: "Written name: \(fallback)\nSpoken cue: \(finalHeard)",
+                    config: config,
+                    temperature: 0.1,
+                    maxTokens: 90
+                ),
+                   let data = jsonStr.data(using: .utf8),
+                   let parsed = try? JSONDecoder().decode(NamePronunciationPayload.self, from: data),
+                   let phonetic = parsed.phonetic,
+                   !phonetic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return Self.cleanPhoneticRespelling(phonetic, fallback: fallback)
+                }
+                return nil
+            }
+            let resolved: String?
+            if config.provider.isLocal {
+                resolved = await Self.withLatencyBudget(seconds: 6.0, fallback: nil, operation: work)
+            } else {
+                resolved = await work()
+            }
+            if let resolved, !resolved.isEmpty {
+                return NamePronunciationResolution(spokenName: resolved, heardText: finalHeard)
+            }
+        }
+
+        return NamePronunciationResolution(
+            spokenName: Self.cleanPhoneticRespelling(finalHeard, fallback: fallback),
+            heardText: finalHeard
+        )
+    }
+
     // MARK: - Local Model Pre-Warming & Latency Budget Helper
 
     @discardableResult

@@ -285,6 +285,7 @@ public struct GameBoard: Identifiable, Codable, Sendable, Equatable {
 public struct Player: Identifiable, Codable, Sendable, Equatable {
     public let id: String
     public var name: String
+    public var spokenName: String?
     public var colorHex: String
     public var score: Int
     public var isConnected: Bool
@@ -292,9 +293,15 @@ public struct Player: Identifiable, Codable, Sendable, Equatable {
     public var usedSingleRoundPhrasingWarning: Bool
     public var stats: PlayerStats
 
+    public var effectiveSpokenName: String {
+        let trimmed = spokenName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? name : trimmed
+    }
+
     public init(
         id: String = UUID().uuidString,
         name: String,
+        spokenName: String? = nil,
         colorHex: String = "#F5B700",
         score: Int = 0,
         isConnected: Bool = true,
@@ -304,12 +311,40 @@ public struct Player: Identifiable, Codable, Sendable, Equatable {
     ) {
         self.id = id
         self.name = name
+        let cleanSpoken = spokenName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.spokenName = (cleanSpoken?.isEmpty == false) ? cleanSpoken : nil
         self.colorHex = colorHex
         self.score = score
         self.isConnected = isConnected
         self.signatureDataURL = signatureDataURL
         self.usedSingleRoundPhrasingWarning = usedSingleRoundPhrasingWarning
         self.stats = stats
+    }
+
+    /// Replaces whole-word occurrences of any player's display name with their phonetic `spokenName`
+    /// right before TTS synthesis so the TV always shows the real spelling while the host says it right.
+    public static func applySpokenNameSubstitutions(to text: String, players: [Player]) -> String {
+        let overrides = players
+            .compactMap { p -> (display: String, spoken: String)? in
+                let display = p.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                let spoken = p.spokenName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard !display.isEmpty, !spoken.isEmpty, display.lowercased() != spoken.lowercased() else { return nil }
+                return (display, spoken)
+            }
+            .sorted { $0.display.count > $1.display.count }
+
+        guard !overrides.isEmpty else { return text }
+
+        var output = text
+        for entry in overrides {
+            let escaped = NSRegularExpression.escapedPattern(for: entry.display)
+            let pattern = #"(?<![A-Za-z0-9])\#(escaped)(?![A-Za-z0-9])"#
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
+            let range = NSRange(output.startIndex..., in: output)
+            let safeReplacement = NSRegularExpression.escapedTemplate(for: entry.spoken)
+            output = regex.stringByReplacingMatches(in: output, options: [], range: range, withTemplate: safeReplacement)
+        }
+        return output
     }
 }
 

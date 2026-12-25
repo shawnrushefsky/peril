@@ -618,7 +618,16 @@ public enum WebAssets {
           let state = null;
           let myPlayerId = localStorage.getItem('peril_player_id') || null;
           let myName = localStorage.getItem('peril_player_name') || '';
+          let mySpokenName = localStorage.getItem('peril_player_spoken_name') || '';
+          let pronunciationStatus = '';
           let myColor = localStorage.getItem('peril_player_color') || colors[Math.floor(Math.random() * colors.length)];
+          function saveSpokenNameLocally(val) {
+            mySpokenName = (val || '').trim().slice(0, 36);
+            try {
+              if (mySpokenName) localStorage.setItem('peril_player_spoken_name', mySpokenName);
+              else localStorage.removeItem('peril_player_spoken_name');
+            } catch (_) {}
+          }
           let joinedRoomCode = prefillCode;
           let mySigDataURL = null;
           try {
@@ -758,6 +767,7 @@ public enum WebAssets {
           }
 
           function emitLiveTranscript(mode, force) {
+            if (mode === 'teach_name') return;
             if (!liveTranscriptText || liveTranscriptText === lastLiveSentText) return;
             const now = Date.now();
             if (!force && (now - lastLiveSentAt) < 130) return;
@@ -903,7 +913,7 @@ public enum WebAssets {
             ws = new WebSocket(`${proto}//${location.host}/ws`);
             ws.onopen = () => {
               if (joined && myName) {
-                send({ type: 'join', playerId: myPlayerId, name: myName, colorHex: myColor, signatureDataURL: mySigDataURL });
+                send({ type: 'join', playerId: myPlayerId, name: myName, spokenName: mySpokenName || undefined, colorHex: myColor, signatureDataURL: mySigDataURL });
               }
               render(true);
             };
@@ -918,6 +928,19 @@ public enum WebAssets {
                   requestWakeLock();
                 }
                 if (msg.type === 'error') lastError = msg.error;
+                if (msg.type === 'name_pronunciation_result') {
+                  if (msg.spokenName) {
+                    saveSpokenNameLocally(msg.spokenName);
+                    pronunciationStatus = `Host will say: "${msg.spokenName}"`;
+                  } else {
+                    pronunciationStatus = 'Could not hear your name — try again or type it.';
+                  }
+                  const joinInp = document.getElementById('spokenNameInput');
+                  if (joinInp) joinInp.value = mySpokenName;
+                  const lobbyInp = document.getElementById('lobbySpokenNameInput');
+                  if (lobbyInp) lobbyInp.value = mySpokenName;
+                  updatePronunciationUI();
+                }
                 if (msg.type === 'lockout') {
                   lockoutUntil = Date.now() + (msg.lockoutMs || 250);
                   playPhoneBeep('lockout');
@@ -1309,7 +1332,7 @@ public enum WebAssets {
 
                 // On iOS Safari (where browser SpeechRecognition conflicts with getUserMedia), stream a quick
                 // 1s audio preview to the Mac's $0 on-device Apple Speech recognizer so live captions still stream!
-                if (!SpeechRecCtor && heardSpeech && recordingMode !== 'final_answer' && (now - lastAudioPreviewSentAt) > 1050 && recordedChunks.length >= 6) {
+                if (!SpeechRecCtor && heardSpeech && recordingMode !== 'final_answer' && recordingMode !== 'teach_name' && (now - lastAudioPreviewSentAt) > 1050 && recordedChunks.length >= 6) {
                   lastAudioPreviewSentAt = now;
                   try {
                     const previewWav = encodeWAVBase64(recordedChunks.slice(), audioCtx.sampleRate, 16000);
@@ -1402,6 +1425,20 @@ public enum WebAssets {
             else if (mode === 'board_pick') send({ type: 'select_clue_voice', playerId: myPlayerId, audioBase64: wavBase64, audioMimeType: 'audio/wav', text: liveField });
             else if (mode === 'wager') send({ type: 'submit_wager_voice', playerId: myPlayerId, audioBase64: wavBase64, audioMimeType: 'audio/wav', text: liveField });
             else if (mode === 'final_answer') send({ type: 'submit_final_answer', playerId: myPlayerId, audioBase64: wavBase64, audioMimeType: 'audio/wav', text: liveField });
+            else if (mode === 'teach_name') {
+              const nameInp = document.getElementById('nameInput');
+              const activeName = (nameInp ? nameInp.value : (me()?.name || myName || '')).trim();
+              pronunciationStatus = 'Teaching host your pronunciation…';
+              updatePronunciationUI();
+              send({
+                type: 'teach_name_pronunciation',
+                playerId: myPlayerId,
+                name: activeName,
+                audioBase64: wavBase64,
+                audioMimeType: 'audio/wav',
+                text: liveField
+              });
+            }
           }
 
           function encodeWAVBase64(chunks, inputRate, targetRate) {
@@ -1677,10 +1714,47 @@ public enum WebAssets {
             }
           }
 
+          function updatePronunciationUI() {
+            const isTeaching = recordingMode === 'teach_name';
+            ['teachNameBtn', 'lobbyTeachNameBtn'].forEach(id => {
+              const b = document.getElementById(id);
+              if (b) {
+                b.textContent = isTeaching ? '⏹️ Listening… Tap Done' : '🎙️ Teach Host';
+                b.className = isTeaching ? 'btn btn-red' : 'btn btn-blue';
+              }
+            });
+            ['pronunciationStatusEl', 'lobbyPronunciationStatusEl'].forEach(id => {
+              const el = document.getElementById(id);
+              if (el) {
+                el.textContent = isTeaching
+                  ? 'Say your name aloud (or e.g. "pronounced Shuh-vawn")…'
+                  : (pronunciationStatus || '');
+                el.style.display = (isTeaching || pronunciationStatus) ? 'block' : 'none';
+              }
+            });
+          }
+
+          function toggleTeachNamePronunciation() {
+            if (recordingMode === 'teach_name') {
+              stopAndSendRecording(true);
+              updatePronunciationUI();
+              return;
+            }
+            if (!micAvailable) {
+              pronunciationStatus = 'Mic requires HTTPS mode — type how your name sounds above.';
+              updatePronunciationUI();
+              return;
+            }
+            pronunciationStatus = '';
+            startRecording('teach_name', { autoSilenceMs: 950, maxMs: 5500 });
+            updatePronunciationUI();
+          }
+
           function renderJoinScreen(container) {
             if (document.getElementById('joinForm')) {
               const errEl = document.getElementById('joinErr');
               if (errEl) errEl.textContent = lastError || '';
+              updatePronunciationUI();
               return;
             }
             container.innerHTML = `
@@ -1690,6 +1764,13 @@ public enum WebAssets {
                 <div id="joinErr" style="color:#FF7B89;font-size:13px;font-weight:700;text-align:center;margin-top:6px;">${lastError || ''}</div>
                 <label>Contestant Name</label>
                 <input id="nameInput" type="text" maxlength="20" value="${escapeHtml(myName)}" placeholder="Enter your name">
+                <label>Pronunciation (Optional — TV still shows your real spelling)</label>
+                <input id="spokenNameInput" type="text" maxlength="36" value="${escapeHtml(mySpokenName)}" placeholder="Sounds like… (e.g. Shuh-vawn)">
+                <div style="display:grid;grid-template-columns:1.35fr 1fr;gap:8px;margin-top:8px;">
+                  <button type="button" class="btn btn-blue" id="teachNameBtn" style="padding:10px 10px;font-size:13px;">🎙️ Teach Host</button>
+                  <button type="button" class="btn btn-glass" id="testNameBtn" style="padding:10px 10px;font-size:13px;">🔊 Hear Host</button>
+                </div>
+                <div id="pronunciationStatusEl" class="subtle" style="margin-top:6px;color:var(--gold);font-weight:700;display:${pronunciationStatus ? 'block' : 'none'};">${escapeHtml(pronunciationStatus)}</div>
                 <label>Podium Highlight Color</label>
                 ${renderColorPickerHTML(myColor, 'joinColorPicker')}
                 <label id="sigLabel">${mySigDataURL ? 'Podium Signature (Saved — tap Clear to redraw)' : 'Sign Your Podium (Light-Pen / Apple Pencil)'}</label>
@@ -1709,16 +1790,37 @@ public enum WebAssets {
               }
             });
             initSignaturePad();
+            const spokenInp = document.getElementById('spokenNameInput');
+            if (spokenInp) {
+              spokenInp.oninput = (e) => saveSpokenNameLocally(e.target.value);
+            }
+            const teachBtn = document.getElementById('teachNameBtn');
+            if (teachBtn) teachBtn.onclick = toggleTeachNamePronunciation;
+            const testBtn = document.getElementById('testNameBtn');
+            if (testBtn) {
+              testBtn.onclick = () => {
+                const nm = (document.getElementById('nameInput')?.value || myName || '').trim();
+                const sp = (document.getElementById('spokenNameInput')?.value || mySpokenName || '').trim();
+                if (!nm && !sp) { pronunciationStatus = 'Enter your name first!'; updatePronunciationUI(); return; }
+                saveSpokenNameLocally(sp);
+                send({ type: 'test_name_pronunciation', playerId: myPlayerId, name: nm, spokenName: sp || undefined });
+                pronunciationStatus = `Testing host voice: "${sp || nm}"`;
+                updatePronunciationUI();
+              };
+            }
+            updatePronunciationUI();
             document.getElementById('joinBtn').onclick = async () => {
               const name = document.getElementById('nameInput').value.trim();
               if (!name) { lastError = 'Enter your name first!'; render(true); return; }
               myName = name;
+              const spVal = (document.getElementById('spokenNameInput')?.value || '').trim();
+              saveSpokenNameLocally(spVal);
               localStorage.setItem('peril_player_name', myName);
               localStorage.setItem('peril_player_color', myColor);
               saveSignatureLocally(mySigDataURL);
               playPhoneBeep('click');
               if (micAvailable) { try { await ensureMic(); } catch (_) {} }
-              send({ type: 'join', playerId: myPlayerId, name: myName, colorHex: myColor, signatureDataURL: mySigDataURL });
+              send({ type: 'join', playerId: myPlayerId, name: myName, spokenName: mySpokenName || undefined, colorHex: myColor, signatureDataURL: mySigDataURL });
             };
           }
 
@@ -1784,10 +1886,12 @@ public enum WebAssets {
           }
 
           function renderLobby(container, player) {
-            if (document.getElementById('lobbyColorPicker') && document.activeElement && document.activeElement.id === 'lobbyColorPicker') {
+            if (document.activeElement && (document.activeElement.id === 'lobbyColorPicker' || document.activeElement.id === 'lobbySpokenNameInput')) {
+              updatePronunciationUI();
               return;
             }
             const activeColor = player.colorHex || myColor;
+            const currentSpoken = (player.spokenName !== undefined && player.spokenName !== null) ? player.spokenName : mySpokenName;
             container.innerHTML = `
               <div class="card tablet-centered" style="text-align:center;">
                 <div style="font-size:44px;margin-bottom:6px;">🎙️</div>
@@ -1795,6 +1899,15 @@ public enum WebAssets {
                 <p class="subtle">Look up at the TV! Waiting for the host to start <b>${escapeHtml(state.boardTitle)}</b>.</p>
                 <div style="margin-top:14px;">
                   <button class="btn btn-blue" id="testMicBtn">${micStream ? '✓ Studio Mic Ready' : 'Enable Microphone Now'}</button>
+                </div>
+                <div style="margin-top:16px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.12);text-align:left;">
+                  <label style="margin-top:0;">Name Pronunciation (Host Voice)</label>
+                  <input id="lobbySpokenNameInput" type="text" maxlength="36" value="${escapeHtml(currentSpoken || '')}" placeholder="Sounds like… (e.g. Shuh-vawn)">
+                  <div style="display:grid;grid-template-columns:1.35fr 1fr;gap:8px;margin-top:8px;">
+                    <button type="button" class="btn btn-blue" id="lobbyTeachNameBtn" style="padding:10px 10px;font-size:13px;">🎙️ Teach Host</button>
+                    <button type="button" class="btn btn-glass" id="lobbyTestNameBtn" style="padding:10px 10px;font-size:13px;">🔊 Hear Host</button>
+                  </div>
+                  <div id="lobbyPronunciationStatusEl" class="subtle" style="margin-top:6px;color:var(--gold);font-weight:700;display:${pronunciationStatus ? 'block' : 'none'};">${escapeHtml(pronunciationStatus)}</div>
                 </div>
                 <div style="margin-top:16px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.12);text-align:left;">
                   <label style="margin-top:0;">Podium Highlight Color (Live on TV)</label>
@@ -1806,8 +1919,32 @@ public enum WebAssets {
             document.getElementById('testMicBtn').onclick = async () => {
               try { await ensureMic(); playPhoneBeep('click'); render(true); } catch (e) { alert('Mic permission error: ' + e.message); }
             };
+            const lobbySpokenInp = document.getElementById('lobbySpokenNameInput');
+            if (lobbySpokenInp) {
+              const commitSpoken = () => {
+                saveSpokenNameLocally(lobbySpokenInp.value);
+                send({ type: 'set_spoken_name', playerId: myPlayerId, spokenName: mySpokenName });
+              };
+              lobbySpokenInp.oninput = (e) => saveSpokenNameLocally(e.target.value);
+              lobbySpokenInp.onblur = commitSpoken;
+              lobbySpokenInp.onkeydown = (e) => { if (e.key === 'Enter') { commitSpoken(); lobbySpokenInp.blur(); } };
+            }
+            const lobbyTeachBtn = document.getElementById('lobbyTeachNameBtn');
+            if (lobbyTeachBtn) lobbyTeachBtn.onclick = toggleTeachNamePronunciation;
+            const lobbyTestBtn = document.getElementById('lobbyTestNameBtn');
+            if (lobbyTestBtn) {
+              lobbyTestBtn.onclick = () => {
+                const sp = (document.getElementById('lobbySpokenNameInput')?.value || mySpokenName || '').trim();
+                saveSpokenNameLocally(sp);
+                send({ type: 'set_spoken_name', playerId: myPlayerId, spokenName: sp });
+                send({ type: 'test_name_pronunciation', playerId: myPlayerId, name: player.name, spokenName: sp || undefined });
+                pronunciationStatus = `Testing host voice: "${sp || player.name}"`;
+                updatePronunciationUI();
+              };
+            }
+            updatePronunciationUI();
             bindColorPicker(container, 'lobbyColorPicker', (hex) => {
-              send({ type: 'join', playerId: myPlayerId, name: player.name, colorHex: hex, signatureDataURL: mySigDataURL });
+              send({ type: 'join', playerId: myPlayerId, name: player.name, spokenName: mySpokenName || undefined, colorHex: hex, signatureDataURL: mySigDataURL });
             });
           }
 

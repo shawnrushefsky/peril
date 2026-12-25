@@ -493,7 +493,8 @@ public final class LocalGameServer: ObservableObject {
                     existingId: msg.playerId,
                     name: msg.name ?? "",
                     colorHex: msg.colorHex,
-                    signatureDataURL: msg.signatureDataURL
+                    signatureDataURL: msg.signatureDataURL,
+                    spokenName: msg.spokenName
                 )
                 switch result {
                 case .success(let player):
@@ -503,6 +504,40 @@ public final class LocalGameServer: ObservableObject {
                 case .failure(let err):
                     let errEnv = ServerEnvelope(type: "error", snapshot: nil, playerId: nil, error: err.localizedDescription, lockoutMs: nil, sfx: nil, audioURL: nil)
                     if let json = Self.encodeJSON(errEnv) { conn.sendWebSocketText(json) }
+                }
+
+            case "set_spoken_name":
+                if let pid = conn.boundPlayerId ?? msg.playerId {
+                    self.engine.setPlayerSpokenName(playerId: pid, spokenName: msg.spokenName)
+                }
+
+            case "test_name_pronunciation":
+                let pid = conn.boundPlayerId ?? msg.playerId
+                let display = msg.name ?? (pid.flatMap { self.engine.player(id: $0)?.name }) ?? ""
+                self.engine.testPlayerSpokenName(displayName: display, spokenName: msg.spokenName)
+
+            case "teach_name_pronunciation":
+                let pid = conn.boundPlayerId ?? msg.playerId
+                let display = msg.name ?? (pid.flatMap { self.engine.player(id: $0)?.name }) ?? ""
+                let audio = msg.audioBase64.flatMap { Data(base64Encoded: $0) }
+                let mime = msg.audioMimeType ?? "audio/wav"
+                let hint = msg.text ?? msg.textAnswer
+                Task { @MainActor in
+                    let resolution = await self.engine.teachPlayerNamePronunciation(
+                        playerId: pid,
+                        displayName: display,
+                        audioData: audio,
+                        mimeType: mime,
+                        transcriptHint: hint
+                    )
+                    let env = ServerEnvelope(
+                        type: "name_pronunciation_result",
+                        snapshot: self.engine.makePublicSnapshot(),
+                        playerId: pid,
+                        spokenName: resolution.spokenName,
+                        heardText: resolution.heardText
+                    )
+                    if let json = Self.encodeJSON(env) { conn.sendWebSocketText(json) }
                 }
 
             case "buzz":
