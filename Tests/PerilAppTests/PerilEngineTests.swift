@@ -2245,4 +2245,50 @@ final class PerilEngineTests: XCTestCase {
         let m5 = parser.parseClueLocally(transcript: "\(firstTitle) for blargh", categories: cats, lastCategoryIndex: nil)
         XCTAssertNil(m5)
     }
+
+    func testKokoroSpeechNormalizerFormatsDollarsYearsOrdinalsAndCaps() {
+        // 1. Dollars & negative scores (Jeopardy broadcast style)
+        XCTAssertEqual(
+            KokoroSpeechNormalizer.normalize("You're up to $1,200, and Bob drops to -$400."),
+            "You're up to twelve hundred dollars, and Bob drops to minus four hundred dollars."
+        )
+        XCTAssertEqual(
+            KokoroSpeechNormalizer.normalize("For $2,000, this costs $19.99."),
+            "For two thousand dollars, this costs nineteen dollars and ninety-nine cents."
+        )
+
+        // 2. Years, year ranges, decades, and measurement-unit disambiguation
+        XCTAssertEqual(
+            KokoroSpeechNormalizer.normalize("In 1969 and 1905, unlike 2004 or 2026."),
+            "In nineteen sixty-nine and nineteen oh five, unlike two thousand four or twenty twenty-six."
+        )
+        XCTAssertEqual(
+            KokoroSpeechNormalizer.normalize("From 1939–1945 during WWII in the 1940s and '90s."),
+            "From nineteen thirty-nine to nineteen forty-five during World War Two in the nineteen forties and nineties."
+        )
+        XCTAssertEqual(
+            KokoroSpeechNormalizer.normalize("The peak stands 1500 meters tall."),
+            "The peak stands fifteen hundred meters tall."
+        )
+
+        // 3. Ordinals, percentages & decimals
+        XCTAssertEqual(
+            KokoroSpeechNormalizer.normalize("This 19th-century poet won 1st place with 98.6% approval and pi is 3.14."),
+            "This nineteenth-century poet won first place with ninety-eight point six percent approval and pi is three point one four."
+        )
+
+        // 4. Shouting ALL-CAPS categories soften to Title Case while preserving acronyms like NASA & FBI
+        XCTAssertEqual(
+            KokoroSpeechNormalizer.normalize("ART & LITERATURE."),
+            "Art and Literature."
+        )
+        XCTAssertEqual(
+            KokoroSpeechNormalizer.normalize("NASA SPACE MISSIONS."),
+            "NASA Space Missions."
+        )
+        XCTAssertEqual(
+            KokoroSpeechNormalizer.normalize("POTPOURRI!"),
+            "Potpourri!"
+        )
+    }
 }

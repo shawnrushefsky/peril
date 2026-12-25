@@ -101,7 +101,7 @@ public final class ElevenLabsService: Sendable {
         let key: String
         switch config.provider {
         case .kokoro:
-            key = "kokoro|\(config.voiceId)|\(config.modelId)|\(norm)"
+            key = "kokoro_v2|\(config.voiceId)|\(config.modelId)|\(norm)"
         case .openAI:
             key = "openai|\(config.voiceId)|\(config.modelId)|\(config.styleInstructions.lowercased())|\(norm)"
         case .elevenLabs, .system:
@@ -322,9 +322,10 @@ public final class ElevenLabsService: Sendable {
                 guard let url = Self.kokoroSpeechEndpointURL(from: config.baseURL) else {
                     throw LLMError.invalidResponse("Malformed Kokoro server URL: \(config.baseURL)")
                 }
+                let spokenText = KokoroSpeechNormalizer.normalize(normText)
                 let payload: [String: Any] = [
                     "model": config.modelId,
-                    "input": normText,
+                    "input": spokenText.isEmpty ? normText : spokenText,
                     "voice": config.voiceId,
                     "response_format": "mp3",
                     "speed": 1.0
@@ -1038,9 +1039,10 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
                 let clipCacheRef = self.clipCache
                 let clipIdBox = ClipIdBox()
 
+                let spokenText = KokoroSpeechNormalizer.normalize(normText)
                 let payloadObj: [String: Any] = [
                     "model": config.modelId,
-                    "input": normText,
+                    "input": spokenText.isEmpty ? normText : spokenText,
                     "voice": config.voiceId,
                     "speed": 1.0
                 ]
