@@ -1206,6 +1206,115 @@ final class PerilEngineTests: XCTestCase {
     }
 
     @MainActor
+    func testKokoroLocalTTSConfigEndpointsCacheIsolationAndVoiceParsing() {
+        let settings = SettingsStore(persistToDisk: false)
+        settings.ttsProvider = .kokoro
+        settings.kokoroBaseURL = "http://127.0.0.1:8880"
+        settings.kokoroVoiceId = "am_michael"
+        settings.kokoroModel = "kokoro"
+
+        let kokoroCfg = settings.makeActiveTTSConfig()
+        XCTAssertEqual(kokoroCfg.provider, .kokoro)
+        XCTAssertTrue(kokoroCfg.isConfigured) // Zero API key required for local Kokoro!
+        XCTAssertEqual(settings.activeTTSBadgeLabel, "Kokoro")
+
+        // Endpoint URL resolution handles bare host, /v1, and full /v1/audio/speech cleanly
+        XCTAssertEqual(
+            ElevenLabsService.kokoroSpeechEndpointURL(from: "http://127.0.0.1:8880")?.absoluteString,
+            "http://127.0.0.1:8880/v1/audio/speech"
+        )
+        XCTAssertEqual(
+            ElevenLabsService.kokoroSpeechEndpointURL(from: "http://127.0.0.1:8000/v1")?.absoluteString,
+            "http://127.0.0.1:8000/v1/audio/speech"
+        )
+        XCTAssertEqual(
+            ElevenLabsService.kokoroVoicesEndpointURL(from: "http://127.0.0.1:8880/v1/audio/speech")?.absoluteString,
+            "http://127.0.0.1:8880/v1/audio/voices"
+        )
+
+        // Cache hashes stay isolated between Kokoro and ElevenLabs
+        let elevenCfg = TTSConfig(
+            provider: .elevenLabs,
+            apiKey: "fake",
+            voiceId: "am_michael",
+            modelId: "kokoro",
+            stability: 0.5,
+            similarityBoost: 0.75,
+            style: 0.0,
+            cacheDirectory: settings.audioCacheDirectory
+        )
+        XCTAssertNotEqual(
+            ElevenLabsService.cacheHash(text: "Welcome to Peril!", config: kokoroCfg),
+            ElevenLabsService.cacheHash(text: "Welcome to Peril!", config: elevenCfg)
+        )
+
+        // Voice ID parser extracts accents & genders accurately
+        let parsed = ElevenLabsVoice.fromKokoroVoiceId("bf_isabella")
+        XCTAssertEqual(parsed.name, "Isabella")
+        XCTAssertEqual(parsed.accent, "British")
+        XCTAssertEqual(parsed.gender, "Female")
+    }
+
+    @MainActor
+    func testMultiGameChampionOfChampionsTournamentAccumulatesScoresAcrossGames() throws {
+        let settings = SettingsStore(persistToDisk: false)
+        settings.hostVoiceEnabled = false
+        settings.soundEffectsEnabled = false
+
+        let board1 = BundledBoards.all()[0]
+        let board2 = BundledBoards.all()[1]
+        let engine = GameEngine(
+            settings: settings,
+            initialBoard: board1,
+            sfx: SoundEffectsEngine(customSoundsDirectory: nil)
+        )
+
+        let alex = try engine.registerOrReconnectPlayer(existingId: nil, name: "Alex", colorHex: nil, signatureDataURL: nil).get()
+        let ken = try engine.registerOrReconnectPlayer(existingId: nil, name: "Ken", colorHex: nil, signatureDataURL: nil).get()
+
+        // Start a 2-Game Champion of Champions Tournament
+        engine.startGame(tournamentGames: 2)
+        engine.skipRoundIntro()
+        XCTAssertEqual(engine.tournament?.totalGames, 2)
+        XCTAssertEqual(engine.tournament?.currentGameNumber, 1)
+        XCTAssertEqual(engine.tournament?.isComplete, false)
+
+        // Game 1 results: Alex $6,000, Ken $4,000
+        engine.hostAdjustScore(playerId: alex.id, delta: 6000)
+        engine.hostAdjustScore(playerId: ken.id, delta: 4000)
+        engine.finishGame()
+
+        XCTAssertEqual(engine.phase, .gameOver)
+        XCTAssertEqual(engine.tournament?.isComplete, false)
+        XCTAssertEqual(engine.tournament?.hasRecordedCurrentGame, true)
+        XCTAssertEqual(engine.tournamentCumulativeScore(for: alex.id), 6000)
+        XCTAssertEqual(engine.tournamentCumulativeScore(for: ken.id), 4000)
+
+        // Launch Game 2 with a fresh board: per-game scores reset to $0, trailing player (Ken) picks first!
+        engine.startNextTournamentGame(board: board2)
+        engine.skipRoundIntro()
+        XCTAssertEqual(engine.tournament?.currentGameNumber, 2)
+        XCTAssertEqual(engine.player(id: alex.id)?.score, 0)
+        XCTAssertEqual(engine.player(id: ken.id)?.score, 0)
+        XCTAssertEqual(engine.selectingPlayerId, ken.id)
+
+        // Game 2 comeback: Alex +$2,000 (total $8,000), Ken +$5,000 (total $9,000)!
+        engine.hostAdjustScore(playerId: alex.id, delta: 2000)
+        engine.hostAdjustScore(playerId: ken.id, delta: 5000)
+        XCTAssertEqual(engine.tournamentCumulativeScore(for: alex.id), 8000)
+        XCTAssertEqual(engine.tournamentCumulativeScore(for: ken.id), 9000)
+
+        // Finish final game: tournament completes and Ken is crowned Champion of Champions with $9,000!
+        engine.finishGame()
+        XCTAssertEqual(engine.tournament?.isComplete, true)
+        XCTAssertEqual(engine.tournament?.gameScoresByPlayerId[alex.id], [6000, 2000])
+        XCTAssertEqual(engine.tournament?.gameScoresByPlayerId[ken.id], [4000, 5000])
+        XCTAssertTrue(engine.hostBannerText?.contains("Ken") == true)
+        XCTAssertTrue(engine.hostBannerText?.contains("Champion of Champions") == true)
+        XCTAssertTrue(engine.hostBannerText?.contains("$9000") == true)
+    }
+
+    @MainActor
     func testCaptureReadmeScreenshotsIfRequested() async throws {
         guard ProcessInfo.processInfo.environment["PERIL_CAPTURE_SCREENSHOTS"] == "1" else { return }
 

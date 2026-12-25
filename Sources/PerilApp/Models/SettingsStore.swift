@@ -26,9 +26,13 @@ private struct PersistedSettings: Codable {
     var customSTTModel: String?
     var customSTTAuthStyle: String?
 
+    var ttsProvider: String?
     var elevenLabsAPIKey: String?
     var elevenLabsVoiceId: String?
     var elevenLabsModelId: String?
+    var kokoroBaseURL: String?
+    var kokoroVoiceId: String?
+    var kokoroModel: String?
     var voiceStability: Double?
     var voiceSimilarityBoost: Double?
     var voiceStyle: Double?
@@ -89,10 +93,14 @@ public final class SettingsStore: ObservableObject {
     @Published public var customSTTModel: String { didSet { save() } }
     @Published public var customSTTAuthStyle: CustomAuthHeaderStyle { didSet { save() } }
 
-    // MARK: - ElevenLabs TTS Settings
+    // MARK: - Host Voice TTS Settings (ElevenLabs / Kokoro Local / macOS)
+    @Published public var ttsProvider: TTSProviderKind { didSet { save() } }
     @Published public var elevenLabsAPIKey: String { didSet { save() } }
     @Published public var elevenLabsVoiceId: String { didSet { save() } }
     @Published public var elevenLabsModelId: String { didSet { save() } }
+    @Published public var kokoroBaseURL: String { didSet { save() } }
+    @Published public var kokoroVoiceId: String { didSet { save() } }
+    @Published public var kokoroModel: String { didSet { save() } }
     @Published public var voiceStability: Double { didSet { save() } }
     @Published public var voiceSimilarityBoost: Double { didSet { save() } }
     @Published public var voiceStyle: Double { didSet { save() } }
@@ -188,9 +196,13 @@ public final class SettingsStore: ObservableObject {
         self.customSTTModel = str(disk?.customSTTModel, "peril.customSTTModel", "whisper-large-v3-turbo")
         self.customSTTAuthStyle = CustomAuthHeaderStyle(rawValue: str(disk?.customSTTAuthStyle, "peril.customSTTAuthStyle", "")) ?? .bearer
 
+        self.ttsProvider = TTSProviderKind(rawValue: str(disk?.ttsProvider, "peril.ttsProvider", "")) ?? .elevenLabs
         self.elevenLabsAPIKey = str(disk?.elevenLabsAPIKey, "peril.elevenLabsAPIKey", env["ELEVENLABS_API_KEY"] ?? "")
         self.elevenLabsVoiceId = str(disk?.elevenLabsVoiceId, "peril.elevenLabsVoiceId", ElevenLabsVoice.recommendedPresets[2].id)
         self.elevenLabsModelId = str(disk?.elevenLabsModelId, "peril.elevenLabsModelId", "eleven_flash_v2_5")
+        self.kokoroBaseURL = str(disk?.kokoroBaseURL, "peril.kokoroBaseURL", env["KOKORO_BASE_URL"] ?? "http://127.0.0.1:8880")
+        self.kokoroVoiceId = str(disk?.kokoroVoiceId, "peril.kokoroVoiceId", "am_michael")
+        self.kokoroModel = str(disk?.kokoroModel, "peril.kokoroModel", "kokoro")
         self.voiceStability = dbl(disk?.voiceStability, "peril.voiceStability", 0.58)
         self.voiceSimilarityBoost = dbl(disk?.voiceSimilarityBoost, "peril.voiceSimilarityBoost", 0.78)
         self.voiceStyle = dbl(disk?.voiceStyle, "peril.voiceStyle", 0.25)
@@ -252,9 +264,13 @@ public final class SettingsStore: ObservableObject {
             customSTTAPIKey: customSTTAPIKey,
             customSTTModel: customSTTModel,
             customSTTAuthStyle: customSTTAuthStyle.rawValue,
+            ttsProvider: ttsProvider.rawValue,
             elevenLabsAPIKey: elevenLabsAPIKey,
             elevenLabsVoiceId: elevenLabsVoiceId,
             elevenLabsModelId: elevenLabsModelId,
+            kokoroBaseURL: kokoroBaseURL,
+            kokoroVoiceId: kokoroVoiceId,
+            kokoroModel: kokoroModel,
             voiceStability: voiceStability,
             voiceSimilarityBoost: voiceSimilarityBoost,
             voiceStyle: voiceStyle,
@@ -366,6 +382,62 @@ public final class SettingsStore: ObservableObject {
 
     public var hasElevenLabsKey: Bool {
         !elevenLabsAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public var hasConfiguredTTS: Bool {
+        makeActiveTTSConfig().isConfigured
+    }
+
+    public var activeTTSBadgeLabel: String {
+        switch ttsProvider {
+        case .kokoro: return "Kokoro"
+        case .elevenLabs: return hasElevenLabsKey ? "11Labs" : "macOS"
+        case .system: return "macOS"
+        }
+    }
+
+    public func makeActiveTTSConfig(overrideVoiceId: String? = nil) -> TTSConfig {
+        switch ttsProvider {
+        case .kokoro:
+            return TTSConfig(
+                provider: .kokoro,
+                apiKey: "",
+                voiceId: overrideVoiceId ?? kokoroVoiceId,
+                modelId: kokoroModel,
+                stability: 0.5,
+                similarityBoost: 0.75,
+                style: 0.0,
+                speed: voiceSpeed,
+                baseURL: kokoroBaseURL,
+                cacheDirectory: audioCacheDirectory
+            )
+        case .elevenLabs:
+            return TTSConfig(
+                provider: .elevenLabs,
+                apiKey: elevenLabsAPIKey,
+                voiceId: overrideVoiceId ?? elevenLabsVoiceId,
+                modelId: elevenLabsModelId,
+                stability: voiceStability,
+                similarityBoost: voiceSimilarityBoost,
+                style: voiceStyle,
+                speed: voiceSpeed,
+                baseURL: "",
+                cacheDirectory: audioCacheDirectory
+            )
+        case .system:
+            return TTSConfig(
+                provider: .system,
+                apiKey: "",
+                voiceId: "",
+                modelId: "system",
+                stability: 0.5,
+                similarityBoost: 0.75,
+                style: 0.0,
+                speed: voiceSpeed,
+                baseURL: "",
+                cacheDirectory: audioCacheDirectory
+            )
+        }
     }
 
     private static func defaultAppSupportDirectory() -> URL {

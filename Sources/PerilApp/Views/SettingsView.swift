@@ -143,39 +143,115 @@ public struct SettingsView: View {
                 }
             }
 
-            Section("ElevenLabs Host Voice") {
+            Section("Host Voice Engine (ElevenLabs / Kokoro Local / macOS)") {
                 Toggle("Enable Spoken Host Voice", isOn: $settings.hostVoiceEnabled)
 
-                HStack {
-                    SecureField("ElevenLabs API Key", text: $settings.elevenLabsAPIKey)
-                        .textFieldStyle(.roundedBorder)
-                    Link("Get Key ↗", destination: elevenLabsKeysURL)
-                        .font(.callout.bold())
-                }
-
-                HStack {
-                    TextField("Voice ID", text: $settings.elevenLabsVoiceId)
-                        .textFieldStyle(.roundedBorder)
-                    Button("Fetch My Voices") { fetchElevenLabsVoices() }
-                        .disabled(!settings.hasElevenLabsKey)
-                }
-
-                Picker("Recommended Classic Host Presets", selection: $settings.elevenLabsVoiceId) {
-                    ForEach(ElevenLabsVoice.recommendedPresets) { v in
-                        Text("\(v.name) — \(v.description)").tag(v.id)
+                Picker("TTS Provider", selection: $settings.ttsProvider) {
+                    ForEach(TTSProviderKind.allCases) { p in
+                        Text(p.displayName).tag(p)
                     }
-                    if !fetchedVoices.isEmpty {
-                        Divider()
-                        ForEach(fetchedVoices) { v in
-                            Text("Account: \(v.name)").tag(v.id)
+                }
+                .pickerStyle(.segmented)
+
+                if settings.ttsProvider == .kokoro {
+                    HStack {
+                        TextField("Kokoro Server URL", text: $settings.kokoroBaseURL)
+                            .textFieldStyle(.roundedBorder)
+                        Button("FastAPI :8880") {
+                            settings.kokoroBaseURL = "http://127.0.0.1:8880"
+                            settings.kokoroModel = "kokoro"
+                        }
+                        .controlSize(.small)
+                        Button("MLX-Audio :8000") {
+                            settings.kokoroBaseURL = "http://127.0.0.1:8000"
+                            settings.kokoroModel = "mlx-community/Kokoro-82M-bf16"
+                        }
+                        .controlSize(.small)
+                    }
+
+                    Picker("Kokoro Voice", selection: $settings.kokoroVoiceId) {
+                        ForEach(ElevenLabsVoice.kokoroPresets) { v in
+                            Text("\(v.name) (\(v.id)) — \(v.description)").tag(v.id)
                         }
                     }
-                }
 
-                Picker("ElevenLabs Model (Latency)", selection: $settings.elevenLabsModelId) {
-                    Text("Flash v2.5 (Fastest ~75ms — Recommended)").tag("eleven_flash_v2_5")
-                    Text("Turbo v2.5 (Balanced)").tag("eleven_turbo_v2_5")
-                    Text("Multilingual v2 (Richest, Slower)").tag("eleven_multilingual_v2")
+                    TextField("Voice ID or Blend (e.g. am_michael or am_michael(2)+bm_george(1))", text: $settings.kokoroVoiceId)
+                        .textFieldStyle(.roundedBorder)
+
+                    TextField("Kokoro Model ID", text: $settings.kokoroModel)
+                        .textFieldStyle(.roundedBorder)
+
+                    Text("Runs 100% locally at $0 with Kokoro-FastAPI (port 8880), MLX-Audio (port 8000), or any OpenAI-compatible /v1/audio/speech server. Cached on disk and prefetched just like ElevenLabs!")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if settings.ttsProvider == .elevenLabs {
+                    HStack {
+                        SecureField("ElevenLabs API Key", text: $settings.elevenLabsAPIKey)
+                            .textFieldStyle(.roundedBorder)
+                        Link("Get Key ↗", destination: elevenLabsKeysURL)
+                            .font(.callout.bold())
+                    }
+
+                    HStack {
+                        TextField("Voice ID", text: $settings.elevenLabsVoiceId)
+                            .textFieldStyle(.roundedBorder)
+                        Button("Fetch My Voices") { fetchElevenLabsVoices() }
+                            .disabled(!settings.hasElevenLabsKey)
+                    }
+
+                    Picker("Recommended Classic Host Presets", selection: $settings.elevenLabsVoiceId) {
+                        ForEach(ElevenLabsVoice.recommendedPresets) { v in
+                            Text("\(v.name) — \(v.description)").tag(v.id)
+                        }
+                        if !fetchedVoices.isEmpty {
+                            Divider()
+                            ForEach(fetchedVoices) { v in
+                                Text("Account: \(v.name)").tag(v.id)
+                            }
+                        }
+                    }
+
+                    Picker("ElevenLabs Model (Latency)", selection: $settings.elevenLabsModelId) {
+                        Text("Flash v2.5 (Fastest ~75ms — Recommended)").tag("eleven_flash_v2_5")
+                        Text("Turbo v2.5 (Balanced)").tag("eleven_turbo_v2_5")
+                        Text("Multilingual v2 (Richest, Slower)").tag("eleven_multilingual_v2")
+                    }
+
+                    VStack(alignment: .leading) {
+                        HStack {
+                            Text("Stability (poised broadcast cadence)")
+                            Spacer()
+                            Text(String(format: "%.2f", settings.voiceStability)).monospacedDigit()
+                        }
+                        Slider(value: $settings.voiceStability, in: 0.1...1.0)
+                    }
+
+                    VStack(alignment: .leading) {
+                        HStack {
+                            Text("Similarity Boost")
+                            Spacer()
+                            Text(String(format: "%.2f", settings.voiceSimilarityBoost)).monospacedDigit()
+                        }
+                        Slider(value: $settings.voiceSimilarityBoost, in: 0.1...1.0)
+                    }
+
+                    VStack(alignment: .leading) {
+                        HStack {
+                            Text("Style Expressiveness")
+                            Spacer()
+                            Text(String(format: "%.2f", settings.voiceStyle)).monospacedDigit()
+                        }
+                        Slider(value: $settings.voiceStyle, in: 0.0...0.8)
+                    }
+
+                    Text("Without an ElevenLabs API key, Peril falls back cleanly to macOS native speech so you can play immediately.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("Using macOS built-in System Voice (offline, zero setup).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
 
                 VStack(alignment: .leading) {
@@ -188,36 +264,9 @@ public struct SettingsView: View {
                         get: { settings.voiceSpeed },
                         set: { engine.updateHostSpeechSpeed($0) }
                     ), in: 0.85...1.35, step: 0.05)
-                    Text("Speeds up or slows down both ElevenLabs (including cached clips at zero extra cost) and macOS Speech.")
+                    Text("Speeds up or slows down ElevenLabs, Kokoro Local (including cached clips at zero extra cost), and macOS Speech.")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
-                }
-
-                VStack(alignment: .leading) {
-                    HStack {
-                        Text("Stability (poised broadcast cadence)")
-                        Spacer()
-                        Text(String(format: "%.2f", settings.voiceStability)).monospacedDigit()
-                    }
-                    Slider(value: $settings.voiceStability, in: 0.1...1.0)
-                }
-
-                VStack(alignment: .leading) {
-                    HStack {
-                        Text("Similarity Boost")
-                        Spacer()
-                        Text(String(format: "%.2f", settings.voiceSimilarityBoost)).monospacedDigit()
-                    }
-                    Slider(value: $settings.voiceSimilarityBoost, in: 0.1...1.0)
-                }
-
-                VStack(alignment: .leading) {
-                    HStack {
-                        Text("Style Expressiveness")
-                        Spacer()
-                        Text(String(format: "%.2f", settings.voiceStyle)).monospacedDigit()
-                    }
-                    Slider(value: $settings.voiceStyle, in: 0.0...0.8)
                 }
 
                 HStack {
@@ -232,12 +281,9 @@ public struct SettingsView: View {
                         Text(status)
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-
-                Text("Without an ElevenLabs API key, Peril falls back cleanly to macOS native speech so you can play immediately.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
 
             Section("Lazy Voice Audio Cache") {
@@ -906,16 +952,7 @@ public struct SettingsView: View {
     private func testHostVoice() {
         isTestingVoice = true
         voiceStatus = "Synthesizing..."
-        let cfg = TTSConfig(
-            apiKey: settings.elevenLabsAPIKey,
-            voiceId: settings.elevenLabsVoiceId,
-            modelId: settings.elevenLabsModelId,
-            stability: settings.voiceStability,
-            similarityBoost: settings.voiceSimilarityBoost,
-            style: settings.voiceStyle,
-            speed: settings.voiceSpeed,
-            cacheDirectory: settings.audioCacheDirectory
-        )
+        let cfg = settings.makeActiveTTSConfig()
         Task {
             _ = await hostAudio.speak(
                 "Good evening, and welcome to Peril! Here are tonight's categories.",
@@ -924,7 +961,7 @@ public struct SettingsView: View {
             )
             await MainActor.run {
                 isTestingVoice = false
-                voiceStatus = hostAudio.lastTTSError ?? (cfg.isConfigured ? "Played via ElevenLabs!" : "Played via macOS voice fallback.")
+                voiceStatus = hostAudio.lastTTSError ?? (cfg.isConfigured ? "Played via \(cfg.provider.displayName)!" : "Played via macOS voice fallback.")
             }
         }
     }

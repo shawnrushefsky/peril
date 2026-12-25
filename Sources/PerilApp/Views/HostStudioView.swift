@@ -10,6 +10,8 @@ public struct HostStudioView: View {
     public var onDismiss: (() -> Void)? = nil
 
     @State private var fetchedVoices: [ElevenLabsVoice] = []
+    @State private var kokoroVoices: [ElevenLabsVoice] = []
+    @State private var kokoroReachable: Bool? = nil
     @State private var isFetchingVoices = false
     @State private var searchText = ""
     @State private var auditioningVoiceId: String? = nil
@@ -57,7 +59,7 @@ public struct HostStudioView: View {
                                 .font(.system(size: 20, weight: .black, design: .rounded))
                                 .tracking(1.6)
                                 .foregroundStyle(StudioPalette.goldGradient)
-                            Text("Audition ElevenLabs voices side-by-side while shaping your host's identity & Jeopardy personality.")
+                            Text("Audition ElevenLabs or local Kokoro voices side-by-side while shaping your host's identity & Jeopardy personality.")
                                 .font(.caption)
                                 .foregroundStyle(StudioPalette.softText.opacity(0.85))
                         }
@@ -93,7 +95,16 @@ public struct HostStudioView: View {
         .preferredColorScheme(.dark)
         .onAppear {
             refreshStats()
-            if settings.hasElevenLabsKey && fetchedVoices.isEmpty {
+            if settings.ttsProvider == .elevenLabs && settings.hasElevenLabsKey && fetchedVoices.isEmpty {
+                fetchAccountVoices(silent: true)
+            } else if settings.ttsProvider == .kokoro {
+                probeKokoro(silent: true)
+            }
+        }
+        .onChange(of: settings.ttsProvider) { _, newProvider in
+            if newProvider == .kokoro {
+                probeKokoro(silent: true)
+            } else if newProvider == .elevenLabs && settings.hasElevenLabsKey && fetchedVoices.isEmpty {
                 fetchAccountVoices(silent: true)
             }
         }
@@ -114,42 +125,118 @@ public struct HostStudioView: View {
                     .help("Enable Spoken Host Voice")
             }
 
-            // API key quick bar (always visible if missing; compact if already configured)
-            HStack(spacing: 6) {
-                SecureField("ElevenLabs API Key", text: $settings.elevenLabsAPIKey)
-                    .textFieldStyle(.roundedBorder)
-                    .controlSize(.small)
-                Link("Key ↗", destination: elevenLabsKeysURL)
-                    .font(.caption.bold())
+            // Voice Engine Switcher (ElevenLabs Cloud / Kokoro Local / macOS)
+            Picker("Voice Engine", selection: $settings.ttsProvider) {
+                Text("ElevenLabs").tag(TTSProviderKind.elevenLabs)
+                Text("Kokoro Local").tag(TTSProviderKind.kokoro)
+                Text("macOS").tag(TTSProviderKind.system)
             }
+            .pickerStyle(.segmented)
+            .controlSize(.small)
 
-            // Search + Refresh Account Voices
-            HStack(spacing: 6) {
-                TextField("Filter voices (name, British, female...)", text: $searchText)
-                    .textFieldStyle(.roundedBorder)
-                    .controlSize(.small)
-                Button {
-                    fetchAccountVoices(silent: false)
-                } label: {
-                    if isFetchingVoices {
-                        ProgressView().controlSize(.mini)
-                    } else {
-                        Label("Sync", systemImage: "arrow.clockwise")
-                    }
+            if settings.ttsProvider == .elevenLabs {
+                // API key quick bar
+                HStack(spacing: 6) {
+                    SecureField("ElevenLabs API Key", text: $settings.elevenLabsAPIKey)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                    Link("Key ↗", destination: elevenLabsKeysURL)
+                        .font(.caption.bold())
                 }
-                .controlSize(.small)
-                .disabled(!settings.hasElevenLabsKey || isFetchingVoices)
-                .help("Load all voices (with free audio previews) from your ElevenLabs account")
+
+                // Search + Refresh Account Voices
+                HStack(spacing: 6) {
+                    TextField("Filter voices (name, British, female...)", text: $searchText)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                    Button {
+                        fetchAccountVoices(silent: false)
+                    } label: {
+                        if isFetchingVoices {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Label("Sync", systemImage: "arrow.clockwise")
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(!settings.hasElevenLabsKey || isFetchingVoices)
+                    .help("Load all voices (with free audio previews) from your ElevenLabs account")
+                }
+            } else if settings.ttsProvider == .kokoro {
+                // Kokoro Local Server status + URL + quick presets
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(kokoroReachable == true ? Color.green : (kokoroReachable == false ? Color.orange : Color.secondary))
+                            .frame(width: 8, height: 8)
+                        Text(kokoroReachable == true
+                             ? "Kokoro Local Connected ($0)"
+                             : (kokoroReachable == false ? "Kokoro Not Detected" : "Checking Kokoro..."))
+                            .font(.caption.bold())
+                        Spacer()
+                        Button("FastAPI :8880") {
+                            settings.kokoroBaseURL = "http://127.0.0.1:8880"
+                            settings.kokoroModel = "kokoro"
+                            probeKokoro(silent: false)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        Button("MLX :8000") {
+                            settings.kokoroBaseURL = "http://127.0.0.1:8000"
+                            settings.kokoroModel = "mlx-community/Kokoro-82M-bf16"
+                            probeKokoro(silent: false)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+
+                    HStack(spacing: 6) {
+                        TextField("http://127.0.0.1:8880", text: $settings.kokoroBaseURL)
+                            .textFieldStyle(.roundedBorder)
+                            .controlSize(.small)
+                        Button {
+                            probeKokoro(silent: false)
+                        } label: {
+                            if isFetchingVoices {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Label("Scan", systemImage: "arrow.clockwise")
+                            }
+                        }
+                        .controlSize(.small)
+                        .disabled(isFetchingVoices)
+                    }
+
+                    if kokoroReachable == false {
+                        Text("Start Kokoro locally (e.g. Kokoro-FastAPI on :8880 or mlx-audio on :8000), then click Scan. Falls back to macOS Speech if offline.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    TextField("Filter Kokoro voices (Michael, British, female...)", text: $searchText)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                }
+            } else {
+                Text("Using macOS built-in System Voice (offline, zero setup). Switch to Kokoro Local or ElevenLabs anytime for studio-grade neural voices.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             // Scrollable Voice Cards
-            ScrollView {
-                LazyVStack(spacing: 8) {
-                    ForEach(displayedVoices) { voice in
-                        voiceCard(voice)
+            if settings.ttsProvider != .system {
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        ForEach(displayedVoices) { voice in
+                            voiceCard(voice)
+                        }
                     }
+                    .padding(.vertical, 2)
                 }
-                .padding(.vertical, 2)
+            } else {
+                Spacer()
             }
 
             Divider()
@@ -196,23 +283,42 @@ public struct HostStudioView: View {
             // Expandable Voice Tuning & Cache
             DisclosureGroup("Voice Tuning, Model & Audio Cache (\(audioCacheStats.clipCount) clips)", isExpanded: $showAdvancedVoiceTuning) {
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("Voice ID").font(.caption).foregroundStyle(.secondary)
-                        TextField("Voice ID", text: $settings.elevenLabsVoiceId)
-                            .textFieldStyle(.roundedBorder)
-                            .controlSize(.small)
-                    }
+                    if settings.ttsProvider == .kokoro {
+                        HStack {
+                            Text("Voice / Blend").font(.caption).foregroundStyle(.secondary)
+                            TextField("e.g. am_michael or am_michael(2)+bm_george(1)", text: $settings.kokoroVoiceId)
+                                .textFieldStyle(.roundedBorder)
+                                .controlSize(.small)
+                        }
+                        HStack {
+                            Text("Model").font(.caption).foregroundStyle(.secondary)
+                            TextField("kokoro", text: $settings.kokoroModel)
+                                .textFieldStyle(.roundedBorder)
+                                .controlSize(.small)
+                        }
+                        Text("Tip: Kokoro-FastAPI supports voice blends like am_michael(2)+bm_george(1).")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if settings.ttsProvider == .elevenLabs {
+                        HStack {
+                            Text("Voice ID").font(.caption).foregroundStyle(.secondary)
+                            TextField("Voice ID", text: $settings.elevenLabsVoiceId)
+                                .textFieldStyle(.roundedBorder)
+                                .controlSize(.small)
+                        }
 
-                    Picker("Model", selection: $settings.elevenLabsModelId) {
-                        Text("Flash v2.5 (~75ms, Fastest)").tag("eleven_flash_v2_5")
-                        Text("Turbo v2.5 (Balanced)").tag("eleven_turbo_v2_5")
-                        Text("Multilingual v2 (Richest)").tag("eleven_multilingual_v2")
-                    }
-                    .controlSize(.small)
+                        Picker("Model", selection: $settings.elevenLabsModelId) {
+                            Text("Flash v2.5 (~75ms, Fastest)").tag("eleven_flash_v2_5")
+                            Text("Turbo v2.5 (Balanced)").tag("eleven_turbo_v2_5")
+                            Text("Multilingual v2 (Richest)").tag("eleven_multilingual_v2")
+                        }
+                        .controlSize(.small)
 
-                    sliderRow("Stability", value: $settings.voiceStability, range: 0.1...1.0)
-                    sliderRow("Similarity", value: $settings.voiceSimilarityBoost, range: 0.1...1.0)
-                    sliderRow("Expressiveness", value: $settings.voiceStyle, range: 0.0...0.8)
+                        sliderRow("Stability", value: $settings.voiceStability, range: 0.1...1.0)
+                        sliderRow("Similarity", value: $settings.voiceSimilarityBoost, range: 0.1...1.0)
+                        sliderRow("Expressiveness", value: $settings.voiceStyle, range: 0.0...0.8)
+                    }
 
                     HStack {
                         Text("Cache: \(audioCacheStats.clipCount) clips (\(ByteCountFormatter.string(fromByteCount: audioCacheStats.totalBytes, countStyle: .file)))")
@@ -234,10 +340,22 @@ public struct HostStudioView: View {
         .padding(14)
     }
 
+    private var activeVoiceId: String {
+        settings.ttsProvider == .kokoro ? settings.kokoroVoiceId : settings.elevenLabsVoiceId
+    }
+
+    private func selectVoiceId(_ id: String) {
+        if settings.ttsProvider == .kokoro {
+            settings.kokoroVoiceId = id
+        } else {
+            settings.elevenLabsVoiceId = id
+        }
+    }
+
     private func voiceCard(_ voice: ElevenLabsVoice) -> some View {
-        let isSelected = settings.elevenLabsVoiceId == voice.id
+        let isSelected = activeVoiceId == voice.id
         let isPlayingThis = auditioningVoiceId == voice.id
-        let hasFreePreview = (voice.previewURL?.isEmpty == false)
+        let hasFreePreview = (voice.previewURL?.isEmpty == false) || settings.ttsProvider == .kokoro
 
         return HStack(spacing: 10) {
             // One-click Preview Play / Stop button
@@ -271,7 +389,7 @@ public struct HostStudioView: View {
                             .foregroundStyle(.green)
                     }
                     if hasFreePreview {
-                        Text("FREE SAMPLE")
+                        Text(settings.ttsProvider == .kokoro ? "LOCAL $0" : "FREE SAMPLE")
                             .font(.system(size: 8, weight: .bold))
                             .padding(.horizontal, 4)
                             .padding(.vertical, 1)
@@ -295,7 +413,7 @@ public struct HostStudioView: View {
 
             // Audition THIS voice speaking your actual host persona's intro!
             Button {
-                settings.elevenLabsVoiceId = voice.id
+                selectVoiceId(voice.id)
                 auditionVoice(voice, useHostIntro: true)
             } label: {
                 Image(systemName: "theatermasks")
@@ -316,7 +434,7 @@ public struct HostStudioView: View {
         )
         .contentShape(Rectangle())
         .onTapGesture {
-            settings.elevenLabsVoiceId = voice.id
+            selectVoiceId(voice.id)
         }
     }
 
@@ -498,6 +616,28 @@ public struct HostStudioView: View {
         var seen = Set<String>()
         let fetchedById = Dictionary(uniqueKeysWithValues: fetchedVoices.map { ($0.id, $0) })
 
+        if settings.ttsProvider == .kokoro {
+            var merged: [ElevenLabsVoice] = []
+            var seen = Set<String>()
+            for preset in ElevenLabsVoice.kokoroPresets {
+                merged.append(preset)
+                seen.insert(preset.id.lowercased())
+            }
+            for live in kokoroVoices where !seen.contains(live.id.lowercased()) {
+                merged.append(live)
+                seen.insert(live.id.lowercased())
+            }
+            let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !q.isEmpty else { return merged }
+            return merged.filter {
+                $0.name.lowercased().contains(q)
+                || $0.id.lowercased().contains(q)
+                || $0.description.lowercased().contains(q)
+                || ($0.accent?.lowercased().contains(q) ?? false)
+                || ($0.gender?.lowercased().contains(q) ?? false)
+            }
+        }
+
         for preset in ElevenLabsVoice.recommendedPresets {
             if let live = fetchedById[preset.id] {
                 // Keep our rich host description while attaching the live free preview_url!
@@ -532,8 +672,14 @@ public struct HostStudioView: View {
     }
 
     private var activeVoiceDisplayName: String {
-        if let found = displayedVoices.first(where: { $0.id == settings.elevenLabsVoiceId }) {
-            return found.name
+        if settings.ttsProvider == .system {
+            return "macOS System Voice"
+        }
+        if let found = displayedVoices.first(where: { $0.id == activeVoiceId }) {
+            return settings.ttsProvider == .kokoro ? "\(found.name) (Kokoro Local)" : found.name
+        }
+        if settings.ttsProvider == .kokoro {
+            return "\(settings.kokoroVoiceId) (Kokoro Local)"
         }
         return settings.hasElevenLabsKey ? settings.elevenLabsVoiceId : "macOS System Voice (Fallback)"
     }
@@ -575,6 +721,31 @@ public struct HostStudioView: View {
         hostAudio.stop()
         auditioningVoiceId = nil
         isAuditioningIntro = false
+    }
+
+    private func probeKokoro(silent: Bool) {
+        guard !isFetchingVoices else { return }
+        isFetchingVoices = true
+        if !silent { statusBanner = "Scanning local Kokoro server at \(settings.kokoroBaseURL)..." }
+        let url = settings.kokoroBaseURL
+        Task {
+            let probe = await elevenLabs.probeKokoroServer(baseURL: url)
+            await MainActor.run {
+                isFetchingVoices = false
+                kokoroReachable = probe.reachable
+                if !probe.voices.isEmpty {
+                    kokoroVoices = probe.voices
+                }
+                if !silent {
+                    if probe.reachable {
+                        let countNote = probe.voices.isEmpty ? "ready (using built-in Kokoro voice presets)" : "loaded \(probe.voices.count) live voices"
+                        statusBanner = "Connected to local Kokoro server — \(countNote). Click ▶ on any voice to audition!"
+                    } else {
+                        statusBanner = "Could not reach Kokoro at \(url). Start Kokoro-FastAPI (:8880) or MLX-Audio (:8000) and click Scan."
+                    }
+                }
+            }
+        }
     }
 
     private func fetchAccountVoices(silent: Bool) {
@@ -648,7 +819,7 @@ public struct HostStudioView: View {
         let profile = settings.activeHostProfile
         let llmCfg = settings.makeActiveLLMConfig()
         let boardTitle = engine.selectedBoard.title
-        let voiceId = settings.elevenLabsVoiceId
+        let voiceId = activeVoiceId
         let voiceName = activeVoiceDisplayName
         statusBanner = "Writing \(profile.name)'s in-character intro..."
 
@@ -666,7 +837,7 @@ public struct HostStudioView: View {
     private func speakSampleText(_ text: String) {
         stopAudition()
         isAuditioningIntro = true
-        let voiceId = settings.elevenLabsVoiceId
+        let voiceId = activeVoiceId
         let voiceName = activeVoiceDisplayName
         Task {
             await speakWithSpecificVoice(voiceId: voiceId, voiceName: voiceName, text: text)
@@ -676,21 +847,12 @@ public struct HostStudioView: View {
 
     private func speakWithSpecificVoice(voiceId: String, voiceName: String, text: String) async {
         await MainActor.run { statusBanner = "\(voiceName): \"\(text)\"" }
-        let cfg = TTSConfig(
-            apiKey: settings.elevenLabsAPIKey,
-            voiceId: voiceId,
-            modelId: settings.elevenLabsModelId,
-            stability: settings.voiceStability,
-            similarityBoost: settings.voiceSimilarityBoost,
-            style: settings.voiceStyle,
-            speed: settings.voiceSpeed,
-            cacheDirectory: settings.audioCacheDirectory
-        )
+        let cfg = settings.makeActiveTTSConfig(overrideVoiceId: voiceId)
         _ = await hostAudio.speak(text, enabled: true, config: cfg)
         await MainActor.run {
             if auditioningVoiceId == voiceId { auditioningVoiceId = nil }
             if let err = hostAudio.lastTTSError {
-                statusBanner = "ElevenLabs error (used macOS fallback): \(err)"
+                statusBanner = "\(cfg.provider.displayName) error (used macOS fallback): \(err)"
             }
             refreshStats()
         }

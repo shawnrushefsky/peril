@@ -880,6 +880,30 @@ public struct HostProfile: Codable, Sendable, Equatable {
     }
 }
 
+public enum TTSProviderKind: String, CaseIterable, Codable, Sendable, Identifiable {
+    case elevenLabs = "elevenlabs"
+    case kokoro = "kokoro"
+    case system = "system"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .elevenLabs: return "ElevenLabs (Cloud)"
+        case .kokoro: return "Kokoro (Local)"
+        case .system: return "macOS System Voice"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .elevenLabs: return "11Labs"
+        case .kokoro: return "Kokoro"
+        case .system: return "macOS"
+        }
+    }
+}
+
 public struct ElevenLabsVoice: Identifiable, Codable, Sendable, Equatable {
     public let id: String
     public let name: String
@@ -926,4 +950,63 @@ public struct ElevenLabsVoice: Identifiable, Codable, Sendable, Equatable {
         ElevenLabsVoice(id: "XrExE9yKIg1WjnnlVkGX", name: "Matilda", description: "Warm, upbeat American host with natural sparkle", category: "premade", accent: "American", gender: "Female"),
         ElevenLabsVoice(id: "XB0fDUnXU5powFXDhCwa", name: "Charlotte", description: "Velvety, mysterious cadence — ideal for Noir & Victorian Ghost", category: "premade", accent: "Swedish-English", gender: "Female")
     ]
+
+    /// Curated local Kokoro-82M voices (works with Kokoro-FastAPI :8880, MLX-Audio :8000, or any OpenAI-compatible local TTS server).
+    public static let kokoroPresets: [ElevenLabsVoice] = [
+        ElevenLabsVoice(id: "am_michael", name: "Michael", description: "Authoritative, warm American quiz-show host — classic Trebek/Jennings feel", category: "kokoro", accent: "American", gender: "Male"),
+        ElevenLabsVoice(id: "bm_george", name: "George", description: "Crisp, dignified British quizmaster — ideal for Classic, Ghost, Pirate & Bard", category: "kokoro", accent: "British", gender: "Male"),
+        ElevenLabsVoice(id: "af_heart", name: "Heart", description: "Kokoro's flagship expressive American host voice", category: "kokoro", accent: "American", gender: "Female"),
+        ElevenLabsVoice(id: "af_bella", name: "Bella", description: "Warm, clear primetime studio presenter", category: "kokoro", accent: "American", gender: "Female"),
+        ElevenLabsVoice(id: "am_fenrir", name: "Fenrir", description: "Deep, resonant primetime broadcast announcer", category: "kokoro", accent: "American", gender: "Male"),
+        ElevenLabsVoice(id: "bf_emma", name: "Emma", description: "Articulate, charming British television presenter", category: "kokoro", accent: "British", gender: "Female"),
+        ElevenLabsVoice(id: "bm_lewis", name: "Lewis", description: "Smooth, composed British studio baritone", category: "kokoro", accent: "British", gender: "Male"),
+        ElevenLabsVoice(id: "am_adam", name: "Adam", description: "Clean, conversational American narration voice", category: "kokoro", accent: "American", gender: "Male"),
+        ElevenLabsVoice(id: "af_nova", name: "Nova", description: "Upbeat, modern American host with bright energy", category: "kokoro", accent: "American", gender: "Female"),
+        ElevenLabsVoice(id: "bm_fable", name: "Fable", description: "Theatrical British storyteller — great for Ghost & Shakespeare", category: "kokoro", accent: "British", gender: "Male"),
+        ElevenLabsVoice(id: "am_onyx", name: "Onyx", description: "Velvety, deadpan low voice — great for Film Noir", category: "kokoro", accent: "American", gender: "Male"),
+        ElevenLabsVoice(id: "af_sky", name: "Sky", description: "Light, friendly American presenter voice", category: "kokoro", accent: "American", gender: "Female")
+    ]
+
+    /// Parses a Kokoro voice ID (e.g. `af_heart`, `bm_george`, `am_michael`) into a labeled voice card.
+    public static func fromKokoroVoiceId(_ rawId: String) -> ElevenLabsVoice {
+        let id = rawId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let preset = kokoroPresets.first(where: { $0.id.caseInsensitiveCompare(id) == .orderedSame }) {
+            return preset
+        }
+        let parts = id.split(separator: "_", maxSplits: 1).map(String.init)
+        let prefix = parts.count == 2 ? parts[0].lowercased() : ""
+        let rawName = parts.count == 2 ? parts[1] : id
+        let displayName = rawName.replacingOccurrences(of: "_", with: " ").capitalized
+
+        let accent: String?
+        switch prefix.first {
+        case "a": accent = "American"
+        case "b": accent = "British"
+        case "e": accent = "Spanish"
+        case "f": accent = "French"
+        case "h": accent = "Hindi"
+        case "i": accent = "Italian"
+        case "j": accent = "Japanese"
+        case "p": accent = "Portuguese"
+        case "z": accent = "Mandarin"
+        default: accent = nil
+        }
+
+        let gender: String?
+        switch prefix.dropFirst().first {
+        case "f": gender = "Female"
+        case "m": gender = "Male"
+        default: gender = nil
+        }
+
+        return ElevenLabsVoice(
+            id: id,
+            name: displayName,
+            description: "Local Kokoro-82M voice (\(id))",
+            category: "kokoro",
+            accent: accent,
+            gender: gender,
+            previewURL: nil
+        )
+    }
 }

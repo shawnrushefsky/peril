@@ -19,6 +19,7 @@ public final class GameEngine: ObservableObject {
     @Published public private(set) var activeClue: ActiveClueContext?
     @Published public private(set) var lastCompletedClue: ActiveClueContext?
     @Published public private(set) var finalContext: FinalPerilContext?
+    @Published public private(set) var tournament: TournamentState?
     @Published public private(set) var hostBannerText: String?
     @Published public private(set) var highlightedCategoryIndex: Int?
     @Published public private(set) var highlightedClueIndex: Int?
@@ -158,16 +159,7 @@ public final class GameEngine: ObservableObject {
     }
 
     public func currentTTSConfig() -> TTSConfig {
-        TTSConfig(
-            apiKey: settings.elevenLabsAPIKey,
-            voiceId: settings.elevenLabsVoiceId,
-            modelId: settings.elevenLabsModelId,
-            stability: settings.voiceStability,
-            similarityBoost: settings.voiceSimilarityBoost,
-            style: settings.voiceStyle,
-            speed: settings.voiceSpeed,
-            cacheDirectory: settings.audioCacheDirectory
-        )
+        settings.makeActiveTTSConfig()
     }
 
     public func updateHostSpeechSpeed(_ speed: Double) {
@@ -258,11 +250,17 @@ public final class GameEngine: ObservableObject {
 
     public func selectBoard(_ board: GameBoard) {
         selectedBoard = board
-        if phase == .lobby {
+        if phase == .lobby || phase == .gameOver {
             activeSingleCategories = resetUsage(board.singleRound)
             activeDoubleCategories = resetUsage(board.doubleRound)
             broadcast()
         }
+    }
+
+    public func tournamentCumulativeScore(for playerId: String) -> Int {
+        let live = player(id: playerId)?.score ?? 0
+        guard let t = tournament else { return live }
+        return t.cumulativeTotal(for: playerId, liveScore: live)
     }
 
     public func resetToLobby(keepPlayers: Bool = true) {
@@ -278,6 +276,7 @@ public final class GameEngine: ObservableObject {
         activeClue = nil
         lastCompletedClue = nil
         finalContext = nil
+        tournament = nil
         highlightedCategoryIndex = nil
         highlightedClueIndex = nil
         lastCategoryIndex = nil
@@ -302,7 +301,7 @@ public final class GameEngine: ObservableObject {
         broadcast()
     }
 
-    public func startGame() {
+    public func startGame(tournamentGames: Int = 1) {
         guard !players.isEmpty else {
             hostBannerText = "Waiting for at least 1 player to join."
             broadcast()
@@ -318,13 +317,79 @@ public final class GameEngine: ObservableObject {
             players[i].usedSingleRoundPhrasingWarning = false
             players[i].stats = PlayerStats()
         }
+        if tournamentGames > 1 {
+            var scores: [String: [Int]] = [:]
+            for p in players { scores[p.id] = [] }
+            tournament = TournamentState(
+                totalGames: tournamentGames,
+                currentGameNumber: 1,
+                gameScoresByPlayerId: scores,
+                completedBoardIds: [],
+                completedBoardTitles: [],
+                hasRecordedCurrentGame: false,
+                isComplete: false
+            )
+            log("Starting \(tournamentGames)-Game Champion of Champions Tournament — Game 1: \(selectedBoard.title)")
+        } else {
+            tournament = nil
+            log("Starting game: \(selectedBoard.title)")
+        }
         round = .single
         selectingPlayerId = players.first?.id
         lastCategoryIndex = nil
         streakByPlayerId = [:]
         prefetchedDoubleAhead = false
         prefetchedFinalAhead = false
-        log("Starting game: \(selectedBoard.title)")
+        beginRoundIntro(for: .single)
+    }
+
+    /// Launches the next game in an active multi-game Champion of Champions tournament,
+    /// preserving all players and cumulative scores while resetting per-game scores to $0.
+    public func startNextTournamentGame(board nextBoard: GameBoard? = nil) {
+        guard var t = tournament, !t.isComplete, t.currentGameNumber < t.totalGames else { return }
+        guard !players.isEmpty else { return }
+
+        if let nextBoard {
+            selectedBoard = nextBoard
+        }
+
+        cancelTimersAndSpeech()
+        hostAudio.cancelPrefetch()
+        sfx.stopLobbyMusic()
+        sfx.stopThinkingMusic()
+        syncAudioSettings()
+
+        t.currentGameNumber += 1
+        t.hasRecordedCurrentGame = false
+        tournament = t
+
+        activeSingleCategories = resetUsage(selectedBoard.singleRound)
+        activeDoubleCategories = resetUsage(selectedBoard.doubleRound)
+        activeClue = nil
+        lastCompletedClue = nil
+        finalContext = nil
+        highlightedCategoryIndex = nil
+        highlightedClueIndex = nil
+        buzzerLockoutUntilEpochMs = [:]
+        streakByPlayerId = [:]
+        prefetchedDoubleAhead = false
+        prefetchedFinalAhead = false
+
+        for i in players.indices {
+            players[i].score = 0
+            players[i].usedSingleRoundPhrasingWarning = false
+        }
+
+        // Authentic comeback drama: player currently trailing in cumulative tournament total picks first!
+        if let trailing = players.min(by: { t.priorTotal(for: $0.id) < t.priorTotal(for: $1.id) }) {
+            selectingPlayerId = trailing.id
+        } else {
+            selectingPlayerId = players.first?.id
+        }
+
+        round = .single
+        lastCategoryIndex = nil
+        log("Starting Tournament Game \(t.currentGameNumber) of \(t.totalGames): \(selectedBoard.title)")
         beginRoundIntro(for: .single)
     }
 
@@ -2115,8 +2180,42 @@ public final class GameEngine: ObservableObject {
         cancelTimersAndSpeech()
         sfx.stopThinkingMusic()
         phase = .gameOver
-        let winner = players.max(by: { $0.score < $1.score })
-        let winLine = winner.map { "Congratulations to \($0.name), tonight's Peril champion with $\($0.score)!" } ?? "Thanks for playing Peril!"
+
+        let winLine: String
+        if var t = tournament {
+            if !t.hasRecordedCurrentGame {
+                for p in players {
+                    t.gameScoresByPlayerId[p.id, default: []].append(p.score)
+                }
+                t.completedBoardIds.append(selectedBoard.id)
+                t.completedBoardTitles.append(selectedBoard.title)
+                t.hasRecordedCurrentGame = true
+                t.isComplete = (t.currentGameNumber >= t.totalGames)
+                tournament = t
+            }
+
+            let ranked = players.sorted { t.priorTotal(for: $0.id) > t.priorTotal(for: $1.id) }
+            let leader = ranked.first
+            if t.isComplete {
+                if let champ = leader {
+                    let grandTotal = t.priorTotal(for: champ.id)
+                    winLine = "Congratulations to \(champ.name), your Champion of Champions with a \(t.totalGames)-game total of $\(grandTotal)!"
+                } else {
+                    winLine = "That concludes our Champion of Champions tournament!"
+                }
+            } else {
+                if let lead = leader {
+                    let leadTotal = t.priorTotal(for: lead.id)
+                    winLine = "That wraps up Game \(t.currentGameNumber) of \(t.totalGames)! \(lead.name) leads the tournament with $\(leadTotal). Pick the next board whenever you're ready for Game \(t.currentGameNumber + 1)!"
+                } else {
+                    winLine = "Game \(t.currentGameNumber) of \(t.totalGames) is complete! Ready for Game \(t.currentGameNumber + 1)?"
+                }
+            }
+        } else {
+            let winner = players.max(by: { $0.score < $1.score })
+            winLine = winner.map { "Congratulations to \($0.name), tonight's Peril champion with $\($0.score)!" } ?? "Thanks for playing Peril!"
+        }
+
         hostBannerText = winLine
         log(winLine)
         playSFX(.gameWin)
@@ -2211,7 +2310,8 @@ public final class GameEngine: ObservableObject {
             hostIsSpeaking: hostAudio.isSpeaking,
             hostSpeechSpeed: settings.voiceSpeed,
             isProcessingVoice: isProcessingVoiceCommand,
-            voiceRetryNonce: voiceRetryNonce
+            voiceRetryNonce: voiceRetryNonce,
+            tournament: tournament
         )
     }
 

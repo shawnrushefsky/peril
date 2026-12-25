@@ -74,11 +74,23 @@ public struct TVBoardView: View {
 
     private func topBar(scale: CGFloat) -> some View {
         HStack(spacing: 16 * scale) {
-            Text(engine.round.displayTitle)
-                .font(.system(size: 30 * scale, weight: .black, design: .rounded))
-                .tracking(3.5 * scale)
-                .foregroundStyle(gold)
-                .shadow(color: .black.opacity(0.75), radius: 6, y: 3)
+            HStack(spacing: 12 * scale) {
+                Text(engine.round.displayTitle)
+                    .font(.system(size: 30 * scale, weight: .black, design: .rounded))
+                    .tracking(3.5 * scale)
+                    .foregroundStyle(gold)
+                    .shadow(color: .black.opacity(0.75), radius: 6, y: 3)
+
+                if let t = engine.tournament {
+                    Text("🏆 GAME \(t.currentGameNumber) OF \(t.totalGames)")
+                        .font(.system(size: 16 * scale, weight: .black, design: .rounded))
+                        .tracking(1.6 * scale)
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 12 * scale)
+                        .padding(.vertical, 5 * scale)
+                        .background(StudioPalette.goldGradient, in: Capsule())
+                }
+            }
 
             Spacer(minLength: 12)
 
@@ -759,8 +771,23 @@ public struct TVBoardView: View {
     // MARK: - Game Over Winner Stage
 
     private func gameOverStage(scale: CGFloat) -> some View {
-        let ranked = engine.players.sorted { $0.score > $1.score }
+        let tournament = engine.tournament
+        let ranked = engine.players.sorted { a, b in
+            if let t = tournament {
+                return t.priorTotal(for: a.id) > t.priorTotal(for: b.id)
+            }
+            return a.score > b.score
+        }
         let winner = ranked.first
+        let headline: String
+        if let t = tournament {
+            headline = t.isComplete
+                ? "CHAMPION OF CHAMPIONS • \(t.totalGames)-GAME TOTAL"
+                : "GAME \(t.currentGameNumber) OF \(t.totalGames) COMPLETE • TOURNAMENT LEADER"
+        } else {
+            headline = "TONIGHT'S PERIL CHAMPION"
+        }
+
         return ZStack {
             clueCardBackground
             DailyDoubleBurstView()
@@ -768,38 +795,51 @@ public struct TVBoardView: View {
             StudioConfettiView(count: 85)
                 .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
 
-            VStack(spacing: 20 * scale) {
+            VStack(spacing: 18 * scale) {
                 Image(systemName: "trophy.fill")
-                    .font(.system(size: 62 * scale))
+                    .font(.system(size: 58 * scale))
                     .foregroundStyle(StudioPalette.goldGradient)
                     .shadow(color: gold.opacity(0.6), radius: 14)
 
-                Text("TONIGHT'S PERIL CHAMPION")
-                    .font(.system(size: 28 * scale, weight: .black))
-                    .tracking(3 * scale)
+                Text(headline)
+                    .font(.system(size: 26 * scale, weight: .black))
+                    .tracking(2.8 * scale)
                     .foregroundStyle(gold)
+                    .multilineTextAlignment(.center)
 
                 if let winner {
+                    let topScore = tournament.map { $0.priorTotal(for: winner.id) } ?? winner.score
                     Text(winner.name)
-                        .font(.system(size: 76 * scale, weight: .black, design: .rounded))
+                        .font(.system(size: 72 * scale, weight: .black, design: .rounded))
                         .foregroundStyle(.white)
                         .shadow(color: .black.opacity(0.8), radius: 10, y: 5)
-                    Text(formatMoney(winner.score))
-                        .font(.system(size: 56 * scale, weight: .black, design: .monospaced))
+                    Text(formatMoney(topScore))
+                        .font(.system(size: 52 * scale, weight: .black, design: .monospaced))
                         .foregroundStyle(gold)
                 }
 
-                HStack(spacing: 20 * scale) {
+                HStack(spacing: 18 * scale) {
                     ForEach(Array(ranked.enumerated()), id: \.element.id) { idx, p in
                         let pAccent = Color(hex: p.colorHex) ?? gold
+                        let displayScore = tournament.map { $0.priorTotal(for: p.id) } ?? p.score
+                        let gameBreakdown = tournament.map { t -> String in
+                            let scores = t.gameScoresByPlayerId[p.id] ?? []
+                            return scores.enumerated().map { "G\($0.offset + 1): \(formatMoney($0.element))" }.joined(separator: " • ")
+                        }
                         VStack(spacing: 6 * scale) {
                             Text("#\(idx + 1) \(p.name)")
                                 .font(.system(size: 22 * scale, weight: .bold))
-                            Text(formatMoney(p.score))
-                                .font(.system(size: 24 * scale, weight: .black, design: .monospaced))
-                                .foregroundStyle(p.score < 0 ? crimson : gold)
+                            Text(formatMoney(displayScore))
+                                .font(.system(size: 26 * scale, weight: .black, design: .monospaced))
+                                .foregroundStyle(displayScore < 0 ? crimson : gold)
+                            if let bd = gameBreakdown, !bd.isEmpty {
+                                Text(bd)
+                                    .font(.system(size: 13 * scale, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(Color.white.opacity(0.9))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                             Text("\(p.stats.correctCount) right • \(p.stats.incorrectCount) wrong")
-                                .font(.system(size: 14 * scale))
+                                .font(.system(size: 13 * scale))
                                 .foregroundStyle(.white.opacity(0.75))
                         }
                         .padding(16 * scale)
@@ -850,15 +890,21 @@ public struct TVBoardView: View {
 
                         VStack(spacing: 5 * scale) {
                             Text(formatMoney(player.score))
-                                .font(.system(size: 28 * scale, weight: .black, design: .monospaced))
+                                .font(.system(size: 26 * scale, weight: .black, design: .monospaced))
                                 .foregroundStyle(player.score < 0 ? crimson : .white)
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 4 * scale)
+                                .padding(.vertical, 3 * scale)
                                 .background(Color(red: 0.01, green: 0.02, blue: 0.16), in: RoundedRectangle(cornerRadius: 8 * scale))
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 8 * scale)
                                         .stroke(accent.opacity(0.6), lineWidth: 1.5)
                                 )
+
+                            if engine.tournament != nil {
+                                Text("TOTAL \(formatMoney(engine.tournamentCumulativeScore(for: player.id)))")
+                                    .font(.system(size: 11 * scale, weight: .black, design: .monospaced))
+                                    .foregroundStyle(gold)
+                            }
 
                             if let sigImage = decodeSignatureImage(player.signatureDataURL) {
                                 Image(nsImage: sigImage)

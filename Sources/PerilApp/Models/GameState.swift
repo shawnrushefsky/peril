@@ -96,6 +96,43 @@ public struct FinalPerilContext: Codable, Sendable, Equatable {
     }
 }
 
+public struct TournamentState: Codable, Sendable, Equatable {
+    public var totalGames: Int
+    public var currentGameNumber: Int
+    public var gameScoresByPlayerId: [String: [Int]]
+    public var completedBoardIds: [String]
+    public var completedBoardTitles: [String]
+    public var hasRecordedCurrentGame: Bool
+    public var isComplete: Bool
+
+    public init(
+        totalGames: Int,
+        currentGameNumber: Int = 1,
+        gameScoresByPlayerId: [String: [Int]] = [:],
+        completedBoardIds: [String] = [],
+        completedBoardTitles: [String] = [],
+        hasRecordedCurrentGame: Bool = false,
+        isComplete: Bool = false
+    ) {
+        self.totalGames = max(2, totalGames)
+        self.currentGameNumber = max(1, currentGameNumber)
+        self.gameScoresByPlayerId = gameScoresByPlayerId
+        self.completedBoardIds = completedBoardIds
+        self.completedBoardTitles = completedBoardTitles
+        self.hasRecordedCurrentGame = hasRecordedCurrentGame
+        self.isComplete = isComplete
+    }
+
+    public func priorTotal(for playerId: String) -> Int {
+        (gameScoresByPlayerId[playerId] ?? []).reduce(0, +)
+    }
+
+    public func cumulativeTotal(for playerId: String, liveScore: Int) -> Int {
+        let recorded = priorTotal(for: playerId)
+        return hasRecordedCurrentGame ? recorded : (recorded + liveScore)
+    }
+}
+
 // MARK: - Wire Snapshot Sent to TV Web View & Phone Controllers
 
 public struct PublicBoardCategory: Codable, Sendable, Equatable {
@@ -170,6 +207,7 @@ public struct PublicGameSnapshot: Codable, Sendable, Equatable {
     public let hostSpeechSpeed: Double
     public let isProcessingVoice: Bool
     public let voiceRetryNonce: Int
+    public let tournament: TournamentState?
 }
 
 // MARK: - Client -> Server WebSocket Messages

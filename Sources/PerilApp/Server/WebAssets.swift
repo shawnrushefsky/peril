@@ -1333,16 +1333,31 @@ public enum WebAssets {
 
           function formatMoney(n) { return (n < 0 ? '-$' : '$') + Math.abs(n).toLocaleString(); }
 
+          function tournamentCumulative(player) {
+            if (!state || !state.tournament) return player.score;
+            const t = state.tournament;
+            const prior = ((t.gameScoresByPlayerId && t.gameScoresByPlayerId[player.id]) || []).reduce((a, b) => a + b, 0);
+            return t.hasRecordedCurrentGame ? prior : (prior + player.score);
+          }
+
           function rankSummary(player) {
-            if (!state || !state.players || state.players.length <= 1) return '🎙️ Solo Podium';
-            const sorted = [...state.players].sort((a, b) => b.score - a.score);
-            const idx = sorted.findIndex(p => p.id === player.id);
-            if (idx === 0) {
-              const lead = sorted[1] ? player.score - sorted[1].score : 0;
-              return lead > 0 ? `👑 1st • +${formatMoney(lead)}` : '👑 Tied for 1st';
+            if (!state || !state.players || state.players.length <= 1) {
+              if (state && state.tournament) {
+                return `🏆 G${state.tournament.currentGameNumber}/${state.tournament.totalGames} • Tot ${formatMoney(tournamentCumulative(player))}`;
+              }
+              return '🎙️ Solo Podium';
             }
-            const gap = sorted[0].score - player.score;
-            return `#${idx + 1} • ${formatMoney(gap)} behind ${sorted[0].name}`;
+            const t = state.tournament;
+            const scoreFn = (p) => t ? tournamentCumulative(p) : p.score;
+            const sorted = [...state.players].sort((a, b) => scoreFn(b) - scoreFn(a));
+            const idx = sorted.findIndex(p => p.id === player.id);
+            const prefix = t ? `🏆 G${t.currentGameNumber}/${t.totalGames} • ` : '';
+            if (idx === 0) {
+              const lead = sorted[1] ? scoreFn(player) - scoreFn(sorted[1]) : 0;
+              return prefix + (lead > 0 ? `👑 1st • +${formatMoney(lead)}` : '👑 Tied for 1st');
+            }
+            const gap = scoreFn(sorted[0]) - scoreFn(player);
+            return prefix + `#${idx + 1} • ${formatMoney(gap)} behind ${sorted[0].name}`;
           }
 
           function renderHeader(player) {
@@ -2022,14 +2037,29 @@ public enum WebAssets {
           }
 
           function renderGameOver(container, player) {
-            const sorted = [...state.players].sort((a, b) => b.score - a.score);
+            const t = state.tournament;
+            const scoreFn = (p) => t ? tournamentCumulative(p) : p.score;
+            const sorted = [...state.players].sort((a, b) => scoreFn(b) - scoreFn(a));
             const rank = sorted.findIndex(p => p.id === player.id) + 1;
+            const myDisplayScore = scoreFn(player);
             const fastest = player.stats.fastestBuzzMs ? ` • Fastest Buzz: ${player.stats.fastestBuzzMs}ms` : '';
+            let titleText = rank === 1 ? 'PERIL CHAMPION!' : `FINISHED #${rank}!`;
+            let subExtra = '';
+            if (t) {
+              const myGames = ((t.gameScoresByPlayerId && t.gameScoresByPlayerId[player.id]) || []);
+              const breakdown = myGames.map((s, i) => `G${i + 1}: ${formatMoney(s)}`).join(' • ');
+              titleText = t.isComplete
+                ? (rank === 1 ? 'CHAMPION OF CHAMPIONS!' : `TOURNAMENT #${rank}!`)
+                : `GAME ${t.currentGameNumber} OF ${t.totalGames} COMPLETE`;
+              subExtra = `<p style="font-size:13px;font-weight:800;color:#FFE066;margin:6px 0;">${escapeHtml(breakdown)}</p>`
+                + (!t.isComplete ? `<p class="subtle">Currently #${rank} overall — waiting for host to start Game ${t.currentGameNumber + 1}!</p>` : '');
+            }
             container.innerHTML = `
               <div class="dd-card" style="text-align:center;">
                 <div style="font-size:52px;">${rank === 1 ? '🏆' : '🎉'}</div>
-                <div class="dd-title" style="margin-top:6px;">${rank === 1 ? 'PERIL CHAMPION!' : `FINISHED #${rank}!`}</div>
-                <p style="font-size:34px;font-weight:900;margin:10px 0;color:white;">${formatMoney(player.score)}</p>
+                <div class="dd-title" style="margin-top:6px;">${escapeHtml(titleText)}</div>
+                <p style="font-size:34px;font-weight:900;margin:10px 0;color:white;">${formatMoney(myDisplayScore)}</p>
+                ${subExtra}
                 <p class="subtle">${player.stats.correctCount} correct • ${player.stats.incorrectCount} incorrect${fastest}</p>
               </div>
             `;
@@ -2358,7 +2388,14 @@ public enum WebAssets {
 
           function render() {
             if (!state) return;
-            document.getElementById('brandTitle').textContent = state.round === 'double' ? 'DOUBLE PERIL!' : state.round === 'final' ? 'FINAL PERIL!' : 'PERIL!';
+            const t = state.tournament;
+            const tCum = (p) => {
+              if (!t) return p.score;
+              const prior = ((t.gameScoresByPlayerId && t.gameScoresByPlayerId[p.id]) || []).reduce((a, b) => a + b, 0);
+              return t.hasRecordedCurrentGame ? prior : (prior + p.score);
+            };
+            const baseTitle = state.round === 'double' ? 'DOUBLE PERIL!' : state.round === 'final' ? 'FINAL PERIL!' : 'PERIL!';
+            document.getElementById('brandTitle').textContent = baseTitle + (t ? ` • 🏆 G${t.currentGameNumber}/${t.totalGames}` : '');
             document.getElementById('hostStrip').textContent = state.hostBannerText || '';
             document.getElementById('roomTag').textContent = 'ROOM ' + state.roomCode;
             document.getElementById('edgeLights').className = 'edge-lights' + (state.phase === 'buzzersOpen' ? ' open' : '');
@@ -2444,13 +2481,24 @@ public enum WebAssets {
                 </div>
               `;
             } else if (state.phase === 'gameOver') {
-              const sorted = [...state.players].sort((a, b) => b.score - a.score);
+              const sorted = [...state.players].sort((a, b) => tCum(b) - tCum(a));
               const champ = sorted[0];
+              const champScore = champ ? tCum(champ) : 0;
+              const metaTitle = t
+                ? (t.isComplete ? `CHAMPION OF CHAMPIONS • ${t.totalGames}-GAME TOTAL` : `GAME ${t.currentGameNumber} OF ${t.totalGames} COMPLETE • TOURNAMENT LEADER`)
+                : "TONIGHT'S PERIL CHAMPION";
+              const standingsHTML = t
+                ? `<div style="display:flex;gap:18px;margin-top:24px;flex-wrap:wrap;justify-content:center;">${sorted.map((p, idx) => {
+                    const gs = ((t.gameScoresByPlayerId && t.gameScoresByPlayerId[p.id]) || []).map((s, i) => `G${i + 1}: ${money(s)}`).join(' • ');
+                    return `<div style="background:rgba(0,0,0,0.45);border:2px solid ${esc(p.colorHex || '#FFCC00')};border-radius:14px;padding:12px 20px;min-width:190px;"><div style="font-size:20px;font-weight:900;">#${idx + 1} ${esc(p.name)}</div><div style="font-size:26px;font-weight:900;color:var(--gold);margin:4px 0;">${money(tCum(p))}</div><div style="font-size:13px;opacity:0.85;">${esc(gs)}</div></div>`;
+                  }).join('')}</div>`
+                : '';
               stage.innerHTML = `
                 <div class="clue-stage">
-                  <div class="clue-meta">TONIGHT'S PERIL CHAMPION</div>
+                  <div class="clue-meta">${esc(metaTitle)}</div>
                   <div style="font-size:74px;font-weight:900;color:var(--gold);">${esc(champ ? champ.name : 'Game Over')}</div>
-                  <div style="font-size:48px;font-weight:900;margin-top:14px;">${champ ? money(champ.score) : ''}</div>
+                  <div style="font-size:48px;font-weight:900;margin-top:14px;">${champ ? money(champScore) : ''}</div>
+                  ${standingsHTML}
                 </div>
               `;
             } else {
@@ -2510,6 +2558,7 @@ public enum WebAssets {
                 <div class="podium ${isSel ? 'selector' : ''} ${isBuzz ? 'buzzed' : ''}" style="${podStyle}">
                   ${deltaHTML}
                   <div class="podium-score ${p.score < 0 ? 'neg' : ''}" style="border:1.5px solid ${pColor}88;">${money(p.score)}</div>
+                  ${t ? `<div style="font-size:12px;font-weight:900;color:var(--gold);letter-spacing:0.6px;">TOTAL ${money(tCum(p))}</div>` : ''}
                   ${p.signatureDataURL ? `<img class="podium-sig" src="${p.signatureDataURL}" alt="">` : ''}
                   <div class="podium-name"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${pColor};box-shadow:0 0 8px ${pColor};margin-right:7px;vertical-align:middle;"></span>${esc(p.name)}${isSel ? ' 🎙️' : ''}</div>
                 </div>

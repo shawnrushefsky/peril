@@ -3,6 +3,7 @@ import CryptoKit
 import Foundation
 
 public struct TTSConfig: Sendable {
+    public let provider: TTSProviderKind
     public let apiKey: String
     public let voiceId: String
     public let modelId: String
@@ -10,9 +11,11 @@ public struct TTSConfig: Sendable {
     public let similarityBoost: Double
     public let style: Double
     public let speed: Double
+    public let baseURL: String
     public let cacheDirectory: URL
 
     public init(
+        provider: TTSProviderKind = .elevenLabs,
         apiKey: String,
         voiceId: String,
         modelId: String,
@@ -20,19 +23,39 @@ public struct TTSConfig: Sendable {
         similarityBoost: Double,
         style: Double,
         speed: Double = 1.0,
+        baseURL: String = "",
         cacheDirectory: URL
     ) {
+        self.provider = provider
         self.apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         self.voiceId = voiceId.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.modelId = modelId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "eleven_flash_v2_5" : modelId
+        let trimmedModel = modelId.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch provider {
+        case .elevenLabs:
+            self.modelId = trimmedModel.isEmpty ? "eleven_flash_v2_5" : trimmedModel
+        case .kokoro:
+            self.modelId = trimmedModel.isEmpty ? "kokoro" : trimmedModel
+        case .system:
+            self.modelId = "system"
+        }
         self.stability = stability
         self.similarityBoost = similarityBoost
         self.style = style
         self.speed = min(1.35, max(0.85, speed))
+        self.baseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         self.cacheDirectory = cacheDirectory
     }
 
-    public var isConfigured: Bool { !apiKey.isEmpty && !voiceId.isEmpty }
+    public var isConfigured: Bool {
+        switch provider {
+        case .elevenLabs:
+            return !apiKey.isEmpty && !voiceId.isEmpty
+        case .kokoro:
+            return !baseURL.isEmpty && !voiceId.isEmpty
+        case .system:
+            return false
+        }
+    }
 }
 
 public struct AudioCacheStats: Sendable, Equatable {
@@ -70,9 +93,92 @@ public final class ElevenLabsService: Sendable {
 
     public static func cacheHash(text: String, config: TTSConfig) -> String {
         let norm = normalizedText(text)
-        let key = "\(config.voiceId)|\(config.modelId)|\(String(format: "%.2f", config.stability))|\(String(format: "%.2f", config.similarityBoost))|\(String(format: "%.2f", config.style))|\(norm)"
+        let key: String
+        switch config.provider {
+        case .kokoro:
+            key = "kokoro|\(config.voiceId)|\(config.modelId)|\(norm)"
+        case .elevenLabs, .system:
+            key = "\(config.voiceId)|\(config.modelId)|\(String(format: "%.2f", config.stability))|\(String(format: "%.2f", config.similarityBoost))|\(String(format: "%.2f", config.style))|\(norm)"
+        }
         let digest = SHA256.hash(data: Data(key.utf8))
         return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Resolves any Kokoro base URL (`http://127.0.0.1:8880`, `.../v1`, or full `.../v1/audio/speech`)
+    /// into the OpenAI-compatible `/v1/audio/speech` POST URL.
+    public static func kokoroSpeechEndpointURL(from rawBaseURL: String) -> URL? {
+        var trimmed = rawBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.hasSuffix("/") { trimmed.removeLast() }
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.lowercased().hasSuffix("/audio/speech") {
+            return URL(string: trimmed)
+        }
+        if trimmed.lowercased().hasSuffix("/v1") {
+            return URL(string: "\(trimmed)/audio/speech")
+        }
+        return URL(string: "\(trimmed)/v1/audio/speech")
+    }
+
+    public static func kokoroVoicesEndpointURL(from rawBaseURL: String) -> URL? {
+        var trimmed = rawBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.hasSuffix("/") { trimmed.removeLast() }
+        guard !trimmed.isEmpty else { return nil }
+        if let range = trimmed.range(of: "/v1/audio/speech", options: [.caseInsensitive, .anchored, .backwards]) {
+            trimmed = String(trimmed[..<range.lowerBound])
+        } else if trimmed.lowercased().hasSuffix("/v1") {
+            trimmed = String(trimmed.dropLast(3))
+        }
+        return URL(string: "\(trimmed)/v1/audio/voices")
+    }
+
+    /// Probes a local Kokoro server (Kokoro-FastAPI on :8880, MLX-Audio on :8000, etc.)
+    /// and returns reachability plus any live voice list exposed at `/v1/audio/voices`.
+    public func probeKokoroServer(baseURL: String) async -> (reachable: Bool, voices: [ElevenLabsVoice]) {
+        var trimmed = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.hasSuffix("/") { trimmed.removeLast() }
+        guard !trimmed.isEmpty else { return (false, []) }
+
+        // 1. Try `/v1/audio/voices` (Kokoro-FastAPI returns `{"voices": ["af_heart", ...]}`)
+        if let voicesURL = Self.kokoroVoicesEndpointURL(from: trimmed) {
+            var req = URLRequest(url: voicesURL)
+            req.timeoutInterval = 3.0
+            if let (data, resp) = try? await session.data(for: req),
+               let http = resp as? HTTPURLResponse,
+               (200..<300).contains(http.statusCode) {
+                struct KokoroVoicesResp: Codable { let voices: [String]? }
+                if let decoded = try? JSONDecoder().decode(KokoroVoicesResp.self, from: data),
+                   let ids = decoded.voices, !ids.isEmpty {
+                    let parsed = ids.map { ElevenLabsVoice.fromKokoroVoiceId($0) }
+                    return (true, parsed)
+                }
+                if let rawArray = try? JSONDecoder().decode([String].self, from: data), !rawArray.isEmpty {
+                    return (true, rawArray.map { ElevenLabsVoice.fromKokoroVoiceId($0) })
+                }
+                return (true, [])
+            }
+        }
+
+        // 2. Fallback health check (`/health` or `/v1/models` — works for mlx-audio & generic OpenAI TTS servers!)
+        let baseRoot: String
+        if let range = trimmed.range(of: "/v1/audio/speech", options: [.caseInsensitive, .anchored, .backwards]) {
+            baseRoot = String(trimmed[..<range.lowerBound])
+        } else if trimmed.lowercased().hasSuffix("/v1") {
+            baseRoot = String(trimmed.dropLast(3))
+        } else {
+            baseRoot = trimmed
+        }
+        for path in ["/health", "/v1/models", "/"] {
+            if let url = URL(string: "\(baseRoot)\(path)") {
+                var req = URLRequest(url: url)
+                req.timeoutInterval = 2.5
+                if let (_, resp) = try? await session.data(for: req),
+                   let http = resp as? HTTPURLResponse,
+                   (200..<500).contains(http.statusCode) {
+                    return (true, [])
+                }
+            }
+        }
+        return (false, [])
     }
 
     public static func cacheURL(for text: String, config: TTSConfig) -> URL {
@@ -114,11 +220,12 @@ public final class ElevenLabsService: Sendable {
         }
     }
 
-    /// Synthesizes text to MP3 bytes with persistent disk caching keyed on host voice + settings + text
+    /// Synthesizes text to MP3 bytes via ElevenLabs OR local Kokoro (`/v1/audio/speech`)
+    /// with persistent disk caching keyed on provider + voice + settings + text
     /// and in-flight request deduplication so a given voice+clue is never generated twice.
     public func synthesize(text: String, config: TTSConfig) async throws -> Data {
         guard config.isConfigured else {
-            throw LLMError.missingAPIKey("ElevenLabs")
+            throw LLMError.missingAPIKey(config.provider.displayName)
         }
 
         let normText = Self.normalizedText(text)
@@ -134,37 +241,73 @@ public final class ElevenLabsService: Sendable {
                 return cached
             }
 
-            let encodedVoice = config.voiceId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? config.voiceId
-            guard let url = URL(string: "https://api.elevenlabs.io/v1/text-to-speech/\(encodedVoice)?output_format=mp3_44100_128&optimize_streaming_latency=3") else {
-                throw LLMError.invalidResponse("Malformed ElevenLabs URL")
-            }
-
-            let payload: [String: Any] = [
-                "text": normText,
-                "model_id": config.modelId,
-                "voice_settings": [
-                    "stability": config.stability,
-                    "similarity_boost": config.similarityBoost,
-                    "style": config.style,
-                    "use_speaker_boost": true
+            let data: Data
+            switch config.provider {
+            case .kokoro:
+                guard let url = Self.kokoroSpeechEndpointURL(from: config.baseURL) else {
+                    throw LLMError.invalidResponse("Malformed Kokoro server URL: \(config.baseURL)")
+                }
+                let payload: [String: Any] = [
+                    "model": config.modelId,
+                    "input": normText,
+                    "voice": config.voiceId,
+                    "response_format": "mp3",
+                    "speed": 1.0
                 ]
-            ]
+                var request = URLRequest(url: url)
+                request.httpMethod = "POST"
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.setValue("audio/mpeg, audio/wav, */*", forHTTPHeaderField: "Accept")
+                request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+                request.timeoutInterval = 30
 
-            var request = URLRequest(url: url)
-            request.httpMethod = "POST"
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.setValue("audio/mpeg", forHTTPHeaderField: "Accept")
-            request.setValue(config.apiKey, forHTTPHeaderField: "xi-api-key")
-            request.httpBody = try JSONSerialization.data(withJSONObject: payload)
-            request.timeoutInterval = 25
+                let (respData, response) = try await sessionRef.data(for: request)
+                guard let http = response as? HTTPURLResponse else {
+                    throw LLMError.invalidResponse("No HTTP response from local Kokoro server at \(url.absoluteString)")
+                }
+                guard (200..<300).contains(http.statusCode), !respData.isEmpty else {
+                    let body = String(data: respData, encoding: .utf8) ?? ""
+                    throw LLMError.httpError(http.statusCode, body.isEmpty ? "Kokoro server error" : body)
+                }
+                data = respData
 
-            let (data, response) = try await sessionRef.data(for: request)
-            guard let http = response as? HTTPURLResponse else {
-                throw LLMError.invalidResponse("No HTTP response from ElevenLabs")
-            }
-            guard (200..<300).contains(http.statusCode) else {
-                let body = String(data: data, encoding: .utf8) ?? ""
-                throw LLMError.httpError(http.statusCode, body)
+            case .elevenLabs:
+                let encodedVoice = config.voiceId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? config.voiceId
+                guard let url = URL(string: "https://api.elevenlabs.io/v1/text-to-speech/\(encodedVoice)?output_format=mp3_44100_128&optimize_streaming_latency=3") else {
+                    throw LLMError.invalidResponse("Malformed ElevenLabs URL")
+                }
+
+                let payload: [String: Any] = [
+                    "text": normText,
+                    "model_id": config.modelId,
+                    "voice_settings": [
+                        "stability": config.stability,
+                        "similarity_boost": config.similarityBoost,
+                        "style": config.style,
+                        "use_speaker_boost": true
+                    ]
+                ]
+
+                var request = URLRequest(url: url)
+                request.httpMethod = "POST"
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.setValue("audio/mpeg", forHTTPHeaderField: "Accept")
+                request.setValue(config.apiKey, forHTTPHeaderField: "xi-api-key")
+                request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+                request.timeoutInterval = 25
+
+                let (respData, response) = try await sessionRef.data(for: request)
+                guard let http = response as? HTTPURLResponse else {
+                    throw LLMError.invalidResponse("No HTTP response from ElevenLabs")
+                }
+                guard (200..<300).contains(http.statusCode) else {
+                    let body = String(data: respData, encoding: .utf8) ?? ""
+                    throw LLMError.httpError(http.statusCode, body)
+                }
+                data = respData
+
+            case .system:
+                throw LLMError.invalidResponse("System voice does not use remote synthesis")
             }
 
             try? FileManager.default.createDirectory(at: config.cacheDirectory, withIntermediateDirectories: true)

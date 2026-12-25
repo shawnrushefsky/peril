@@ -16,6 +16,7 @@ public struct HostDashboardView: View {
     @State private var copiedToast: String?
     @State private var simVoiceInput: String = ""
     @State private var simAnswerInput: String = ""
+    @State private var tournamentGames: Int = 1
 
     private let gold = StudioPalette.gold
     private let emerald = StudioPalette.emerald
@@ -375,8 +376,8 @@ public struct HostDashboardView: View {
                     VStack(alignment: .leading, spacing: 7) {
                         statusRow(
                             title: "Host",
-                            value: "\(settings.hostName) (\(settings.hasElevenLabsKey ? "11Labs" : "macOS"))",
-                            ok: settings.hasElevenLabsKey
+                            value: "\(settings.hostName) (\(settings.activeTTSBadgeLabel))",
+                            ok: settings.hasConfiguredTTS
                         )
                         statusRow(
                             title: "AI Judge",
@@ -434,14 +435,24 @@ public struct HostDashboardView: View {
                     }
                 }
 
-                // Miniature Jeopardy LED score box
-                Text(formatMoney(p.score))
-                    .font(.system(size: 12, weight: .black, design: .monospaced))
-                    .foregroundStyle(p.score < 0 ? crimson : gold)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(Color(red: 0.02, green: 0.04, blue: 0.28), in: RoundedRectangle(cornerRadius: 5))
-                    .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.white.opacity(0.16), lineWidth: 0.8))
+                // Miniature Jeopardy LED score box (+ cumulative tournament total when in multi-game mode)
+                HStack(spacing: 5) {
+                    Text(formatMoney(p.score))
+                        .font(.system(size: 12, weight: .black, design: .monospaced))
+                        .foregroundStyle(p.score < 0 ? crimson : gold)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color(red: 0.02, green: 0.04, blue: 0.28), in: RoundedRectangle(cornerRadius: 5))
+                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.white.opacity(0.16), lineWidth: 0.8))
+                    if engine.tournament != nil {
+                        Text("TOT \(formatMoney(engine.tournamentCumulativeScore(for: p.id)))")
+                            .font(.system(size: 9.5, weight: .black, design: .monospaced))
+                            .foregroundStyle(StudioPalette.goldBright)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(gold.opacity(0.18), in: RoundedRectangle(cornerRadius: 4))
+                    }
+                }
             }
 
             Spacer()
@@ -585,17 +596,34 @@ public struct HostDashboardView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
-                Button {
-                    tvManager.openTVWindow(engine: engine)
-                    engine.startGame()
-                } label: {
-                    Label("Start Game & Open TV", systemImage: "play.fill")
-                        .font(.system(size: 15, weight: .black, design: .rounded))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
+
+                VStack(alignment: .trailing, spacing: 6) {
+                    Picker("Format", selection: $tournamentGames) {
+                        Text("Single Game").tag(1)
+                        Text("2-Game ToC").tag(2)
+                        Text("3-Game ToC").tag(3)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .frame(width: 265)
+                    .help("Play a single game or a multi-game Champion of Champions total-point tournament")
+
+                    Button {
+                        tvManager.openTVWindow(engine: engine)
+                        engine.startGame(tournamentGames: tournamentGames)
+                    } label: {
+                        Label(
+                            tournamentGames > 1 ? "Start \(tournamentGames)-Game Tournament" : "Start Game & Open TV",
+                            systemImage: tournamentGames > 1 ? "trophy.fill" : "play.fill"
+                        )
+                            .font(.system(size: 15, weight: .black, design: .rounded))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                    }
+                    .buttonStyle(StudioGoldButtonStyle())
+                    .disabled(engine.players.isEmpty)
                 }
-                .buttonStyle(StudioGoldButtonStyle())
-                .disabled(engine.players.isEmpty)
             }
             .padding(14)
             .background(
@@ -976,6 +1004,115 @@ public struct HostDashboardView: View {
                                 }
                                 .buttonStyle(StudioGlassButtonStyle(accent: gold))
                             }
+                        }
+                    }
+                }
+            } else if engine.phase == .gameOver {
+                if let t = engine.tournament {
+                    let ranked = engine.players.sorted { t.priorTotal(for: $0.id) > t.priorTotal(for: $1.id) }
+                    StudioCard(
+                        t.isComplete
+                            ? "🏆 Champion of Champions — Final \(t.totalGames)-Game Standings"
+                            : "🏆 Tournament Standings — Game \(t.currentGameNumber) of \(t.totalGames) Complete",
+                        icon: "trophy.fill",
+                        accent: gold
+                    ) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            ForEach(Array(ranked.enumerated()), id: \.element.id) { idx, p in
+                                let scores = t.gameScoresByPlayerId[p.id] ?? []
+                                let total = t.priorTotal(for: p.id)
+                                let breakdown = scores.enumerated().map { "G\($0.offset + 1): \(formatMoney($0.element))" }.joined(separator: "  •  ")
+                                HStack {
+                                    Text("#\(idx + 1) \(p.name)")
+                                        .font(.headline.bold())
+                                        .foregroundStyle(idx == 0 ? gold : .white)
+                                    if !breakdown.isEmpty {
+                                        Text(breakdown)
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(softText.opacity(0.85))
+                                    }
+                                    Spacer()
+                                    Text("TOTAL \(formatMoney(total))")
+                                        .font(.headline.bold().monospacedDigit())
+                                        .foregroundStyle(total < 0 ? crimson : emerald)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+                            }
+
+                            if !t.isComplete {
+                                Divider()
+                                Text("Choose Next Board for Game \(t.currentGameNumber + 1) of \(t.totalGames)")
+                                    .font(.callout.bold())
+                                    .foregroundStyle(gold)
+
+                                HStack(spacing: 8) {
+                                    Picker("Next Board", selection: Binding(
+                                        get: { engine.selectedBoard.id },
+                                        set: { newId in
+                                            if let found = boardStore.boards.first(where: { $0.id == newId }) {
+                                                engine.selectBoard(found)
+                                            }
+                                        }
+                                    )) {
+                                        ForEach(boardStore.boards) { b in
+                                            let playedTag = t.completedBoardIds.contains(b.id) ? " (Played)" : ""
+                                            Text("\(b.title)\(playedTag)").tag(b.id)
+                                        }
+                                    }
+                                    .labelsHidden()
+
+                                    Button {
+                                        if let dealt = try? boardStore.dealOfflineBoard() {
+                                            engine.selectBoard(dealt)
+                                            showToast("Dealt fresh offline board for Game \(t.currentGameNumber + 1)!")
+                                        }
+                                    } label: {
+                                        Label("Deal Offline", systemImage: "shuffle")
+                                    }
+                                    .buttonStyle(StudioGlassButtonStyle(accent: emerald))
+
+                                    Button {
+                                        showGenerator = true
+                                    } label: {
+                                        Label("AI Board", systemImage: "sparkles")
+                                    }
+                                    .buttonStyle(StudioGlassButtonStyle(accent: gold))
+                                }
+
+                                HStack {
+                                    Spacer()
+                                    Button {
+                                        engine.startNextTournamentGame(board: engine.selectedBoard)
+                                    } label: {
+                                        Label("Start Game \(t.currentGameNumber + 1) of \(t.totalGames)", systemImage: "play.fill")
+                                            .font(.headline.bold())
+                                    }
+                                    .buttonStyle(StudioGoldButtonStyle())
+                                }
+                            } else {
+                                HStack {
+                                    Spacer()
+                                    Button("Return to Lobby") {
+                                        engine.resetToLobby(keepPlayers: true)
+                                    }
+                                    .buttonStyle(StudioGoldButtonStyle())
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    StudioCard("Game Complete!", icon: "trophy.fill", accent: gold) {
+                        HStack {
+                            Text("All done! Head back to the lobby whenever you're ready for another round.")
+                                .font(.callout)
+                                .foregroundStyle(softText)
+                            Spacer()
+                            Button("Return to Lobby") {
+                                engine.resetToLobby(keepPlayers: true)
+                            }
+                            .buttonStyle(StudioGoldButtonStyle())
                         }
                     }
                 }
