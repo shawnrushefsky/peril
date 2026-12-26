@@ -256,28 +256,43 @@ public struct DesktopPlayView: View {
             .buttonStyle(StudioGlassButtonStyle())
             .controlSize(.small)
 
-            // AI Opponents menu
+            // AI Opponents menu (works solo OR alongside multiple human players joined via QR!)
             Menu {
                 let modelOpts = settings.availableAIModelOptions()
+                let canAdd = engine.canAddAIPlayerNow
                 if modelOpts.isEmpty {
                     Button("Add AI Opponent (Offline Fallback)") {
                         engine.addAIPlayer(difficulty: .club)
                     }
+                    .disabled(!canAdd)
                 } else {
-                    Section("Add AI Model") {
+                    Section("Add AI Model (\(engine.players.count)/\(settings.maxPlayers) Podiums)") {
                         ForEach(modelOpts) { opt in
                             Button("Add AI — \(opt.label)") {
                                 engine.addAIPlayer(difficulty: .club, llmProvider: opt.provider, llmModel: opt.model)
                             }
+                            .disabled(!canAdd)
                         }
                     }
                 }
-                Divider()
-                Button("Fill to 3 Players") {
-                    if resolvedPlayerId == nil { registerDefaultDesktopPlayer() }
-                    engine.fillWithAIPlayers(targetCount: 3, difficulty: .club)
+                if engine.players.count < 3 {
+                    Divider()
+                    Button("Fill Open Podiums to 3 Players") {
+                        if resolvedPlayerId == nil { registerDefaultDesktopPlayer() }
+                        engine.fillWithAIPlayers(targetCount: 3, difficulty: .club)
+                    }
                 }
-                .disabled(engine.players.count >= 3)
+                let currentAIs = engine.players.filter(\.isAI)
+                if !currentAIs.isEmpty {
+                    Divider()
+                    Section("Remove AI Opponent") {
+                        ForEach(currentAIs) { ai in
+                            Button("Remove \(ai.name) (\(ai.aiModelShortLabel ?? "AI"))", role: .destructive) {
+                                engine.removePlayer(ai.id)
+                            }
+                        }
+                    }
+                }
             } label: {
                 Label("AI (\(engine.players.filter(\.isAI).count))", systemImage: "cpu.fill")
                     .font(.caption.bold())
@@ -289,6 +304,7 @@ public struct DesktopPlayView: View {
             .background(StudioPalette.cyanGlow.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(StudioPalette.cyanGlow.opacity(0.45), lineWidth: 1))
             .foregroundStyle(StudioPalette.cyanGlow)
+            .help("Add or remove AI opponents alongside solo or group human players (up to \(settings.maxPlayers) total)")
 
             Button {
                 onOpenBoardBuilder()

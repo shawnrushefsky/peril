@@ -874,6 +874,9 @@ public final class LocalGameServer: ObservableObject {
 
     private func makeHostBoardsEnvelope(error: String? = nil) -> ServerEnvelope {
         let summaries = (boardStore?.boards ?? [engine.selectedBoard]).map { PublicBoardSummary(from: $0) }
+        let aiModels = settings.availableAIModelOptions().map {
+            PublicAIModelOption(provider: $0.provider.rawValue, model: $0.model, label: $0.label)
+        }
         return ServerEnvelope(
             type: "host_boards",
             error: error,
@@ -883,7 +886,8 @@ public final class LocalGameServer: ObservableObject {
             boardGenRunning: hostBoardGenRunning,
             boardGenStatus: hostBoardGenStatus,
             boardGenTranscript: hostBoardGenTranscript,
-            boardGenModelWarning: settings.smallModelBoardWarning
+            boardGenModelWarning: settings.smallModelBoardWarning,
+            availableAIModels: aiModels
         )
     }
 

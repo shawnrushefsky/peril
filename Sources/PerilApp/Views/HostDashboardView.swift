@@ -645,7 +645,9 @@ public struct HostDashboardView: View {
                 StudioCard("Contestants (\(engine.players.count)/\(settings.maxPlayers))", icon: "person.3.fill", accent: StudioPalette.cyanGlow) {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text(engine.players.isEmpty ? "Scan QR or add AI to play solo" : "Tap ⋯ for score, AI, or control")
+                            Text(engine.players.isEmpty
+                                 ? "Scan QR for humans & add AI opponents"
+                                 : "Mix humans & AI (up to \(settings.maxPlayers)) • ⋯ for options")
                                 .font(.caption2)
                                 .foregroundStyle(softText.opacity(0.75))
                             Spacer()
@@ -656,7 +658,7 @@ public struct HostDashboardView: View {
                                         engine.addAIPlayer(difficulty: .club)
                                     }
                                 } else {
-                                    Section("Play Against a Real Model") {
+                                    Section("Add AI Model (Solo or Group)") {
                                         ForEach(modelOpts) { opt in
                                             Button("Add AI — \(opt.label)") {
                                                 engine.addAIPlayer(
@@ -669,10 +671,20 @@ public struct HostDashboardView: View {
                                     }
                                 }
                                 Divider()
-                                Button("Solo Mode: Fill to 3 Players") {
-                                    engine.fillWithAIPlayers(targetCount: 3, difficulty: .club)
+                                Button("Add +1 AI Opponent (Auto Model)") {
+                                    engine.addAIPlayer(difficulty: .club)
                                 }
-                                .disabled(engine.players.count >= 3)
+                                .disabled(!engine.canAddAIPlayerNow)
+                                Button("Add +2 AI Opponents") {
+                                    engine.addAIPlayer(difficulty: .club)
+                                    engine.addAIPlayer(difficulty: .club)
+                                }
+                                .disabled(!engine.canAddAIPlayerNow || engine.players.count + 2 > settings.maxPlayers)
+                                if engine.players.count < 3 {
+                                    Button("Fill Open Podiums to 3 Players") {
+                                        engine.fillWithAIPlayers(targetCount: 3, difficulty: .club)
+                                    }
+                                }
                                 Divider()
                                 Button("Add Local Human (Test)") { engine.addLocalTestPlayer() }
                             } label: {
@@ -686,8 +698,8 @@ public struct HostDashboardView: View {
                             .background(StudioPalette.cyanGlow.opacity(0.16), in: RoundedRectangle(cornerRadius: 7))
                             .overlay(RoundedRectangle(cornerRadius: 7).stroke(StudioPalette.cyanGlow.opacity(0.45), lineWidth: 1))
                             .foregroundStyle(StudioPalette.cyanGlow)
-                            .disabled(engine.players.count >= settings.maxPlayers)
-                            .help("Add AI opponents to play solo or fill out a 3-player game")
+                            .disabled(!engine.canAddAIPlayerNow)
+                            .help("Add AI opponents alongside solo or multiple human players (up to \(settings.maxPlayers) total)")
                         }
 
                         if engine.players.isEmpty {

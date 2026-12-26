@@ -250,8 +250,9 @@ public final class GameEngine: ObservableObject {
             return .success(players[idx])
         }
 
-        // Also allow reconnect by exact name match (case-insensitive)
-        if let idx = players.firstIndex(where: { $0.name.caseInsensitiveCompare(cleanName) == .orderedSame }) {
+        // Also allow reconnect by exact name match (case-insensitive) among human contestants only
+        // so a human sharing a preset name with an AI opponent never hijacks the AI's podium.
+        if let idx = players.firstIndex(where: { !$0.isAI && $0.name.caseInsensitiveCompare(cleanName) == .orderedSame }) {
             players[idx].isConnected = true
             if let c = colorHex, !c.isEmpty { players[idx].colorHex = c }
             if let sig = signatureDataURL, !sig.isEmpty { players[idx].signatureDataURL = sig }
@@ -394,6 +395,16 @@ public final class GameEngine: ObservableObject {
         _ = registerOrReconnectPlayer(existingId: nil, name: chosen, colorHex: nil, signatureDataURL: nil)
     }
 
+    public var canAddAIPlayerNow: Bool {
+        guard players.count < settings.maxPlayers else { return false }
+        switch phase {
+        case .finalCategoryWager, .finalClueAnswering, .finalReveal, .gameOver:
+            return false
+        default:
+            return true
+        }
+    }
+
     @discardableResult
     public func addAIPlayer(
         difficulty: AIPlayerDifficulty = .club,
@@ -402,6 +413,12 @@ public final class GameEngine: ObservableObject {
         llmProvider: LLMProviderKind? = nil,
         llmModel: String? = nil
     ) -> Result<Player, EngineError> {
+        switch phase {
+        case .finalCategoryWager, .finalClueAnswering, .finalReveal, .gameOver:
+            return .failure(.invalidInput("Cannot add AI players during Final Peril or after the game ends."))
+        default:
+            break
+        }
         guard players.count < settings.maxPlayers else {
             return .failure(.roomFull(settings.maxPlayers))
         }
@@ -438,19 +455,25 @@ public final class GameEngine: ObservableObject {
             return palette[players.count % palette.count]
         }()
 
-        // If no explicit model was supplied, bind to the active configured LLM so the player's badge shows which real model is playing
+        // If no explicit model was supplied, bind to the next configured LLM option (rotating across
+        // models when multiple AI opponents are added to solo or multi-human games).
         let resolvedProvider: LLMProviderKind?
         let resolvedModel: String?
         if let llmProvider {
             resolvedProvider = llmProvider
             let trimmed = llmModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             resolvedModel = trimmed.isEmpty ? settings.makeLLMConfig(for: llmProvider).model : trimmed
-        } else if let defaultOpt = settings.availableAIModelOptions().first {
-            resolvedProvider = defaultOpt.provider
-            resolvedModel = defaultOpt.model
         } else {
-            resolvedProvider = nil
-            resolvedModel = nil
+            let modelOpts = settings.availableAIModelOptions()
+            if !modelOpts.isEmpty {
+                let existingAICount = players.filter(\.isAI).count
+                let chosenOpt = modelOpts[existingAICount % modelOpts.count]
+                resolvedProvider = chosenOpt.provider
+                resolvedModel = chosenOpt.model
+            } else {
+                resolvedProvider = nil
+                resolvedModel = nil
+            }
         }
 
         let aiPlayer = Player(
@@ -726,7 +749,7 @@ public final class GameEngine: ObservableObject {
             log("Starting game: \(selectedBoard.title)")
         }
         round = .single
-        selectingPlayerId = players.first?.id
+        selectingPlayerId = players.first(where: { !$0.isAI })?.id ?? players.first?.id
         lastCategoryIndex = nil
         streakByPlayerId = [:]
         prefetchedDoubleAhead = false
@@ -3419,6 +3442,7 @@ public final class GameEngine: ObservableObject {
             boardTitle: selectedBoard.title,
             joinURL: joinURL,
             httpsJoinURL: httpsJoinURL,
+            maxPlayers: settings.maxPlayers,
             players: players,
             selectingPlayerId: selectingPlayerId,
             roundIntroCategoryIndex: roundIntroCategoryIndex,

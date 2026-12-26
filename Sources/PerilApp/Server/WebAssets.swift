@@ -3630,6 +3630,8 @@ public enum WebAssets {
           let boardGenTranscript = null;
           let boardGenModelWarning = null;
           let boardGenError = null;
+          let availableAIModels = [];
+          let selectedAIModelKey = '';
           let hostPromptDraft = '';
           let hostGenMode = 'hybrid_curated';
           let hostGenSeries = 1;
@@ -3821,6 +3823,7 @@ public enum WebAssets {
                   if (msg.boardGenTranscript !== undefined) boardGenTranscript = msg.boardGenTranscript;
                   boardGenModelWarning = msg.boardGenModelWarning || null;
                   boardGenError = msg.error || null;
+                  if (Array.isArray(msg.availableAIModels)) availableAIModels = msg.availableAIModels;
                 }
                 if (msg.snapshot) {
                   const ac = msg.snapshot.activeClue;
@@ -4083,14 +4086,27 @@ public enum WebAssets {
                 </div>
               `;
             }).join('') || `<div class="subtle">No players joined yet.</div>`;
+            const maxP = state.maxPlayers || 6;
+            const currentCount = (state.players || []).length;
+            const canAddAI = currentCount < maxP && !['finalCategoryWager', 'finalClueAnswering', 'finalReveal', 'gameOver'].includes(phase);
+            const aiModelSelectHTML = availableAIModels.length > 0
+              ? `<select id="aiModelSelect" style="width:100%;margin-bottom:7px;padding:7px 9px;border-radius:8px;background:rgba(0,0,0,0.38);border:1.5px solid rgba(0,210,255,0.38);color:#EAF2FF;font-size:12px;font-weight:700;">
+                  <option value="">Model: Auto (Rotate Configured Models)</option>
+                  ${availableAIModels.map(m => {
+                    const key = `${m.provider}|${m.model}`;
+                    return `<option value="${esc(key)}" ${selectedAIModelKey === key ? 'selected' : ''}>${esc(m.label)}</option>`;
+                  }).join('')}
+                </select>`
+              : '';
             const addAIHTML = `
               <div style="margin-top:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.12);">
-                <div class="subtle" style="margin-bottom:6px;">Solo Mode — Add AI Opponents (Buzzer Speed)</div>
+                <div class="subtle" style="margin-bottom:6px;">Add AI Opponents — Solo or Group (${currentCount}/${maxP} podiums)</div>
+                ${aiModelSelectHTML}
                 <div style="display:flex;flex-wrap:wrap;gap:6px;">
-                  <button class="mini-btn" data-add-ai="casual">+ Relaxed</button>
-                  <button class="mini-btn" data-add-ai="club">+ Balanced</button>
-                  <button class="mini-btn" data-add-ai="champion">+ Quick</button>
-                  <button class="mini-btn active" data-fill-ai="club">Fill to 3</button>
+                  <button class="mini-btn" data-add-ai="casual" ${canAddAI ? '' : 'disabled style="opacity:0.4;"'}>+ Relaxed</button>
+                  <button class="mini-btn" data-add-ai="club" ${canAddAI ? '' : 'disabled style="opacity:0.4;"'}>+ Balanced</button>
+                  <button class="mini-btn" data-add-ai="champion" ${canAddAI ? '' : 'disabled style="opacity:0.4;"'}>+ Quick</button>
+                  ${currentCount < 3 ? `<button class="mini-btn active" data-fill-ai="club" ${canAddAI ? '' : 'disabled style="opacity:0.4;"'}>Fill to 3</button>` : ''}
                 </div>
               </div>
             `;
@@ -4367,8 +4383,20 @@ public enum WebAssets {
             root.querySelectorAll('[data-adj]').forEach(btn => {
               btn.onclick = () => act('adjust_score', { playerId: btn.dataset.adj, delta: Number(btn.dataset.d) });
             });
+            const aiModelSel = document.getElementById('aiModelSelect');
+            if (aiModelSel) {
+              aiModelSel.onchange = () => { selectedAIModelKey = aiModelSel.value; };
+            }
             root.querySelectorAll('[data-add-ai]').forEach(btn => {
-              btn.onclick = () => act('add_ai_player', { difficulty: btn.dataset.addAi });
+              btn.onclick = () => {
+                const payload = { difficulty: btn.dataset.addAi };
+                if (selectedAIModelKey && selectedAIModelKey.includes('|')) {
+                  const sep = selectedAIModelKey.indexOf('|');
+                  payload.aiProvider = selectedAIModelKey.slice(0, sep);
+                  payload.aiModel = selectedAIModelKey.slice(sep + 1);
+                }
+                act('add_ai_player', payload);
+              };
             });
             root.querySelectorAll('[data-fill-ai]').forEach(btn => {
               btn.onclick = () => act('fill_ai_players', { difficulty: btn.dataset.fillAi });

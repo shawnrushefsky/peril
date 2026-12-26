@@ -3456,4 +3456,89 @@ final class PerilEngineTests: XCTestCase {
             XCTAssertTrue(tvHTML.contains("clue-fx-\(style.rawValue)"), "Missing CSS transition class for \(style.rawValue)")
         }
     }
+
+    @MainActor
+    func testMultiHumanGameWithMultipleAIPlayersAndRebounds() async throws {
+        let settings = SettingsStore(persistToDisk: false)
+        settings.hostVoiceEnabled = false
+        settings.soundEffectsEnabled = false
+        settings.maxPlayers = 6
+        settings.llmProvider = .ollama
+        settings.ollamaModel = "qwen4:35b-a3b"
+        settings.anthropicAPIKey = "sk-ant-test"
+
+        let engine = GameEngine(settings: settings, initialBoard: BundledBoards.openingNightBoard())
+        engine.aiTimingScale = 0.02
+
+        // 1. Add an AI first, then add 3 human players (including one sharing the AI's preset name "Kenji"!)
+        let ai1 = try engine.addAIPlayer(difficulty: .club).get()
+        XCTAssertEqual(ai1.name, "Kenji")
+
+        let h1 = try engine.registerOrReconnectPlayer(existingId: nil, name: "Kenji", colorHex: "#F5B700", signatureDataURL: nil).get()
+        let h2 = try engine.registerOrReconnectPlayer(existingId: nil, name: "Maya", colorHex: "#00D2FF", signatureDataURL: nil).get()
+        let h3 = try engine.registerOrReconnectPlayer(existingId: nil, name: "Jordan", colorHex: "#FF5A7E", signatureDataURL: nil).get()
+        XCTAssertNotEqual(h1.id, ai1.id, "Human sharing a preset name with an AI must get their own podium, not hijack the AI")
+        XCTAssertFalse(h1.isAI)
+
+        // 2. Add a 2nd AI opponent alongside the 3 humans (total 5 players > 3!) and verify distinct auto-rotated model
+        let ai2 = try engine.addAIPlayer(difficulty: .champion).get()
+        XCTAssertEqual(engine.players.count, 5)
+        XCTAssertEqual(engine.players.filter(\.isAI).count, 2)
+        XCTAssertEqual(engine.players.filter { !$0.isAI }.count, 3)
+        XCTAssertNotEqual(ai1.aiLLMModel, ai2.aiLLMModel, "Adding multiple AIs without explicit model should auto-rotate configured models")
+
+        // 3. Game starts with a human contestant getting first board control (even though AI was added first)
+        engine.startGame()
+        engine.skipRoundIntro()
+        XCTAssertEqual(engine.selectingPlayerId, h1.id)
+        let snap = engine.makePublicSnapshot()
+        XCTAssertEqual(snap.maxPlayers, 6)
+        XCTAssertEqual(snap.players.count, 5)
+
+        // 4. Multi-human + AI rebound flow: Human 1 misses -> Human 2 can still buzz -> AI can still be added up to maxPlayers
+        engine.selectClue(categoryIndex: 0, clueIndex: 0, byPlayerId: h1.id)
+        engine.hostForceOpenBuzzers()
+        engine.handleBuzz(playerId: h1.id)
+        engine.evaluatePlayerResponse(playerId: h1.id, audioData: nil, mimeType: nil, textAnswer: "What is completely wrong?")
+        for _ in 0..<25 {
+            if (engine.player(id: h1.id)?.score ?? 0) < 0 { break }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertLessThan(engine.player(id: h1.id)?.score ?? 0, 0)
+        engine.hostForceOpenBuzzers()
+        engine.handleBuzz(playerId: h2.id)
+        XCTAssertEqual(engine.phase, .playerAnswering)
+        XCTAssertEqual(engine.activeClue?.activeBuzzerPlayerId, h2.id)
+
+        // 5. Adding a 6th player (3rd AI) succeeds during Single Peril, then 7th hits roomFull; Final Peril blocks late AI adds
+        engine.hostReturnToBoard()
+        let ai3 = try engine.addAIPlayer(difficulty: .casual).get()
+        XCTAssertTrue(ai3.isAI)
+        XCTAssertEqual(engine.players.count, 6)
+        XCTAssertFalse(engine.canAddAIPlayerNow)
+
+        // Ensure positive scores for Final Peril and verify Final Peril waits for all humans (while blocking late AI adds)
+        engine.removePlayer(ai3.id)
+        engine.hostAdjustScore(playerId: h1.id, delta: 2000)
+        engine.hostAdjustScore(playerId: h2.id, delta: 1600)
+        engine.hostAdjustScore(playerId: h3.id, delta: 1200)
+        engine.hostAdjustScore(playerId: ai1.id, delta: 1400)
+        engine.hostAdjustScore(playerId: ai2.id, delta: 1800)
+        engine.beginFinalPeril()
+        XCTAssertEqual(engine.phase, .finalCategoryWager)
+        XCTAssertFalse(engine.canAddAIPlayerNow, "Cannot add AI players once Final Peril begins")
+        if case .success = engine.addAIPlayer(difficulty: .club) {
+            XCTFail("addAIPlayer should reject additions during Final Peril")
+        }
+
+        // Wait for AIs to lock wagers; phase must STILL stay in finalCategoryWager until all 3 humans lock!
+        engine.submitFinalWager(playerId: h1.id, wager: 500)
+        engine.submitFinalWager(playerId: h2.id, wager: 400)
+        XCTAssertEqual(engine.phase, .finalCategoryWager, "Must wait for Human 3 before revealing Final Peril clue")
+
+        // Host Remote HTML exposes group-friendly AI controls + model selector
+        let remoteHTML = WebAssets.hostRemoteHTML()
+        XCTAssertTrue(remoteHTML.contains("Solo or Group"))
+        XCTAssertTrue(remoteHTML.contains("aiModelSelect"))
+    }
 }

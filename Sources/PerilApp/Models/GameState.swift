@@ -280,12 +280,19 @@ public struct PublicFinalState: Codable, Sendable, Equatable {
     public let revealedSubmissions: [FinalSubmission]
 }
 
+public struct PublicAIModelOption: Codable, Sendable, Equatable {
+    public let provider: String
+    public let model: String
+    public let label: String
+}
+
 public struct PublicGameSnapshot: Codable, Sendable, Equatable {
     public let phase: GamePhase
     public let round: RoundKind
     public let boardTitle: String
     public let joinURL: String
     public let httpsJoinURL: String?
+    public let maxPlayers: Int
     public let players: [Player]
     public let selectingPlayerId: String?
     public let roundIntroCategoryIndex: Int
@@ -491,6 +498,7 @@ public struct ServerEnvelope: Codable, Sendable {
     public let boardGenStatus: String?
     public let boardGenTranscript: String?
     public let boardGenModelWarning: String?
+    public let availableAIModels: [PublicAIModelOption]?
     public let spokenName: String?
     public let heardText: String?
     public let reqId: String?
@@ -516,6 +524,7 @@ public struct ServerEnvelope: Codable, Sendable {
         boardGenStatus: String? = nil,
         boardGenTranscript: String? = nil,
         boardGenModelWarning: String? = nil,
+        availableAIModels: [PublicAIModelOption]? = nil,
         spokenName: String? = nil,
         heardText: String? = nil,
         reqId: String? = nil,
@@ -540,6 +549,7 @@ public struct ServerEnvelope: Codable, Sendable {
         self.boardGenStatus = boardGenStatus
         self.boardGenTranscript = boardGenTranscript
         self.boardGenModelWarning = boardGenModelWarning
+        self.availableAIModels = availableAIModels
         self.spokenName = spokenName
         self.heardText = heardText
         self.reqId = reqId
