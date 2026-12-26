@@ -9,9 +9,14 @@ public struct JudgeMatchContext: Sendable, Equatable {
     public let projectedScoreIfCorrect: Int
     public let currentStreak: Int
     public let completesCategory: Bool
+    /// Compact live scoreboard & round progress summary so the host knows the exact match state.
+    public let scoreboardSummary: String
+    /// Curated, non-repeating full-game story beats (e.g. back-and-forth duel, category specialist vs.
+    /// weaker categories, category sweep, lead-change seesaw, first points on the board).
+    public let narrativeBeats: [String]
 
     public var hasDynamicMatchNote: Bool {
-        takesLeadIfCorrect || exitsNegativesIfCorrect || currentStreak >= 2 || completesCategory
+        takesLeadIfCorrect || exitsNegativesIfCorrect || currentStreak >= 2 || completesCategory || !narrativeBeats.isEmpty
     }
 
     public init(
@@ -22,7 +27,9 @@ public struct JudgeMatchContext: Sendable, Equatable {
         exitsNegativesIfCorrect: Bool = false,
         projectedScoreIfCorrect: Int = 0,
         currentStreak: Int = 0,
-        completesCategory: Bool = false
+        completesCategory: Bool = false,
+        scoreboardSummary: String = "",
+        narrativeBeats: [String] = []
     ) {
         self.canRebound = canRebound
         self.allowBeMoreSpecific = allowBeMoreSpecific
@@ -32,6 +39,8 @@ public struct JudgeMatchContext: Sendable, Equatable {
         self.projectedScoreIfCorrect = projectedScoreIfCorrect
         self.currentStreak = currentStreak
         self.completesCategory = completesCategory
+        self.scoreboardSummary = scoreboardSummary
+        self.narrativeBeats = narrativeBeats
     }
 }
 
@@ -511,9 +520,12 @@ public final class JudgeService: Sendable {
 
         // Tier-1 <1ms exact fast-path for offline mode AND local LLMs (Ollama / LM Studio) so unambiguous
         // exact matches resolve instantaneously with pre-cached host audio, reserving local LLM inference
-        // for fuzzy, partial, ambiguous, or wrong answers!
+        // for fuzzy, partial, ambiguous, wrong answers, or high-signal full-game narrative beats!
+        let hasLiveLLM = (llmConfig?.isConfigured == true)
+        let shouldLetLLMDeliverNarrativeBeat = hasLiveLLM && !matchContext.narrativeBeats.isEmpty
         if (llmConfig == nil || llmConfig?.isConfigured == false || llmConfig?.provider.isLocal == true),
            fastExactMatchEnabled,
+           !shouldLetLLMDeliverNarrativeBeat,
            let instant = tryInstantExactMatch(
                 expectedAnswer: expectedAnswer,
                 acceptableAnswers: acceptableAnswers,
@@ -696,7 +708,11 @@ public final class JudgeService: Sendable {
         return result
     }
 
-    private func buildMatchNote(matchContext: JudgeMatchContext, playerName: String) -> String {
+    func buildMatchNote(matchContext: JudgeMatchContext, playerName: String) -> String {
+        var lines: [String] = []
+        if !matchContext.scoreboardSummary.isEmpty {
+            lines.append("Scoreboard: \(matchContext.scoreboardSummary)")
+        }
         var parts: [String] = []
         if matchContext.exitsNegativesIfCorrect {
             if matchContext.projectedScoreIfCorrect == 0 {
@@ -708,7 +724,11 @@ public final class JudgeService: Sendable {
         if matchContext.takesLeadIfCorrect { parts.append("takes lead if correct") }
         if matchContext.currentStreak >= 2 { parts.append("on a \(matchContext.currentStreak + 1)-clue streak if correct") }
         if matchContext.completesCategory { parts.append("this is the final clue of the category") }
-        return parts.isEmpty ? "" : "\nMatch Context: \(parts.joined(separator: "; "))"
+        parts.append(contentsOf: matchContext.narrativeBeats)
+        if !parts.isEmpty {
+            lines.append("Match Context: \(parts.joined(separator: "; "))")
+        }
+        return lines.isEmpty ? "" : "\n" + lines.joined(separator: "\n")
     }
 
     private func buildPhrasingRule(
@@ -761,9 +781,9 @@ public final class JudgeService: Sendable {
         if matchContext.exitsNegativesIfCorrect {
             correctMatchGuidance = "AND because Match Context notes they are coming OUT of the negatives, explicitly comment on getting out of the red / back in the black (ONLY if verdict is \"correct\" or \"phrasing_warning\"; never invent streak numbers)."
         } else if matchContext.hasDynamicMatchNote {
-            correctMatchGuidance = "AND briefly acknowledge the exact Match Context note provided below (never exaggerate or invent numbers)."
+            correctMatchGuidance = "AND you may weave ONE brief, natural broadcast observation (~4–10 words) referencing a matching Match Context story beat (like a category run, specialist contrast, back-and-forth duel, lead change, or first points on the board) ONLY when it matches the actual verdict — never invent stats, streaks, or category counts not listed in Match Context."
         } else {
-            correctMatchGuidance = "Do NOT mention or invent any streak count, 'in a row', or score/lead change."
+            correctMatchGuidance = "Do NOT mention or invent any streak count, 'in a row', category record, or score/lead change."
         }
 
         return """

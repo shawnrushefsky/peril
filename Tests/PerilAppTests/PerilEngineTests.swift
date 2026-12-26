@@ -3940,4 +3940,111 @@ final class PerilEngineTests: XCTestCase {
         }
         XCTAssertTrue(serverTimedOut, "Server answer timer must reliably score timeout if player never responds")
     }
+
+    @MainActor
+    func testFullGameNarrativeTrackerDetectsDuelsCategorySpecialistsKryptoniteAndCooldowns() throws {
+        var alice = Player(id: "p-alice", name: "Alice", colorHex: "#00D2FF", score: 0)
+        var bob = Player(id: "p-bob", name: "Bob", colorHex: "#FF5A7E", score: 0)
+        var tracker = GameNarrativeTracker()
+
+        // 1. Alice struggles in History & Literature (0-for-3 elsewhere), then dominates SCIENCE (3-for-3)
+        for cat in ["HISTORY", "HISTORY", "LITERATURE"] {
+            alice.score -= 200
+            alice.stats.incorrectCount += 1
+            tracker.recordOutcome(playerId: alice.id, round: .single, categoryTitle: cat, isCorrect: false, updatedPlayers: [alice, bob])
+        }
+        for _ in 0..<2 {
+            alice.score += 400
+            alice.stats.correctCount += 1
+            tracker.recordOutcome(playerId: alice.id, round: .single, categoryTitle: "SCIENCE", isCorrect: true, updatedPlayers: [alice, bob])
+        }
+        let specialistCtx = tracker.buildCommentaryContext(
+            forPlayerId: alice.id,
+            round: .single,
+            categoryTitle: "SCIENCE",
+            clueValue: 600,
+            completesCategory: false,
+            remainingCluesInRound: 18,
+            players: [alice, bob]
+        )
+        XCTAssertTrue(specialistCtx.scoreboardSummary.contains("Alice"))
+        XCTAssertTrue(specialistCtx.scoreboardSummary.contains("18 clues left"))
+        XCTAssertTrue(
+            specialistCtx.beats.contains(where: { $0.contains("thriving in 'SCIENCE'") && $0.contains("0-for-3 in other categories") }),
+            "Should detect category specialist contrast; got: \(specialistCtx.beats)"
+        )
+
+        // Anti-repetition cooldown: immediately querying again on the same turn must NOT repeat the specialist motif
+        let repeatCtx = tracker.buildCommentaryContext(
+            forPlayerId: alice.id,
+            round: .single,
+            categoryTitle: "SCIENCE",
+            clueValue: 800,
+            completesCategory: false,
+            remainingCluesInRound: 17,
+            players: [alice, bob]
+        )
+        XCTAssertFalse(
+            repeatCtx.beats.contains(where: { $0.contains("thriving in 'SCIENCE'") }),
+            "Cooldown should prevent repeating the exact same narrative motif on consecutive clues"
+        )
+
+        // 2. Back-and-forth duel between Alice and Bob (A -> B -> A -> B) with lead changes
+        var duelTracker = GameNarrativeTracker()
+        alice.score = 1000; bob.score = 800
+        duelTracker.recordOutcome(playerId: alice.id, round: .single, categoryTitle: "MOVIES", isCorrect: true, updatedPlayers: [alice, bob])
+        bob.score = 1400
+        duelTracker.recordOutcome(playerId: bob.id, round: .single, categoryTitle: "MOVIES", isCorrect: true, updatedPlayers: [alice, bob])
+        alice.score = 2000
+        duelTracker.recordOutcome(playerId: alice.id, round: .single, categoryTitle: "MUSIC", isCorrect: true, updatedPlayers: [alice, bob])
+
+        let duelCtx = duelTracker.buildCommentaryContext(
+            forPlayerId: bob.id,
+            round: .single,
+            categoryTitle: "MUSIC",
+            clueValue: 800,
+            completesCategory: false,
+            remainingCluesInRound: 12,
+            players: [alice, bob]
+        )
+        XCTAssertTrue(
+            duelCtx.beats.contains(where: { $0.contains("back-and-forth duel between Bob and Alice") }),
+            "Should detect back-and-forth duel; got: \(duelCtx.beats)"
+        )
+
+        // 3. Category kryptonite: Bob strong elsewhere (4-for-4), struggling specifically in OPERA (0-for-2)
+        var krypTracker = GameNarrativeTracker()
+        for cat in ["SPORTS", "SPORTS", "GEOGRAPHY", "GEOGRAPHY"] {
+            bob.score += 400
+            bob.stats.correctCount += 1
+            krypTracker.recordOutcome(playerId: bob.id, round: .double, categoryTitle: cat, isCorrect: true, updatedPlayers: [alice, bob])
+        }
+        bob.score -= 400
+        bob.stats.incorrectCount += 1
+        krypTracker.recordOutcome(playerId: bob.id, round: .double, categoryTitle: "OPERA", isCorrect: false, updatedPlayers: [alice, bob])
+        let krypCtx = krypTracker.buildCommentaryContext(
+            forPlayerId: bob.id,
+            round: .double,
+            categoryTitle: "OPERA",
+            clueValue: 800,
+            completesCategory: false,
+            remainingCluesInRound: 10,
+            players: [alice, bob]
+        )
+        XCTAssertTrue(
+            krypCtx.beats.contains(where: { $0.contains("'OPERA' has been a rough spot for Bob") }),
+            "Should detect category kryptonite contrast; got: \(krypCtx.beats)"
+        )
+
+        // 4. JudgeService formats Scoreboard + Match Context beats into the live judge prompt
+        let judge = JudgeService()
+        let matchCtx = JudgeMatchContext(
+            scoreboardSummary: specialistCtx.scoreboardSummary,
+            narrativeBeats: specialistCtx.beats
+        )
+        XCTAssertTrue(matchCtx.hasDynamicMatchNote)
+        let note = judge.buildMatchNote(matchContext: matchCtx, playerName: "Alice")
+        XCTAssertTrue(note.contains("Scoreboard:"))
+        XCTAssertTrue(note.contains("thriving in 'SCIENCE'"))
+    }
 }

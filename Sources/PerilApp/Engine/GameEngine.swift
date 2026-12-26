@@ -84,6 +84,7 @@ public final class GameEngine: ObservableObject {
     private var prefetchedFinalAhead = false
     private var latestClipIdForWeb: String?
     private var streakByPlayerId: [String: Int] = [:]
+    public private(set) var narrativeTracker = GameNarrativeTracker()
     private var boardVoiceRetryCount: Int = 0
     private var wagerVoiceRetryCount: Int = 0
     private var lastClueTransitionStyle: ClueTransitionStyle?
@@ -706,6 +707,7 @@ public final class GameEngine: ObservableObject {
         lastCategoryIndex = nil
         buzzerLockoutUntilEpochMs = [:]
         streakByPlayerId = [:]
+        narrativeTracker = GameNarrativeTracker()
         hostBannerText = nil
         if keepPlayers {
             for i in players.indices {
@@ -770,6 +772,7 @@ public final class GameEngine: ObservableObject {
         selectingPlayerId = players.first(where: { !$0.isAI })?.id ?? players.first?.id
         lastCategoryIndex = nil
         streakByPlayerId = [:]
+        narrativeTracker = GameNarrativeTracker()
         prefetchedDoubleAhead = false
         prefetchedFinalAhead = false
         beginRoundIntro(for: .single)
@@ -805,6 +808,7 @@ public final class GameEngine: ObservableObject {
         highlightedClueIndex = nil
         buzzerLockoutUntilEpochMs = [:]
         streakByPlayerId = [:]
+        narrativeTracker = GameNarrativeTracker()
         prefetchedDoubleAhead = false
         prefetchedFinalAhead = false
 
@@ -1343,6 +1347,7 @@ public final class GameEngine: ObservableObject {
             finalContext: finalContext,
             tournament: tournament,
             streakByPlayerId: streakByPlayerId,
+            narrativeTracker: narrativeTracker,
             hostToken: hostToken
         )
     }
@@ -1472,6 +1477,7 @@ public final class GameEngine: ObservableObject {
         highlightedClueIndex = nil
         buzzerLockoutUntilEpochMs = [:]
         streakByPlayerId = saved.streakByPlayerId
+        narrativeTracker = saved.narrativeTracker ?? GameNarrativeTracker()
         tournament = saved.tournament
         finalContext = saved.finalContext
         hostToken = saved.hostToken
@@ -2605,6 +2611,16 @@ public final class GameEngine: ObservableObject {
         let streak = streakByPlayerId[playerId, default: 0]
         let completesCat = currentCategories.indices.contains(ctx.categoryIndex)
             && currentCategories[ctx.categoryIndex].clues.allSatisfy(\.isUsed)
+        let remainingInRound = currentCategories.flatMap(\.clues).filter { !$0.isUsed }.count
+        let narrative = narrativeTracker.buildCommentaryContext(
+            forPlayerId: playerId,
+            round: round,
+            categoryTitle: ctx.categoryTitle,
+            clueValue: ctx.effectiveWager,
+            completesCategory: completesCat,
+            remainingCluesInRound: remainingInRound,
+            players: players
+        )
         return JudgeMatchContext(
             canRebound: canRebound,
             allowBeMoreSpecific: allowSpecific,
@@ -2613,7 +2629,9 @@ public final class GameEngine: ObservableObject {
             exitsNegativesIfCorrect: exitsNegatives,
             projectedScoreIfCorrect: projectedScore,
             currentStreak: streak,
-            completesCategory: completesCat
+            completesCategory: completesCat,
+            scoreboardSummary: narrative.scoreboardSummary,
+            narrativeBeats: narrative.beats
         )
     }
 
@@ -2707,6 +2725,13 @@ public final class GameEngine: ObservableObject {
                 streakByPlayerId[playerId] = 0
             }
         }
+        narrativeTracker.recordOutcome(
+            playerId: playerId,
+            round: round,
+            categoryTitle: ctx.categoryTitle,
+            isCorrect: isCorrect,
+            updatedPlayers: players
+        )
 
         ctx.lastJudgeResult = result
         ctx.lastAwardedDelta = delta

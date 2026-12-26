@@ -356,6 +356,307 @@ public struct SavedGameSlot: Identifiable, Codable, Sendable, Equatable {
     }
 }
 
+/// Tracks full-game story arcs across Single & Double Peril so the host can weave in authentic
+/// Jeopardy!-style situational observations (back-and-forth duels, category specialists vs. weak
+/// categories, lead-change seesaws, sweeps, cold-spell rebounds, and round pacing) without repeating.
+public struct GameNarrativeTracker: Codable, Sendable, Equatable {
+    public struct CategoryRecord: Codable, Sendable, Equatable {
+        public var correct: Int = 0
+        public var incorrect: Int = 0
+
+        public var attempts: Int { correct + incorrect }
+
+        public init(correct: Int = 0, incorrect: Int = 0) {
+            self.correct = correct
+            self.incorrect = incorrect
+        }
+    }
+
+    /// Keyed by `playerId -> ("\(round.rawValue)|\(categoryTitle)" -> CategoryRecord)`.
+    public var categoryRecordsByPlayerId: [String: [String: CategoryRecord]] = [:]
+    /// Chronological list of recent players who answered correctly (capped at last 10).
+    public var recentCorrectPlayerIds: [String] = []
+    /// Consecutive misses per player (reset on any correct response).
+    public var consecutiveMissesByPlayerId: [String: Int] = [:]
+    /// Current sole leader's ID (nil if tied or all <= 0) and total lead changes observed.
+    public var currentLeaderId: String? = nil
+    public var leadChangesCount: Int = 0
+    /// Total clues attempted/resolved so far across the game.
+    public var totalOutcomesRecorded: Int = 0
+    /// Anti-repetition cooldown map (`motifTag -> totalOutcomesRecorded` when last surfaced).
+    public var lastSurfacedOutcomeByMotif: [String: Int] = [:]
+
+    public init() {}
+
+    public static func categoryKey(round: RoundKind, categoryTitle: String) -> String {
+        "\(round.rawValue)|\(categoryTitle.trimmingCharacters(in: .whitespacesAndNewlines).uppercased())"
+    }
+
+    public mutating func recordOutcome(
+        playerId: String,
+        round: RoundKind,
+        categoryTitle: String,
+        isCorrect: Bool,
+        updatedPlayers: [Player]
+    ) {
+        totalOutcomesRecorded += 1
+        let key = Self.categoryKey(round: round, categoryTitle: categoryTitle)
+        var playerCats = categoryRecordsByPlayerId[playerId] ?? [:]
+        var rec = playerCats[key] ?? CategoryRecord()
+        if isCorrect {
+            rec.correct += 1
+            consecutiveMissesByPlayerId[playerId] = 0
+            recentCorrectPlayerIds.append(playerId)
+            if recentCorrectPlayerIds.count > 10 {
+                recentCorrectPlayerIds.removeFirst(recentCorrectPlayerIds.count - 10)
+            }
+        } else {
+            rec.incorrect += 1
+            consecutiveMissesByPlayerId[playerId, default: 0] += 1
+        }
+        playerCats[key] = rec
+        categoryRecordsByPlayerId[playerId] = playerCats
+
+        // Update leader & lead-change count when a sole positive leader changes hands
+        if updatedPlayers.count >= 2 {
+            let sorted = updatedPlayers.sorted { $0.score > $1.score }
+            let newSoleLeader: String? = (sorted[0].score > 0 && sorted[0].score > sorted[1].score) ? sorted[0].id : nil
+            if let prev = currentLeaderId, let next = newSoleLeader, prev != next {
+                leadChangesCount += 1
+            }
+            if let next = newSoleLeader {
+                currentLeaderId = next
+            }
+        }
+    }
+
+    /// Evaluates full-game narrative context for an upcoming verdict on `playerId` in `categoryTitle`,
+    /// returning up to 2 high-signal, non-repeating broadcast observations + a compact scoreboard summary.
+    public mutating func buildCommentaryContext(
+        forPlayerId playerId: String,
+        round: RoundKind,
+        categoryTitle: String,
+        clueValue: Int,
+        completesCategory: Bool,
+        remainingCluesInRound: Int,
+        players: [Player]
+    ) -> (scoreboardSummary: String, beats: [String]) {
+        guard let player = players.first(where: { $0.id == playerId }) else {
+            return ("", [])
+        }
+        let pName = player.name
+        let key = Self.categoryKey(round: round, categoryTitle: categoryTitle)
+        let playerCats = categoryRecordsByPlayerId[playerId] ?? [:]
+        let catRec = playerCats[key] ?? CategoryRecord()
+        let otherRight = playerCats.filter { $0.key != key }.values.reduce(0) { $0 + $1.correct }
+        let otherWrong = playerCats.filter { $0.key != key }.values.reduce(0) { $0 + $1.incorrect }
+        let otherAttempts = otherRight + otherWrong
+
+        let currentScore = player.score
+        let projectedIfRight = currentScore + clueValue
+        let projectedIfWrong = currentScore - clueValue
+        let others = players.filter { $0.id != playerId }
+        let topOther = others.max(by: { $0.score < $1.score })
+        let topOtherScore = topOther?.score ?? Int.min
+
+        // Compact factual scoreboard summary so the host always knows the true standings
+        let sortedStandings = players.sorted { $0.score > $1.score }.map { p -> String in
+            let money = p.score < 0 ? "-$\(abs(p.score))" : "$\(p.score)"
+            return "\(p.name) \(money) (\(p.stats.correctCount)✓/\(p.stats.incorrectCount)✗)"
+        }.joined(separator: ", ")
+        let cluesLeftNote = remainingCluesInRound == 0
+            ? "final clue of \(round.displayTitle)"
+            : "\(remainingCluesInRound) clue\(remainingCluesInRound == 1 ? "" : "s") left in \(round.displayTitle)"
+        let scoreboardSummary = "\(round.displayTitle) (\(cluesLeftNote)): \(sortedStandings)"
+
+        // Candidate motifs with priority (higher wins) and cooldown in outcomes
+        var candidates: [(priority: Int, tag: String, cooldown: Int, text: String)] = []
+
+        func isOffCooldown(_ tag: String, cooldown: Int) -> Bool {
+            guard let last = lastSurfacedOutcomeByMotif[tag] else { return true }
+            return (totalOutcomesRecorded - last) >= cooldown
+        }
+
+        // 1. Category Specialist vs. Rest of Board (strong in THIS category, weaker elsewhere)
+        let projectedCatRight = catRec.correct + 1
+        let projectedCatAttempts = catRec.attempts + 1
+        let strongHere = projectedCatRight >= 3 && catRec.incorrect <= 1
+        let weakerElsewhere = (otherAttempts >= 2 && Double(otherRight) / Double(otherAttempts) <= 0.5)
+            || (totalOutcomesRecorded >= 6 && otherRight <= 1)
+        if strongHere && weakerElsewhere {
+            let tag = "cat_specialist:\(playerId):\(key)"
+            if isOffCooldown(tag, cooldown: 5) {
+                let elsewhereNote = otherAttempts >= 2
+                    ? "after going \(otherRight)-for-\(otherAttempts) in other categories"
+                    : "after a quiet game in other categories"
+                candidates.append((
+                    priority: 95,
+                    tag: tag,
+                    cooldown: 5,
+                    text: "If correct: \(pName) is thriving in '\(categoryTitle)' (\(projectedCatRight)-for-\(projectedCatAttempts) here) \(elsewhereNote)."
+                ))
+            }
+        }
+
+        // 2. Category Sweep / Running the Category (5-for-5, 4-for-5, or 3-for-3)
+        if completesCategory && projectedCatRight >= 4 {
+            let tag = "cat_sweep:\(playerId):\(key)"
+            if isOffCooldown(tag, cooldown: 4) {
+                let phrase = projectedCatRight == 5
+                    ? "\(pName) just ran the entire '\(categoryTitle)' category (5 for 5!)"
+                    : "\(pName) got 4 out of 5 in '\(categoryTitle)'"
+                candidates.append((priority: 92, tag: tag, cooldown: 4, text: "If correct: \(phrase)."))
+            }
+        } else if projectedCatRight >= 3 && catRec.incorrect == 0 && !strongHere {
+            // Covered below if not already covered by specialist
+        } else if projectedCatRight == 3 && catRec.incorrect == 0 && !weakerElsewhere {
+            let tag = "cat_perfect3:\(playerId):\(key)"
+            if isOffCooldown(tag, cooldown: 6) {
+                candidates.append((
+                    priority: 76,
+                    tag: tag,
+                    cooldown: 6,
+                    text: "If correct: \(pName) is a perfect 3-for-3 in '\(categoryTitle)'."
+                ))
+            }
+        }
+
+        // 3. Back-and-Forth Duel between two contestants (e.g. A -> B -> A -> B) or frequent lead changes
+        if players.count >= 2 {
+            let simulatedHistory = recentCorrectPlayerIds + [playerId]
+            let tail4 = Array(simulatedHistory.suffix(4))
+            let isStrictAlternatingDuel = tail4.count == 4
+                && tail4[0] == tail4[2]
+                && tail4[1] == tail4[3]
+                && tail4[0] != tail4[1]
+            let takesLead = currentScore <= topOtherScore && projectedIfRight > topOtherScore
+            let projectedLeadChanges = leadChangesCount + (takesLead && currentLeaderId != nil && currentLeaderId != playerId ? 1 : 0)
+
+            if isStrictAlternatingDuel, let rivalId = tail4.dropLast().last,
+               let rivalName = players.first(where: { $0.id == rivalId })?.name {
+                let tag = "duel:\(min(playerId, rivalId)):\(max(playerId, rivalId))"
+                if isOffCooldown(tag, cooldown: 6) {
+                    let lcNote = projectedLeadChanges >= 2 ? " (\(projectedLeadChanges) lead changes so far)" : ""
+                    candidates.append((
+                        priority: 90,
+                        tag: tag,
+                        cooldown: 6,
+                        text: "If correct: steady back-and-forth duel between \(pName) and \(rivalName)\(lcNote)."
+                    ))
+                }
+            } else if takesLead && projectedLeadChanges >= 3 {
+                let tag = "lead_seesaw"
+                if isOffCooldown(tag, cooldown: 5) {
+                    candidates.append((
+                        priority: 86,
+                        tag: tag,
+                        cooldown: 5,
+                        text: "If correct: seesaw match — lead change #\(projectedLeadChanges) as \(pName) moves back in front."
+                    ))
+                }
+            }
+        }
+
+        // 4. First Points on the Board (late start) or Snapping a Cold Spell
+        let priorMisses = consecutiveMissesByPlayerId[playerId, default: 0]
+        if player.stats.correctCount == 0 && projectedIfRight > 0 && (totalOutcomesRecorded >= 5 || player.stats.incorrectCount >= 1) {
+            let tag = "first_on_board:\(playerId)"
+            if isOffCooldown(tag, cooldown: 20) {
+                candidates.append((
+                    priority: 84,
+                    tag: tag,
+                    cooldown: 20,
+                    text: "If correct: \(pName) gets on the board for the first time tonight."
+                ))
+            }
+        } else if priorMisses >= 2 {
+            let tag = "cold_snap:\(playerId)"
+            if isOffCooldown(tag, cooldown: 6) {
+                candidates.append((
+                    priority: 78,
+                    tag: tag,
+                    cooldown: 6,
+                    text: "If correct: \(pName) bounces back after \(priorMisses) straight misses."
+                ))
+            }
+        }
+
+        // 5. Razor-Close Race OR Runaway Pace (once the game is underway)
+        if players.count >= 2 && totalOutcomesRecorded >= 8, let rival = topOther {
+            let gapIfRight = abs(projectedIfRight - rival.score)
+            let tightThreshold = round == .double ? 1200 : 600
+            if projectedIfRight > 0 && rival.score > 0 && gapIfRight <= tightThreshold {
+                let tag = "tight_race"
+                if isOffCooldown(tag, cooldown: 7) {
+                    let gapPhrase = gapIfRight == 0 ? "all tied up at $\(projectedIfRight)" : "only $\(gapIfRight) separating \(pName) and \(rival.name)"
+                    candidates.append((
+                        priority: 74,
+                        tag: tag,
+                        cooldown: 7,
+                        text: "If correct: tight race — \(gapPhrase)."
+                    ))
+                }
+            } else if totalOutcomesRecorded >= 12 && projectedIfRight >= max(4000, rival.score * 2) && rival.score > 0 {
+                let tag = "pulling_away:\(playerId)"
+                if isOffCooldown(tag, cooldown: 10) {
+                    candidates.append((
+                        priority: 72,
+                        tag: tag,
+                        cooldown: 10,
+                        text: "If correct: \(pName) is pulling away with a commanding lead ($\(projectedIfRight) to $\(rival.score))."
+                    ))
+                }
+            }
+        }
+
+        // 6. Category Kryptonite (if incorrect: strong elsewhere, struggling specifically in THIS category)
+        if catRec.correct == 0 && (catRec.incorrect + 1) >= 2 && otherRight >= 3 && Double(otherRight) / Double(max(1, otherAttempts)) >= 0.65 {
+            let tag = "cat_kryptonite:\(playerId):\(key)"
+            if isOffCooldown(tag, cooldown: 6) {
+                candidates.append((
+                    priority: 82,
+                    tag: tag,
+                    cooldown: 6,
+                    text: "If incorrect: '\(categoryTitle)' has been a rough spot for \(pName) (0-for-\(catRec.attempts + 1) here) despite going \(otherRight)-for-\(otherAttempts) elsewhere."
+                ))
+            }
+        }
+
+        // 7. Lead Loss on Miss
+        if players.count >= 2 && currentScore > topOtherScore && projectedIfWrong < topOtherScore, let rival = topOther {
+            let tag = "lead_drop:\(playerId)"
+            if isOffCooldown(tag, cooldown: 6) {
+                candidates.append((
+                    priority: 75,
+                    tag: tag,
+                    cooldown: 6,
+                    text: "If incorrect: that miss drops \(pName) behind \(rival.name)."
+                ))
+            }
+        }
+
+        // 8. Round Pacing Cue (e.g. 3 clues left in round)
+        if remainingCluesInRound == 3 {
+            let tag = "round_pacing:\(round.rawValue)"
+            if isOffCooldown(tag, cooldown: 10) {
+                candidates.append((
+                    priority: 65,
+                    tag: tag,
+                    cooldown: 10,
+                    text: "Pacing: only 3 clues left in \(round.displayTitle)."
+                ))
+            }
+        }
+
+        // Pick at most 2 highest-priority beats (preferring at most 1 correct-beat + 1 incorrect/pacing beat so the host stays crisp!)
+        let chosen = Array(candidates.sorted { $0.priority > $1.priority }.prefix(2))
+        for item in chosen {
+            lastSurfacedOutcomeByMotif[item.tag] = totalOutcomesRecorded
+        }
+        return (scoreboardSummary, chosen.map(\.text))
+    }
+}
+
 /// Persisted mid-game snapshot written to `saved_session.json` so restarting Peril.app
 /// lets the host seamlessly resume an interrupted game or multi-game tournament.
 public struct SavedGameSession: Codable, Sendable, Equatable {
@@ -372,6 +673,7 @@ public struct SavedGameSession: Codable, Sendable, Equatable {
     public let finalContext: FinalPerilContext?
     public let tournament: TournamentState?
     public let streakByPlayerId: [String: Int]
+    public let narrativeTracker: GameNarrativeTracker?
     public let hostToken: String
 
     public var remainingCluesInRound: Int {
