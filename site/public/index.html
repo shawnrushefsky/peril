@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>PERIL! — Live Living-Room Trivia Show for Mac, TV, Phones &amp; Tablets</title>
-  <meta name="description" content="Turn your Mac, Apple TV or Chromecast, and everyone's phones or tablets into a live, voice-powered Jeopardy-style studio game show. Open source, MIT licensed, zero API keys required." />
+  <title>PERIL! | Living-Room Trivia Show for macOS</title>
+  <meta name="description" content="Free, open-source macOS app for hosting a Jeopardy-style trivia night on your TV while players use their phones or tablets as voice buzzers." />
   <link rel="canonical" href="https://whatisperil.tv/" />
   <link rel="icon" type="image/png" href="/assets/app-icon.png" />
   <link rel="apple-touch-icon" href="/assets/app-icon.png" />
@@ -13,536 +13,539 @@
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://whatisperil.tv/" />
   <meta property="og:site_name" content="PERIL!" />
-  <meta property="og:title" content="PERIL! — Living-Room Quiz Show for Mac, TV, Phones &amp; Tablets" />
-  <meta property="og:description" content="Hands-free voice buzzers, 6,106 offline clues, automatic local Kokoro neural host voices, Ollama &amp; LM Studio, 4K TV board, and tablet podiums. Free &amp; open source." />
+  <meta property="og:title" content="PERIL! | Living-Room Trivia Show for macOS" />
+  <meta property="og:description" content="Put the trivia board on your TV and let everyone buzz in and answer out loud from their phone or tablet. Free and open source for macOS 14+." />
   <meta property="og:image" content="https://whatisperil.tv/assets/og-banner.jpg" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="PERIL! — Living-Room Quiz Show for Mac, TV, Phones &amp; Tablets" />
-  <meta name="twitter:description" content="Host a live, voice-powered Jeopardy-style trivia night right from your Mac. Free, open source, zero API keys required." />
+  <meta name="twitter:title" content="PERIL! | Living-Room Trivia Show for macOS" />
+  <meta name="twitter:description" content="Host a Jeopardy-style trivia game on your TV with phones and tablets as voice buzzers. Free and open source for macOS." />
   <meta name="twitter:image" content="https://whatisperil.tv/assets/og-banner.jpg" />
 
   <style>
     :root {
-      --bg-deep: #040926;
-      --bg-mid: #0a1756;
-      --bg-card: rgba(9, 20, 74, 0.78);
-      --cobalt: #1331a8;
-      --cobalt-bright: #1d44d8;
-      --gold: #f7c948;
-      --gold-bright: #ffe27a;
-      --gold-deep: #c98d12;
-      --text: #f7f4ea;
-      --text-soft: #bfd0f7;
-      --emerald: #2ee59d;
-      --border: rgba(247, 201, 72, 0.28);
-      --radius: 18px;
-      --shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
+      --bg: #081028;
+      --bg-surface: #0e193b;
+      --bg-raised: #13214b;
+      --ink: #f3f1ea;
+      --ink-muted: #a6b4d6;
+      --ink-faint: #7888b0;
+      --gold: #f2c144;
+      --gold-hover: #f7cf63;
+      --line: rgba(255, 255, 255, 0.11);
+      --line-strong: rgba(255, 255, 255, 0.2);
+      --max: 1040px;
     }
 
     * { box-sizing: border-box; }
     html { scroll-behavior: smooth; }
     body {
       margin: 0;
-      color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      background:
-        radial-gradient(1200px 650px at 50% -10%, rgba(36, 82, 232, 0.45), transparent 65%),
-        radial-gradient(700px 500px at 12% 32%, rgba(247, 201, 72, 0.12), transparent 60%),
-        radial-gradient(700px 500px at 88% 45%, rgba(46, 229, 157, 0.08), transparent 60%),
-        linear-gradient(180deg, #06103e 0%, var(--bg-deep) 45%, #03071d 100%);
-      min-height: 100vh;
-      line-height: 1.55;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Helvetica, Arial, sans-serif;
+      font-size: 16px;
+      line-height: 1.6;
       -webkit-font-smoothing: antialiased;
     }
 
-    a { color: var(--gold-bright); text-decoration: none; }
-    a:hover { text-decoration: underline; }
-
-    .wrap {
-      max-width: 1120px;
-      margin: 0 auto;
-      padding: 0 22px;
+    a {
+      color: var(--gold);
+      text-decoration: none;
+    }
+    a:hover {
+      text-decoration: underline;
     }
 
-    /* Top Broadcast Nav */
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.88em;
+      background: rgba(255, 255, 255, 0.07);
+      padding: 2px 6px;
+      border-radius: 5px;
+      color: #eef2ff;
+    }
+
+    .wrap {
+      max-width: var(--max);
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Header */
     header {
       position: sticky;
       top: 0;
-      z-index: 40;
-      backdrop-filter: blur(16px);
-      -webkit-backdrop-filter: blur(16px);
-      background: rgba(5, 11, 44, 0.78);
-      border-bottom: 1px solid rgba(247, 201, 72, 0.22);
+      z-index: 30;
+      background: rgba(8, 16, 40, 0.92);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--line);
     }
     .nav-inner {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      height: 66px;
-      gap: 16px;
+      height: 62px;
+      gap: 20px;
     }
     .brand {
-      display: flex;
+      display: inline-flex;
       align-items: center;
-      gap: 11px;
+      gap: 10px;
+      color: var(--ink);
+      font-weight: 800;
+      font-size: 17px;
+      letter-spacing: 0.08em;
       text-decoration: none !important;
     }
     .brand img {
-      width: 38px;
-      height: 38px;
-      border-radius: 9px;
-      filter: drop-shadow(0 4px 12px rgba(247, 201, 72, 0.32));
-    }
-    .brand-title {
-      font-weight: 900;
-      font-size: 21px;
-      letter-spacing: 2.4px;
-      background: linear-gradient(180deg, #fff4be 0%, var(--gold) 58%, #d49615 100%);
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
+      width: 30px;
+      height: 30px;
+      border-radius: 7px;
     }
     .nav-links {
       display: flex;
       align-items: center;
-      gap: 22px;
+      gap: 24px;
       font-size: 14px;
-      font-weight: 600;
+      font-weight: 500;
     }
-    .nav-links a { color: var(--text-soft); }
-    .nav-links a:hover { color: var(--gold-bright); text-decoration: none; }
+    .nav-links a {
+      color: var(--ink-muted);
+    }
+    .nav-links a:hover {
+      color: var(--ink);
+      text-decoration: none;
+    }
 
-    .btn-gold {
+    /* Buttons */
+    .btn-primary {
       display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: 8px;
-      padding: 11px 20px;
-      border-radius: 12px;
-      font-weight: 800;
-      font-size: 14px;
-      letter-spacing: 0.3px;
-      color: #091134 !important;
-      background: linear-gradient(180deg, var(--gold-bright) 0%, var(--gold) 65%, #e5aa20 100%);
-      border: 1px solid rgba(255, 245, 200, 0.7);
-      box-shadow: 0 8px 26px rgba(247, 201, 72, 0.30);
-      cursor: pointer;
-      transition: transform 0.14s ease, box-shadow 0.14s ease;
-      text-decoration: none !important;
-    }
-    .btn-gold:hover {
-      transform: translateY(-1px);
-      box-shadow: 0 12px 32px rgba(247, 201, 72, 0.45);
-    }
-    .btn-glass {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 8px;
-      padding: 11px 18px;
-      border-radius: 12px;
+      padding: 10px 18px;
+      border-radius: 9px;
+      background: var(--gold);
+      color: #09112b !important;
       font-weight: 700;
       font-size: 14px;
-      color: var(--text) !important;
-      background: rgba(255, 255, 255, 0.07);
-      border: 1px solid rgba(255, 255, 255, 0.18);
+      border: 1px solid transparent;
       cursor: pointer;
-      transition: background 0.14s ease, border-color 0.14s ease;
       text-decoration: none !important;
+      transition: background 0.12s ease;
     }
-    .btn-glass:hover {
-      background: rgba(255, 255, 255, 0.13);
-      border-color: var(--gold);
+    .btn-primary:hover {
+      background: var(--gold-hover);
+    }
+    .btn-primary.large {
+      padding: 13px 22px;
+      font-size: 15.5px;
+    }
+
+    .btn-secondary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 13px 18px;
+      border-radius: 9px;
+      background: transparent;
+      color: var(--ink) !important;
+      font-weight: 600;
+      font-size: 15px;
+      border: 1px solid var(--line-strong);
+      cursor: pointer;
+      text-decoration: none !important;
+      transition: border-color 0.12s ease, background 0.12s ease;
+    }
+    .btn-secondary:hover {
+      background: rgba(255, 255, 255, 0.05);
+      border-color: rgba(255, 255, 255, 0.34);
     }
 
     /* Hero */
     .hero {
-      padding: 64px 0 36px;
-      text-align: center;
+      padding: 68px 0 44px;
     }
-    .pill {
+    .hero-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: start;
+      gap: 32px;
+    }
+    .hero-mark {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+    .hero-mark img {
+      width: 56px;
+      height: 56px;
+      border-radius: 13px;
+    }
+    .hero-meta-top {
+      font-size: 13px;
+      color: var(--ink-muted);
+      letter-spacing: 0.02em;
+    }
+    h1 {
+      margin: 0 0 16px;
+      max-width: 760px;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Helvetica, Arial, sans-serif;
+      font-size: clamp(34px, 5vw, 52px);
+      line-height: 1.08;
+      font-weight: 800;
+      letter-spacing: -0.025em;
+      color: #ffffff;
+    }
+    .hero-lead {
+      margin: 0 0 28px;
+      max-width: 640px;
+      font-size: 18px;
+      line-height: 1.55;
+      color: var(--ink-muted);
+    }
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .download-meta {
+      margin: 0 0 24px;
+      font-size: 13px;
+      color: var(--ink-faint);
+    }
+    .download-meta a {
+      color: var(--ink-muted);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+
+    /* Source / Agent disclosure */
+    details.alt-install {
+      max-width: 720px;
+      border-top: 1px solid var(--line);
+      padding-top: 14px;
+    }
+    details.alt-install summary {
+      cursor: pointer;
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--ink-muted);
+      list-style: none;
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      padding: 6px 14px;
-      border-radius: 999px;
-      font-size: 12.5px;
-      font-weight: 700;
-      letter-spacing: 0.5px;
-      color: var(--gold-bright);
-      background: rgba(247, 201, 72, 0.12);
-      border: 1px solid rgba(247, 201, 72, 0.34);
-      margin-bottom: 18px;
     }
-    .hero-icon {
-      width: 96px;
-      height: 96px;
-      margin: 0 auto 18px;
-      display: block;
-      filter: drop-shadow(0 16px 36px rgba(0, 0, 0, 0.55)) drop-shadow(0 0 24px rgba(247, 201, 72, 0.25));
+    details.alt-install summary::-webkit-details-marker { display: none; }
+    details.alt-install summary::before {
+      content: "+";
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 18px;
+      height: 18px;
+      border-radius: 4px;
+      border: 1px solid var(--line-strong);
+      font-size: 13px;
+      line-height: 1;
+      color: var(--gold);
     }
-    h1 {
-      margin: 0 auto 14px;
-      max-width: 820px;
-      font-size: clamp(36px, 6vw, 62px);
-      line-height: 1.06;
-      font-weight: 900;
-      letter-spacing: -0.02em;
+    details.alt-install[open] summary::before {
+      content: "−";
     }
-    .gold-accent {
-      background: linear-gradient(180deg, #fff5c4 0%, var(--gold) 55%, #d69614 100%);
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
-    }
-    .hero-sub {
-      margin: 0 auto 30px;
-      max-width: 680px;
-      font-size: clamp(16px, 2.2vw, 20px);
-      color: var(--text-soft);
-    }
-
-    /* Install Box */
-    .install-panel {
-      max-width: 760px;
-      margin: 0 auto 24px;
-      background: var(--bg-card);
-      border: 1.5px solid var(--border);
-      border-radius: var(--radius);
-      padding: 18px 20px 20px;
-      box-shadow: var(--shadow);
-      text-align: left;
+    .alt-install-body {
+      margin-top: 14px;
+      background: var(--bg-surface);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 16px;
     }
     .tab-row {
       display: flex;
       flex-wrap: wrap;
-      gap: 8px;
-      margin-bottom: 14px;
+      gap: 6px;
+      margin-bottom: 12px;
     }
     .tab-btn {
-      background: rgba(255, 255, 255, 0.06);
-      color: var(--text-soft);
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      border-radius: 10px;
-      padding: 7px 13px;
+      background: transparent;
+      color: var(--ink-muted);
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      padding: 6px 12px;
       font-size: 13px;
-      font-weight: 700;
+      font-weight: 600;
       cursor: pointer;
-      transition: all 0.14s ease;
+    }
+    .tab-btn:hover {
+      color: var(--ink);
+      border-color: var(--line-strong);
     }
     .tab-btn.active {
-      color: #091134;
-      background: linear-gradient(180deg, var(--gold-bright), var(--gold));
-      border-color: var(--gold-bright);
+      background: var(--bg-raised);
+      color: var(--ink);
+      border-color: var(--gold);
     }
     .code-row {
       display: flex;
       align-items: center;
       gap: 10px;
-      background: rgba(3, 7, 28, 0.85);
-      border: 1px solid rgba(191, 208, 247, 0.22);
-      border-radius: 12px;
-      padding: 12px 14px;
+      background: #060c1f;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 10px 12px;
     }
     .code-row code {
       flex: 1;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 13.5px;
-      color: #f6f3e8;
+      background: transparent;
+      padding: 0;
+      font-size: 13px;
       overflow-x: auto;
       white-space: nowrap;
     }
     .copy-btn {
       flex-shrink: 0;
-      padding: 7px 13px;
-      border-radius: 8px;
-      border: 1px solid rgba(247, 201, 72, 0.55);
-      background: rgba(247, 201, 72, 0.16);
-      color: var(--gold-bright);
-      font-size: 12.5px;
-      font-weight: 800;
+      padding: 5px 11px;
+      border-radius: 6px;
+      border: 1px solid var(--line-strong);
+      background: var(--bg-raised);
+      color: var(--ink);
+      font-size: 12px;
+      font-weight: 600;
       cursor: pointer;
     }
-    .copy-btn:hover { background: rgba(247, 201, 72, 0.28); }
+    .copy-btn:hover {
+      border-color: var(--gold);
+    }
     .install-note {
-      margin: 10px 2px 0;
-      font-size: 12.5px;
-      color: var(--text-soft);
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
+      margin: 10px 0 0;
+      font-size: 13px;
+      color: var(--ink-muted);
     }
     .hidden { display: none !important; }
 
-    /* Showcase TV Frame */
+    /* Showcase */
     .showcase {
-      padding: 20px 0 64px;
+      padding: 12px 0 72px;
     }
     .shot-tabs {
       display: flex;
       flex-wrap: wrap;
-      justify-content: center;
-      gap: 8px;
-      margin-bottom: 18px;
+      gap: 6px;
+      margin-bottom: 14px;
     }
-    .tv-frame {
-      background: linear-gradient(180deg, #1b285c 0%, #0b1233 100%);
-      border: 2px solid rgba(247, 201, 72, 0.42);
-      border-radius: 22px;
-      padding: 10px;
-      box-shadow: 0 34px 90px rgba(0, 0, 0, 0.68), 0 0 60px rgba(29, 68, 216, 0.25);
+    .screen-frame {
+      background: #050a1a;
+      border: 1px solid var(--line-strong);
+      border-radius: 14px;
+      padding: 8px;
     }
-    .tv-frame img {
+    .screen-frame img {
       width: 100%;
       height: auto;
       display: block;
-      border-radius: 14px;
-      background: #040926;
+      border-radius: 8px;
     }
     .shot-caption {
-      text-align: center;
-      margin-top: 14px;
+      margin: 12px 2px 0;
       font-size: 14px;
-      color: var(--text-soft);
+      color: var(--ink-muted);
     }
 
-    /* Mobile & Tablet Device Showcase */
+    /* Sections */
+    section.block {
+      padding: 64px 0;
+      border-top: 1px solid var(--line);
+    }
+    .section-head {
+      max-width: 660px;
+      margin-bottom: 32px;
+    }
+    h2 {
+      margin: 0 0 10px;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Helvetica, Arial, sans-serif;
+      font-size: clamp(24px, 3.2vw, 32px);
+      line-height: 1.18;
+      font-weight: 750;
+      letter-spacing: -0.02em;
+      color: #ffffff;
+    }
+    .section-head p {
+      margin: 0;
+      color: var(--ink-muted);
+      font-size: 16px;
+    }
+
+    /* Phones & Tablets */
     .devices-grid {
       display: grid;
-      grid-template-columns: 0.78fr 1.55fr 0.78fr;
-      gap: 22px;
-      align-items: center;
+      grid-template-columns: 0.78fr 1.5fr 0.78fr;
+      gap: 24px;
+      align-items: end;
     }
     .device-item {
       display: flex;
       flex-direction: column;
-      align-items: center;
       gap: 12px;
     }
     .device-bezel {
-      width: 100%;
-      background: linear-gradient(180deg, #212e63 0%, #091030 100%);
-      border: 2px solid rgba(247, 201, 72, 0.42);
-      box-shadow: 0 26px 70px rgba(0, 0, 0, 0.62), 0 0 42px rgba(29, 68, 216, 0.22);
+      background: #050a1a;
+      border: 1px solid var(--line-strong);
       overflow: hidden;
     }
     .device-bezel.phone {
-      max-width: 280px;
-      border-radius: 34px;
-      padding: 9px;
+      max-width: 260px;
+      border-radius: 28px;
+      padding: 8px;
     }
     .device-bezel.phone img {
       width: 100%;
       height: auto;
       display: block;
-      border-radius: 26px;
+      border-radius: 21px;
     }
     .device-bezel.tablet {
-      border-radius: 24px;
-      padding: 10px;
+      border-radius: 18px;
+      padding: 8px;
     }
     .device-bezel.tablet img {
       width: 100%;
       height: auto;
       display: block;
-      border-radius: 15px;
-    }
-    .device-label {
-      text-align: center;
+      border-radius: 11px;
     }
     .device-label strong {
       display: block;
       font-size: 15px;
-      color: var(--gold-bright);
-      margin-bottom: 3px;
+      font-weight: 700;
+      color: var(--ink);
+      margin-bottom: 2px;
     }
     .device-label span {
       display: block;
-      font-size: 13px;
-      color: var(--text-soft);
-      max-width: 340px;
+      font-size: 13.5px;
+      color: var(--ink-muted);
+      line-height: 1.45;
     }
 
-    /* Sections */
-    section { padding: 54px 0; }
-    .section-kicker {
-      text-align: center;
-      font-size: 12px;
-      font-weight: 900;
-      letter-spacing: 2.6px;
-      text-transform: uppercase;
-      color: var(--gold);
-      margin-bottom: 8px;
-    }
-    h2 {
-      text-align: center;
-      margin: 0 0 34px;
-      font-size: clamp(26px, 4vw, 38px);
-      font-weight: 900;
-      letter-spacing: -0.01em;
-    }
-
-    .steps-grid {
+    /* Steps */
+    .steps-list {
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 18px;
-    }
-    .step-card {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 24px;
-    }
-    .step-num {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 34px;
-      height: 34px;
-      border-radius: 10px;
-      background: linear-gradient(180deg, var(--gold-bright), var(--gold));
-      color: #071036;
-      font-weight: 900;
-      font-size: 16px;
-      margin-bottom: 14px;
-    }
-    .step-card h3 {
-      margin: 0 0 8px;
-      font-size: 18px;
-      font-weight: 800;
-      color: #fff;
-    }
-    .step-card p {
+      gap: 28px;
+      list-style: none;
       margin: 0;
-      font-size: 14.5px;
-      color: var(--text-soft);
+      padding: 0;
     }
-
-    .features-grid {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 18px;
+    .steps-list li {
+      border-top: 2px solid var(--gold);
+      padding-top: 16px;
     }
-    .feature-tile {
-      background: linear-gradient(160deg, rgba(19, 49, 168, 0.34), rgba(7, 15, 58, 0.85));
-      border: 1px solid rgba(247, 201, 72, 0.24);
-      border-radius: var(--radius);
-      padding: 22px;
-      transition: transform 0.16s ease, border-color 0.16s ease;
-    }
-    .feature-tile:hover {
-      transform: translateY(-2px);
-      border-color: rgba(247, 201, 72, 0.62);
-    }
-    .feature-emoji {
-      font-size: 26px;
-      margin-bottom: 10px;
+    .step-index {
       display: block;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: var(--gold);
+      margin-bottom: 6px;
+      font-variant-numeric: tabular-nums;
     }
-    .feature-tile h3 {
+    .steps-list h3 {
       margin: 0 0 8px;
       font-size: 17px;
-      font-weight: 800;
-      color: var(--gold-bright);
+      font-weight: 700;
+      color: #ffffff;
     }
-    .feature-tile p {
+    .steps-list p {
       margin: 0;
-      font-size: 14px;
-      color: var(--text-soft);
+      font-size: 14.5px;
+      color: var(--ink-muted);
     }
 
-    /* Modes comparison */
-    .modes-grid {
+    /* Feature List */
+    .feature-list {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 18px;
+      gap: 28px 44px;
     }
-    .mode-card {
-      background: var(--bg-card);
-      border: 1.5px solid var(--border);
-      border-radius: var(--radius);
+    .feature-item h3 {
+      margin: 0 0 6px;
+      font-size: 16.5px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+    .feature-item p {
+      margin: 0;
+      font-size: 14.5px;
+      color: var(--ink-muted);
+    }
+
+    /* AI Setup Columns */
+    .ai-columns {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 24px;
+    }
+    .ai-box {
+      background: var(--bg-surface);
+      border: 1px solid var(--line);
+      border-radius: 12px;
       padding: 24px;
     }
-    .mode-badge {
-      display: inline-block;
-      font-size: 11px;
-      font-weight: 900;
-      letter-spacing: 1.2px;
+    .ai-label {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
       text-transform: uppercase;
-      padding: 4px 9px;
-      border-radius: 999px;
-      margin-bottom: 10px;
+      color: var(--gold);
+      margin-bottom: 6px;
     }
-    .badge-green { background: rgba(46, 229, 157, 0.16); color: var(--emerald); border: 1px solid rgba(46, 229, 157, 0.4); }
-    .badge-gold { background: rgba(247, 201, 72, 0.16); color: var(--gold-bright); border: 1px solid rgba(247, 201, 72, 0.4); }
-    .mode-card h3 { margin: 0 0 10px; font-size: 20px; }
-    .mode-card ul { margin: 0; padding-left: 18px; color: var(--text-soft); font-size: 14.5px; }
-    .mode-card li { margin-bottom: 7px; }
+    .ai-box h3 {
+      margin: 0 0 12px;
+      font-size: 19px;
+      font-weight: 700;
+      color: #ffffff;
+    }
+    .ai-box p {
+      margin: 0 0 12px;
+      font-size: 14.5px;
+      color: var(--ink-muted);
+    }
+    .ai-box p:last-child {
+      margin-bottom: 0;
+    }
 
-    /* Hero Download CTA & Trust Strip */
-    .hero-cta-row {
+    /* Bottom Download Row */
+    .bottom-download {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      justify-content: center;
-      gap: 12px;
-      margin: 0 auto 14px;
+      justify-content: space-between;
+      gap: 20px;
+      background: var(--bg-surface);
+      border: 1px solid var(--line-strong);
+      border-radius: 12px;
+      padding: 28px;
     }
-    .btn-gold-lg {
-      padding: 14px 26px;
-      font-size: 16px;
-      border-radius: 14px;
+    .bottom-download h2 {
+      margin: 0 0 6px;
+      font-size: 24px;
     }
-    .btn-glass-lg {
-      padding: 14px 22px;
-      font-size: 15px;
-      border-radius: 14px;
-    }
-    .trust-strip {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: center;
-      gap: 10px 18px;
-      margin: 0 auto 28px;
-      font-size: 13px;
-      color: var(--text-soft);
-    }
-    .trust-strip span {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-    }
-    .trust-check {
-      color: var(--emerald);
-      font-weight: 900;
+    .bottom-download p {
+      margin: 0;
+      font-size: 14.5px;
+      color: var(--ink-muted);
     }
 
-    /* Bottom Download Banner */
-    .cta-banner {
-      background: linear-gradient(135deg, rgba(19, 49, 168, 0.42) 0%, rgba(9, 20, 74, 0.88) 100%);
-      border: 1.5px solid rgba(247, 201, 72, 0.42);
-      border-radius: 22px;
-      padding: 36px 28px;
-      text-align: center;
-      box-shadow: var(--shadow);
-    }
-    .cta-banner h2 {
-      margin: 0 0 10px;
-      font-size: clamp(26px, 4vw, 36px);
-    }
-    .cta-banner p {
-      margin: 0 auto 22px;
-      max-width: 580px;
-      color: var(--text-soft);
-      font-size: 15.5px;
-    }
-
+    /* Footer */
     footer {
-      border-top: 1px solid rgba(247, 201, 72, 0.2);
-      padding: 36px 0 48px;
-      margin-top: 24px;
-      color: var(--text-soft);
+      border-top: 1px solid var(--line);
+      padding: 32px 0 44px;
+      color: var(--ink-faint);
       font-size: 13.5px;
     }
     .footer-inner {
@@ -550,12 +553,29 @@
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 16px;
+      gap: 14px;
+    }
+    .footer-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 18px;
+    }
+    .footer-links a {
+      color: var(--ink-muted);
     }
 
-    @media (max-width: 860px) {
-      .steps-grid, .features-grid, .modes-grid, .devices-grid { grid-template-columns: 1fr; }
+    @media (max-width: 820px) {
       .nav-links { display: none; }
+      .hero { padding: 44px 0 32px; }
+      .devices-grid,
+      .steps-list,
+      .feature-list,
+      .ai-columns {
+        grid-template-columns: 1fr;
+      }
+      .device-bezel.phone {
+        max-width: 240px;
+      }
     }
   </style>
 </head>
@@ -563,249 +583,244 @@
   <header>
     <div class="wrap nav-inner">
       <a class="brand" href="#">
-        <img src="/assets/app-icon.png" alt="PERIL! App Icon" />
-        <span class="brand-title">PERIL!</span>
+        <img src="/assets/app-icon.png" alt="PERIL! icon" />
+        <span>PERIL!</span>
       </a>
-      <nav class="nav-links">
-        <a href="#install">Download</a>
-        <a href="#screenshots">Tour</a>
-        <a href="#how-it-works">How It Works</a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#screenshots">Screenshots</a>
+        <a href="#how-it-works">How it works</a>
         <a href="#features">Features</a>
-        <a href="#ai-options">Local &amp; Cloud AI</a>
+        <a href="#ai-options">AI options</a>
         <a href="https://github.com/shawnrushefsky/peril" target="_blank" rel="noopener">GitHub</a>
       </nav>
-      <a class="btn-gold" href="https://github.com/shawnrushefsky/peril/releases/latest/download/Peril.dmg">Download for Mac ↓</a>
+      <a class="btn-primary" href="https://github.com/shawnrushefsky/peril/releases/latest/download/Peril.dmg">Download for macOS</a>
     </div>
   </header>
 
   <main>
     <section class="hero">
       <div class="wrap">
-        <div class="pill">APPLE NOTARIZED &bull; FREE &amp; OPEN SOURCE &bull; MACOS 14+ &bull; APPLE SILICON &amp; INTEL</div>
-        <img class="hero-icon" src="/assets/app-icon.png" alt="PERIL! Logo" />
-        <h1>Turn your living room into a <span class="gold-accent">primetime quiz show.</span></h1>
-        <p class="hero-sub">
-          Put the 4K game board on your Apple TV, HDMI display, or Chromecast. Everyone scans a QR code on their phone or tablet to buzz in and speak answers hands-free — powered by 6,106 offline clues, local AI, or your favorite cloud models.
+        <div class="hero-mark">
+          <img src="/assets/app-icon.png" alt="PERIL! app icon" />
+          <div class="hero-meta-top">Free &amp; open source (MIT) &middot; macOS 14+ &middot; Apple Silicon &amp; Intel</div>
+        </div>
+
+        <h1>Jeopardy-style trivia on your TV, with everyone's phones as voice buzzers.</h1>
+        <p class="hero-lead">
+          PERIL! runs on your Mac and sends a 4K game board to your Apple TV, HDMI display, or Chromecast. Players scan a QR code on their phone or tablet to buzz in and speak answers out loud.
         </p>
 
-        <div class="hero-cta-row">
-          <a class="btn-gold btn-gold-lg" href="https://github.com/shawnrushefsky/peril/releases/latest/download/Peril.dmg">
-            Download PERIL! <span data-release-version>v1.0.0</span> for Mac ↓
+        <div id="install" class="hero-actions">
+          <a class="btn-primary large" href="https://github.com/shawnrushefsky/peril/releases/latest/download/Peril.dmg">
+            Download for macOS (<span data-release-version>v1.0.0</span> &middot; <span data-release-size>28 MB</span>)
           </a>
-          <a class="btn-glass btn-glass-lg" href="https://github.com/shawnrushefsky/peril/releases" target="_blank" rel="noopener">
-            Release Notes ↗
+          <a class="btn-secondary" href="https://github.com/shawnrushefsky/peril" target="_blank" rel="noopener">
+            View source on GitHub
           </a>
         </div>
-        <div class="trust-strip">
-          <span><strong class="trust-check">✓</strong> Signed &amp; Notarized by Apple</span>
-          <span><strong class="trust-check">✓</strong> Universal (Apple Silicon &amp; Intel)</span>
-          <span><strong class="trust-check">✓</strong> Automatic Updates (Sparkle 2)</span>
-          <span><strong class="trust-check">✓</strong> <span data-release-size>28 MB</span> DMG</span>
-        </div>
 
-        <div id="install" class="install-panel">
-          <div class="tab-row" role="tablist">
-            <button class="tab-btn active" data-install-tab="releases" type="button">Signed macOS DMG (Recommended)</button>
-            <button class="tab-btn" data-install-tab="agent" type="button">Ask an AI Agent</button>
-            <button class="tab-btn" data-install-tab="terminal" type="button">Build from Source</button>
-          </div>
+        <p class="download-meta">
+          Signed and notarized by Apple. Automatic updates via Sparkle 2.
+          <a href="https://github.com/shawnrushefsky/peril/releases" target="_blank" rel="noopener">Release notes</a>
+        </p>
 
-          <div data-install-pane="releases">
-            <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px;">
-              <div style="font-size:14px; color:var(--text-soft); text-align:left; flex:1; min-width:240px;">
-                <strong style="color:#fff;">PERIL! <span data-release-version>v1.0.0</span></strong> &bull; Drag <code>Peril.app</code> to Applications and open — no Gatekeeper warnings, no Xcode required, and automatic updates built in via Sparkle 2.
+        <details class="alt-install">
+          <summary>Build from source or install with a coding agent</summary>
+          <div class="alt-install-body">
+            <div class="tab-row" role="tablist">
+              <button class="tab-btn active" data-install-tab="terminal" type="button">Terminal</button>
+              <button class="tab-btn" data-install-tab="agent" type="button">Coding agent</button>
+            </div>
+
+            <div data-install-pane="terminal">
+              <div class="code-row">
+                <code id="cmd-terminal">git clone https://github.com/shawnrushefsky/peril.git &amp;&amp; cd peril &amp;&amp; ./scripts/install.sh --test --open</code>
+                <button class="copy-btn" data-copy="cmd-terminal" type="button">Copy</button>
               </div>
-              <div style="display:flex; gap:10px; flex-wrap:wrap;">
-                <a class="btn-gold" href="https://github.com/shawnrushefsky/peril/releases/latest/download/Peril.dmg">Download Peril.dmg (<span data-release-size>28 MB</span>) ↓</a>
-                <a class="btn-glass" href="https://github.com/shawnrushefsky/peril/releases" target="_blank" rel="noopener">All Releases ↗</a>
+              <p class="install-note">Compiles a release build, runs the unit tests, and installs <code>/Applications/Peril.app</code>. Needs Apple Command Line Tools (full Xcode is not required).</p>
+            </div>
+
+            <div data-install-pane="agent" class="hidden">
+              <div class="code-row">
+                <code id="cmd-agent">Install https://github.com/shawnrushefsky/peril</code>
+                <button class="copy-btn" data-copy="cmd-agent" type="button">Copy</button>
               </div>
+              <p class="install-note">Works with Antigravity, Claude Code, Codex, Cursor, or Gemini CLI using the instructions in <code>AGENTS.md</code>.</p>
             </div>
           </div>
-
-          <div data-install-pane="agent" class="hidden">
-            <div class="code-row">
-              <code id="cmd-agent">Install https://github.com/shawnrushefsky/peril</code>
-              <button class="copy-btn" data-copy="cmd-agent" type="button">Copy</button>
-            </div>
-            <div class="install-note">
-              <span>Paste into Antigravity, Claude Code, Codex, Cursor, or Gemini CLI — Peril includes an <code>AGENTS.md</code> install guide that handles everything automatically.</span>
-            </div>
-          </div>
-
-          <div data-install-pane="terminal" class="hidden">
-            <div class="code-row">
-              <code id="cmd-terminal">git clone https://github.com/shawnrushefsky/peril.git &amp;&amp; cd peril &amp;&amp; ./scripts/install.sh --test --open</code>
-              <button class="copy-btn" data-copy="cmd-terminal" type="button">Copy</button>
-            </div>
-            <div class="install-note">
-              <span>Compiles, self-signs, runs all unit tests, installs <code>/Applications/Peril.app</code>, and opens it. Only needs Apple Command Line Tools (no full Xcode).</span>
-            </div>
-          </div>
-        </div>
+        </details>
       </div>
     </section>
 
     <section id="screenshots" class="showcase">
       <div class="wrap">
-        <div class="shot-tabs" role="tablist">
-          <button class="tab-btn active" data-shot="tv-board" type="button">📺 TV Game Board</button>
-          <button class="tab-btn" data-shot="tv-clue-live" type="button">⚡ Live Voice Clue</button>
-          <button class="tab-btn" data-shot="host-dashboard" type="button">🎛️ Mac Host Console</button>
-          <button class="tab-btn" data-shot="host-studio" type="button">🎭 Host Casting Studio</button>
-          <button class="tab-btn" data-shot="board-generator" type="button">✨ AI Board Builder</button>
+        <div class="shot-tabs" role="tablist" aria-label="App screenshots">
+          <button class="tab-btn active" data-shot="tv-board" type="button">TV board</button>
+          <button class="tab-btn" data-shot="tv-clue-live" type="button">Live clue</button>
+          <button class="tab-btn" data-shot="host-dashboard" type="button">Host console</button>
+          <button class="tab-btn" data-shot="host-studio" type="button">Host studio</button>
+          <button class="tab-btn" data-shot="board-generator" type="button">Board generator</button>
         </div>
 
-        <div class="tv-frame">
-          <img id="showcase-img" src="/assets/tv-board.png" alt="PERIL! 4K TV Game Board" />
+        <div class="screen-frame">
+          <img id="showcase-img" src="/assets/tv-board.png" alt="PERIL! 4K TV game board" />
         </div>
         <p id="showcase-caption" class="shot-caption">
-          Broadcast-grade 4K vector game board built for Apple TV AirPlay, HDMI 4K displays, or Chrome tab-cast to Chromecast.
+          4K TV board designed for Apple TV AirPlay, HDMI displays, or Chrome tab casting to Chromecast.
         </p>
       </div>
     </section>
 
-    <section id="mobile-ui">
+    <section id="mobile-ui" class="block">
       <div class="wrap">
-        <div class="section-kicker">ZERO APP INSTALL &bull; ANY PHONE OR TABLET</div>
-        <h2>In your hands: Buzzers, Tablet Lecterns &amp; Couch Remote</h2>
+        <div class="section-head">
+          <h2>Phones, tablets, and a couch host remote</h2>
+          <p>Players join in Safari or Chrome with nothing to install. The layout adapts automatically for phones, landscape tablets, and a private host controller.</p>
+        </div>
+
         <div class="devices-grid">
           <div class="device-item">
             <div class="device-bezel phone">
-              <img src="/assets/mobile-buzzer.png" alt="PERIL! Phone Podium Buzzer Interface" loading="lazy" />
+              <img src="/assets/mobile-buzzer.png" alt="PERIL! phone buzzer interface" loading="lazy" />
             </div>
             <div class="device-label">
-              <strong>Phone Podium &amp; 3D Buzzer</strong>
-              <span>Personal LED lectern, live captions, sequenced chime-to-mic auto-listening, and tactile plunger.</span>
+              <strong>Phone buzzer</strong>
+              <span>Shows your lectern score, live speech captions, and a large buzzer with a 250 ms early-buzz lockout.</span>
             </div>
           </div>
 
           <div class="device-item">
             <div class="device-bezel tablet">
-              <img src="/assets/tablet-podium.png" alt="PERIL! Landscape Tablet Lectern Interface" loading="lazy" />
+              <img src="/assets/tablet-podium.png" alt="PERIL! tablet lectern interface" loading="lazy" />
             </div>
             <div class="device-label">
-              <strong>Landscape Tablet Lectern</strong>
-              <span>Side-by-side clue monitor + live answering stage on any tablet, with stylus signatures &amp; Spacebar buzz-in.</span>
+              <strong>Tablet lectern</strong>
+              <span>Uses the wider screen on iPad, Galaxy Tab, or Pixel Tablet for side-by-side clues, stylus signatures, and Spacebar buzz-in.</span>
             </div>
           </div>
 
           <div class="device-item">
             <div class="device-bezel phone">
-              <img src="/assets/mobile-host-remote.png" alt="PERIL! Private Couch Host Remote Interface" loading="lazy" />
+              <img src="/assets/mobile-host-remote.png" alt="PERIL! couch host remote interface" loading="lazy" />
             </div>
             <div class="device-label">
-              <strong>Private Couch Host Remote</strong>
-              <span>Spoiler-shielded answer peek, one-tap Try Again mic rescue, speed control, and Voice Board Studio.</span>
+              <strong>Host remote</strong>
+              <span>Private phone view for peeking at answers, overriding rulings, reopening a player's mic, or generating a board by voice.</span>
             </div>
           </div>
         </div>
       </div>
     </section>
 
-    <section id="how-it-works">
+    <section id="how-it-works" class="block">
       <div class="wrap">
-        <div class="section-kicker">30-SECOND SETUP</div>
-        <h2>Game night starts in three steps</h2>
-        <div class="steps-grid">
-          <div class="step-card">
-            <div class="step-num">1</div>
-            <h3>Launch the TV Board</h3>
-            <p>Click <strong>Launch TV</strong> to send a crisp 4K broadcast window full-screen to your Apple TV over AirPlay (or HDMI), or open <code>/tv</code> in Chrome for Chromecast.</p>
+        <div class="section-head">
+          <h2>How a game starts</h2>
+          <p>Setup takes under a minute and works over your home Wi-Fi.</p>
+        </div>
+
+        <ol class="steps-list">
+          <li>
+            <span class="step-index">01</span>
+            <h3>Put the board on the TV</h3>
+            <p>Click <strong>Launch TV</strong> to put the board full-screen on an Apple TV (via AirPlay Extended Display) or an HDMI monitor, or open <code>/tv</code> in Chrome to cast.</p>
+          </li>
+          <li>
+            <span class="step-index">02</span>
+            <h3>Players scan the QR code</h3>
+            <p>Each phone or tablet opens <code>play.whatisperil.tv</code> over HTTPS (no self-signed certificate warnings), then switches to a direct local-network WebRTC connection to your Mac.</p>
+          </li>
+          <li>
+            <span class="step-index">03</span>
+            <h3>Buzz in and answer out loud</h3>
+            <p>Pick clues by voice, press the buzzer once the host finishes reading, and speak your response. Single, Double, and Final Peril run automatically.</p>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section id="features" class="block">
+      <div class="wrap">
+        <div class="section-head">
+          <h2>What is included</h2>
+          <p>Everything needed for a full trivia night is built into the Mac app.</p>
+        </div>
+
+        <div class="feature-list">
+          <div class="feature-item">
+            <h3>Hands-free voice play</h3>
+            <p>Speak category selections, Daily Double wagers, and answers. The app waits for the buzz-in chime before arming the mic, retries if speech gets cut off early, and asks players to be more specific when an answer is close.</p>
           </div>
-          <div class="step-card">
-            <div class="step-num">2</div>
-            <h3>Scan the QR Code</h3>
-            <p>Contestants point any phone or tablet camera (iOS, iPadOS, or Android) at the TV to join via trusted HTTPS on <code>play.whatisperil.tv</code> — then buzzers talk directly over your local Wi-Fi via WebRTC with zero lag.</p>
+          <div class="feature-item">
+            <h3>6,106 bundled offline clues</h3>
+            <p>Ships with two handcrafted 61-clue shows and 6,106 pre-translated clues inside the app, so you can play completely offline. You can also import Jeopardy JSON or TSV packs.</p>
           </div>
-          <div class="step-card">
-            <div class="step-num">3</div>
-            <h3>Buzz In &amp; Speak</h3>
-            <p>Hit the 3D handheld buzzer and speak your response naturally. Peril streams live captions across every screen, judges fairly, and runs Single, Double, and Final Peril.</p>
+          <div class="feature-item">
+            <h3>Customizable host voices and personas</h3>
+            <p>Pick a classic quizmaster or switch to themed personas (like a noir detective or Victorian ghost), adjust speaking speed, and preview voices before starting.</p>
+          </div>
+          <div class="feature-item">
+            <h3>Player intros, pause, and save slots</h3>
+            <p>Contestants can add a hometown and job for announcer introductions, preview how their name is pronounced, draw a saved lectern signature, and save or resume games across restarts.</p>
+          </div>
+          <div class="feature-item">
+            <h3>Photo and musical clues</h3>
+            <p>Supports occasional framed Wikipedia photo clues on the TV board and musical clues played through the built-in melody synthesizer or ElevenLabs audio packs.</p>
+          </div>
+          <div class="feature-item">
+            <h3>Multi-game series and AirPlay controls</h3>
+            <p>Run a single show or a 2- or 3-game tournament without repeating clues. Display and AirPlay audio controls stay reachable mid-game from the TV hover bar and menu bar.</p>
           </div>
         </div>
       </div>
     </section>
 
-    <section id="features">
+    <section id="ai-options" class="block">
       <div class="wrap">
-        <div class="section-kicker">STUDIO FEATURES</div>
-        <h2>Built for real couch play, not a tech demo</h2>
-        <div class="features-grid">
-          <div class="feature-tile">
-            <span class="feature-emoji">🎙️</span>
-            <h3>Voice-First Gameplay</h3>
-            <p>Speak category picks, Daily Double wagers, and answers hands-free. Sequenced chime-to-mic timing, premature-cutoff rescue, and authentic <em>"Be more specific"</em> follow-ups.</p>
+        <div class="section-head">
+          <h2>Run locally for free, or connect cloud models</h2>
+          <p>No account or API key is required to play. Add local models or cloud providers whenever you want custom AI boards or studio voices.</p>
+        </div>
+
+        <div class="ai-columns">
+          <div class="ai-box">
+            <div class="ai-label">Local on your Mac</div>
+            <h3>Free, offline, and fast</h3>
+            <p>
+              Select <strong>Kokoro</strong> in Host Studio and PERIL! downloads and runs the local Kokoro-82M ONNX voice engine automatically (54 voices and custom blends, streamed in chunks for low latency).
+            </p>
+            <p>
+              Connect <strong>Ollama</strong> or <strong>LM Studio</strong> for fast local answer judging, with hardware-aware Qwen defaults and one-click model downloads inside Settings. Voice transcription can run through Apple On-Device Speech.
+            </p>
           </div>
-          <div class="feature-tile">
-            <span class="feature-emoji">📱</span>
-            <h3>Tablet Lecterns &amp; Couch Remote</h3>
-            <p>Tablets (iPad, Galaxy Tab, Pixel Tablet &amp; more) automatically expand into multi-column board grids with stylus/Apple Pencil signatures and Spacebar buzzers. Scan the Mac's private <strong>Remote</strong> QR to host from the couch — even generate custom boards by voice.</p>
-          </div>
-          <div class="feature-tile">
-            <span class="feature-emoji">🎭</span>
-            <h3>Host Casting Studio</h3>
-            <p>Cast a Classic Quizmaster, Victorian Studio Ghost, Cultured Pirate, Always-Rhyming Host, 1940s Noir Detective, or Elizabethan Bard with adjustable delivery speed and selective trivia tidbits.</p>
-          </div>
-          <div class="feature-tile">
-            <span class="feature-emoji">🖼️</span>
-            <h3>Photo &amp; Musical Clues</h3>
-            <p>Occasional framed Wikipedia photo clues ("Look at the monitor") and musical clues powered by Peril's built-in classical melody synthesizer or ElevenLabs Studio Audio.</p>
-          </div>
-          <div class="feature-tile">
-            <span class="feature-emoji">🏆</span>
-            <h3>Tournaments, Intros &amp; Save/Resume</h3>
-            <p>Play single shows, 2- or 3-game Champion of Champions series, full show-style announcer contestant roll calls (with hometown, job &amp; pronunciation previews), plus Pause and named Save/Load slots anytime.</p>
-          </div>
-          <div class="feature-tile">
-            <span class="feature-emoji">📚</span>
-            <h3>6,106 Offline Clues Included</h3>
-            <p>Ships with 2 handcrafted classic shows and 6,106 pre-translated Jeopardy-style clues bundled inside the app — plus import support for classic Jeopardy JSON/TSV packs.</p>
+
+          <div class="ai-box">
+            <div class="ai-label">Optional cloud providers</div>
+            <h3>Pair a fast judge with a smart board writer</h3>
+            <p>
+              By default, PERIL! uses a fast local model for live buzz-in judging while automatically using your strongest configured cloud model (Claude, GPT-6.3 Astra, or Gemini 4 Neon) to write custom 61-clue boards.
+            </p>
+            <p>
+              Supports <strong>Google Gemini</strong> (single-shot audio judging), <strong>Sign in with ChatGPT</strong> (Plus/Pro), <strong>OpenAI API</strong> (including <code>gpt-audio</code> voices), <strong>Anthropic Claude</strong>, <strong>Baseten CLI</strong>, and <strong>ElevenLabs</strong> for voices and custom studio SFX.
+            </p>
           </div>
         </div>
       </div>
     </section>
 
-    <section id="ai-options">
+    <section class="block">
       <div class="wrap">
-        <div class="section-kicker">ZERO-KEY LOCAL OR BYO CLOUD</div>
-        <h2>Play 100% free &amp; local — or plug in any AI</h2>
-        <div class="modes-grid">
-          <div class="mode-card">
-            <span class="mode-badge badge-green">100% Local &bull; $0 &bull; Zero API Keys</span>
-            <h3>Private Living-Room Stack</h3>
-            <ul>
-              <li><strong>Kokoro-82M Neural Host Voices</strong> — select <em>Kokoro</em> in Host Studio and Peril automatically installs &amp; manages the fast FP16 ONNX engine with 54 voices and custom voice blends.</li>
-              <li><strong>Ollama &amp; LM Studio</strong> — live server detection, hardware-aware fast local judge defaults (like Qwen 4 35B-A3B MoE or Qwen 3.5), and one-click model downloads.</li>
-              <li><strong>Apple On-Device Speech</strong> + 6,106 offline clues + synthesized studio SFX &amp; thinking music.</li>
-            </ul>
+        <div class="bottom-download">
+          <div>
+            <h2>Download PERIL! for macOS</h2>
+            <p>macOS 14 or newer on Apple Silicon and Intel. MIT licensed, with all settings and keys stored locally on your Mac.</p>
           </div>
-          <div class="mode-card">
-            <span class="mode-badge badge-gold">Cloud Models &amp; Studio Voices</span>
-            <h3>Smart Board Writer + Fast Local Judge</h3>
-            <ul>
-              <li><strong>Best-of-Both-Worlds Default</strong> — judge live buzz-ins at sub-second speed locally while automatically using your smartest configured cloud model (Claude, GPT-6.3 Astra, or Gemini 4 Neon) to write 61-clue boards.</li>
-              <li><strong>Google Gemini</strong>, <strong>Sign in with ChatGPT</strong> (Plus/Pro), <strong>OpenAI API</strong> (with <code>gpt-audio</code> voices), <strong>Anthropic Claude</strong>, and <strong>Baseten CLI</strong>.</li>
-              <li><strong>ElevenLabs</strong> — studio host voices with free previews plus custom AI-generated Jeopardy SFX &amp; 30s thinking music, lazily cached on disk.</li>
-            </ul>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section id="download-cta">
-      <div class="wrap">
-        <div class="cta-banner">
-          <div class="section-kicker">READY FOR GAME NIGHT?</div>
-          <h2>Download PERIL! for macOS</h2>
-          <p>
-            Apple-notarized Universal app for Apple Silicon and Intel Macs (macOS 14+). Includes 6,106 offline clues, automatic Sparkle updates, and zero subscription fees.
-          </p>
-          <div class="hero-cta-row" style="margin-bottom:0;">
-            <a class="btn-gold btn-gold-lg" href="https://github.com/shawnrushefsky/peril/releases/latest/download/Peril.dmg">
-              Download Peril.dmg (<span data-release-version>v1.0.0</span> &bull; <span data-release-size>28 MB</span>) ↓
+          <div style="display:flex; flex-wrap:wrap; gap:10px;">
+            <a class="btn-primary large" href="https://github.com/shawnrushefsky/peril/releases/latest/download/Peril.dmg">
+              Download Peril.dmg (<span data-release-version>v1.0.0</span> &middot; <span data-release-size>28 MB</span>)
             </a>
-            <a class="btn-glass btn-glass-lg" href="https://github.com/shawnrushefsky/peril" target="_blank" rel="noopener">
-              Star on GitHub ↗
+            <a class="btn-secondary" href="https://github.com/shawnrushefsky/peril/releases" target="_blank" rel="noopener">
+              All releases
             </a>
           </div>
         </div>
@@ -815,21 +830,18 @@
 
   <footer>
     <div class="wrap footer-inner">
-      <div>
-        <strong style="color:#fff;">PERIL!</strong> &mdash; MIT Licensed Open-Source Software. All settings, API keys, boards, and caches stay locally on your Mac.
-      </div>
-      <div style="display:flex; gap:18px; flex-wrap:wrap;">
+      <div>PERIL! is open-source software under the MIT License.</div>
+      <div class="footer-links">
         <a href="https://github.com/shawnrushefsky/peril/releases" target="_blank" rel="noopener">Releases</a>
-        <a href="/appcast.xml">Sparkle Appcast</a>
+        <a href="/appcast.xml">Appcast</a>
         <a href="https://github.com/shawnrushefsky/peril" target="_blank" rel="noopener">GitHub</a>
-        <a href="https://github.com/shawnrushefsky/peril/blob/main/AGENTS.md" target="_blank" rel="noopener">Agent Install Guide</a>
+        <a href="https://github.com/shawnrushefsky/peril/blob/main/AGENTS.md" target="_blank" rel="noopener">Agent guide</a>
         <a href="https://github.com/shawnrushefsky/peril/issues" target="_blank" rel="noopener">Issues</a>
       </div>
     </div>
   </footer>
 
   <script>
-    // Install tabs
     document.querySelectorAll('[data-install-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const key = btn.getAttribute('data-install-tab');
@@ -840,7 +852,6 @@
       });
     });
 
-    // Copy buttons
     document.querySelectorAll('[data-copy]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const el = document.getElementById(btn.getAttribute('data-copy'));
@@ -848,38 +859,37 @@
         try {
           await navigator.clipboard.writeText(el.textContent.trim());
           const prev = btn.textContent;
-          btn.textContent = 'Copied!';
+          btn.textContent = 'Copied';
           setTimeout(() => { btn.textContent = prev; }, 1600);
         } catch {}
       });
     });
 
-    // Screenshot showcase tabs
     const shots = {
       'tv-board': {
         src: '/assets/tv-board.png',
-        alt: 'PERIL! 4K TV Game Board',
-        caption: 'Broadcast-grade 4K vector game board built for Apple TV AirPlay, HDMI 4K displays, or Chrome tab-cast to Chromecast.'
+        alt: 'PERIL! 4K TV game board',
+        caption: '4K TV board designed for Apple TV AirPlay, HDMI displays, or Chrome tab casting to Chromecast.'
       },
       'tv-clue-live': {
         src: '/assets/tv-clue-live.png',
-        alt: 'PERIL! Live Clue and Real-Time Captions',
-        caption: 'Live voice clue display with real-time contestant captions, buzzer state indicators, and framed photo or musical clues.'
+        alt: 'PERIL! live clue and captions',
+        caption: 'Active clue view showing live speech captions, buzzer status, and optional photo or musical clues.'
       },
       'host-dashboard': {
         src: '/assets/host-dashboard.png',
-        alt: 'PERIL! Mac Host Console',
-        caption: 'Matching dark cobalt-and-gold Mac Host Console with secret teleprompter answers, Daily Double indicators, AirPlay audio picker, and Voice Board creation.'
+        alt: 'PERIL! Mac host console',
+        caption: 'Host console on your Mac with the answer teleprompter, Daily Double markers, AirPlay controls, and save slots.'
       },
       'host-studio': {
         src: '/assets/host-studio.png',
-        alt: 'PERIL! Host Casting Studio',
-        caption: 'Side-by-side Host Casting Studio to audition Kokoro Local, OpenAI Audio, ElevenLabs, or macOS voices while customizing your host persona.'
+        alt: 'PERIL! host studio',
+        caption: 'Host Studio for testing Kokoro Local, OpenAI Audio, ElevenLabs, or macOS voices and tuning host delivery.'
       },
       'board-generator': {
         src: '/assets/board-generator.png',
-        alt: 'PERIL! AI and Voice Board Builder',
-        caption: 'Build themed 61-clue boards, truly random shows, or cohesive 3-game Champion of Champions series by typing or speaking a prompt.'
+        alt: 'PERIL! board generator',
+        caption: 'Generate themed 61-clue boards, random shows, or multi-game series by typing or speaking a prompt.'
       }
     };
     const imgEl = document.getElementById('showcase-img');
