@@ -479,6 +479,65 @@
     .mode-card ul { margin: 0; padding-left: 18px; color: var(--text-soft); font-size: 14.5px; }
     .mode-card li { margin-bottom: 7px; }
 
+    /* Hero Download CTA & Trust Strip */
+    .hero-cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      margin: 0 auto 14px;
+    }
+    .btn-gold-lg {
+      padding: 14px 26px;
+      font-size: 16px;
+      border-radius: 14px;
+    }
+    .btn-glass-lg {
+      padding: 14px 22px;
+      font-size: 15px;
+      border-radius: 14px;
+    }
+    .trust-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 10px 18px;
+      margin: 0 auto 28px;
+      font-size: 13px;
+      color: var(--text-soft);
+    }
+    .trust-strip span {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .trust-check {
+      color: var(--emerald);
+      font-weight: 900;
+    }
+
+    /* Bottom Download Banner */
+    .cta-banner {
+      background: linear-gradient(135deg, rgba(19, 49, 168, 0.42) 0%, rgba(9, 20, 74, 0.88) 100%);
+      border: 1.5px solid rgba(247, 201, 72, 0.42);
+      border-radius: 22px;
+      padding: 36px 28px;
+      text-align: center;
+      box-shadow: var(--shadow);
+    }
+    .cta-banner h2 {
+      margin: 0 0 10px;
+      font-size: clamp(26px, 4vw, 36px);
+    }
+    .cta-banner p {
+      margin: 0 auto 22px;
+      max-width: 580px;
+      color: var(--text-soft);
+      font-size: 15.5px;
+    }
+
     footer {
       border-top: 1px solid rgba(247, 201, 72, 0.2);
       padding: 36px 0 48px;
@@ -508,40 +567,56 @@
         <span class="brand-title">PERIL!</span>
       </a>
       <nav class="nav-links">
+        <a href="#install">Download</a>
         <a href="#screenshots">Tour</a>
         <a href="#how-it-works">How It Works</a>
         <a href="#features">Features</a>
         <a href="#ai-options">Local &amp; Cloud AI</a>
         <a href="https://github.com/shawnrushefsky/peril" target="_blank" rel="noopener">GitHub</a>
       </nav>
-      <a class="btn-gold" href="#install">Get PERIL! Free</a>
+      <a class="btn-gold" href="https://github.com/shawnrushefsky/peril/releases/latest/download/Peril.dmg">Download for Mac ↓</a>
     </div>
   </header>
 
   <main>
     <section class="hero">
       <div class="wrap">
-        <div class="pill">FREE &amp; OPEN SOURCE &bull; MACOS 14+ &bull; APPLE SILICON &amp; INTEL</div>
+        <div class="pill">APPLE NOTARIZED &bull; FREE &amp; OPEN SOURCE &bull; MACOS 14+ &bull; APPLE SILICON &amp; INTEL</div>
         <img class="hero-icon" src="/assets/app-icon.png" alt="PERIL! Logo" />
         <h1>Turn your living room into a <span class="gold-accent">primetime quiz show.</span></h1>
         <p class="hero-sub">
           Put the 4K game board on your Apple TV, HDMI display, or Chromecast. Everyone scans a QR code on their phone or tablet to buzz in and speak answers hands-free — powered by 6,106 offline clues, local AI, or your favorite cloud models.
         </p>
 
+        <div class="hero-cta-row">
+          <a class="btn-gold btn-gold-lg" href="https://github.com/shawnrushefsky/peril/releases/latest/download/Peril.dmg">
+            Download PERIL! <span data-release-version>v1.0.0</span> for Mac ↓
+          </a>
+          <a class="btn-glass btn-glass-lg" href="https://github.com/shawnrushefsky/peril/releases" target="_blank" rel="noopener">
+            Release Notes ↗
+          </a>
+        </div>
+        <div class="trust-strip">
+          <span><strong class="trust-check">✓</strong> Signed &amp; Notarized by Apple</span>
+          <span><strong class="trust-check">✓</strong> Universal (Apple Silicon &amp; Intel)</span>
+          <span><strong class="trust-check">✓</strong> Automatic Updates (Sparkle 2)</span>
+          <span><strong class="trust-check">✓</strong> <span data-release-size>28 MB</span> DMG</span>
+        </div>
+
         <div id="install" class="install-panel">
           <div class="tab-row" role="tablist">
-            <button class="tab-btn active" data-install-tab="releases" type="button">Download Signed DMG (Easiest)</button>
+            <button class="tab-btn active" data-install-tab="releases" type="button">Signed macOS DMG (Recommended)</button>
             <button class="tab-btn" data-install-tab="agent" type="button">Ask an AI Agent</button>
             <button class="tab-btn" data-install-tab="terminal" type="button">Build from Source</button>
           </div>
 
           <div data-install-pane="releases">
             <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px;">
-              <div style="font-size:14px; color:var(--text-soft); text-align:left;">
-                <strong style="color:#fff;">PERIL! v1.0.0</strong> &bull; Apple-notarized Universal macOS app (Apple Silicon &amp; Intel, macOS 14+). Drag to Applications — automatic updates built in.
+              <div style="font-size:14px; color:var(--text-soft); text-align:left; flex:1; min-width:240px;">
+                <strong style="color:#fff;">PERIL! <span data-release-version>v1.0.0</span></strong> &bull; Drag <code>Peril.app</code> to Applications and open — no Gatekeeper warnings, no Xcode required, and automatic updates built in via Sparkle 2.
               </div>
               <div style="display:flex; gap:10px; flex-wrap:wrap;">
-                <a class="btn-gold" href="https://github.com/shawnrushefsky/peril/releases/latest/download/Peril.dmg">Download Peril.dmg (28 MB) ↓</a>
+                <a class="btn-gold" href="https://github.com/shawnrushefsky/peril/releases/latest/download/Peril.dmg">Download Peril.dmg (<span data-release-size>28 MB</span>) ↓</a>
                 <a class="btn-glass" href="https://github.com/shawnrushefsky/peril/releases" target="_blank" rel="noopener">All Releases ↗</a>
               </div>
             </div>
@@ -640,7 +715,7 @@
           <div class="step-card">
             <div class="step-num">2</div>
             <h3>Scan the QR Code</h3>
-            <p>Contestants point any phone or tablet camera (iOS, iPadOS, or Android) at the TV to join immediately in their browser — complete with LED lecterns, custom colors, and signature pads.</p>
+            <p>Contestants point any phone or tablet camera (iOS, iPadOS, or Android) at the TV to join via trusted HTTPS on <code>play.whatisperil.tv</code> — then buzzers talk directly over your local Wi-Fi via WebRTC with zero lag.</p>
           </div>
           <div class="step-card">
             <div class="step-num">3</div>
@@ -678,8 +753,8 @@
           </div>
           <div class="feature-tile">
             <span class="feature-emoji">🏆</span>
-            <h3>Tournaments &amp; Themed Series</h3>
-            <p>Play single shows, 2- or 3-game Champion of Champions total-point tournaments, or generate a cohesive 3-episode themed series with 183 unique clues and zero repeats.</p>
+            <h3>Tournaments, Intros &amp; Save/Resume</h3>
+            <p>Play single shows, 2- or 3-game Champion of Champions series, full show-style announcer contestant roll calls (with hometown, job &amp; pronunciation previews), plus Pause and named Save/Load slots anytime.</p>
           </div>
           <div class="feature-tile">
             <span class="feature-emoji">📚</span>
@@ -700,18 +775,38 @@
             <h3>Private Living-Room Stack</h3>
             <ul>
               <li><strong>Kokoro-82M Neural Host Voices</strong> — select <em>Kokoro</em> in Host Studio and Peril automatically installs &amp; manages the fast FP16 ONNX engine with 54 voices and custom voice blends.</li>
-              <li><strong>Ollama &amp; LM Studio</strong> — live server detection, hardware-aware Qwen defaults, and automatic one-click model downloads when a model isn't installed yet.</li>
+              <li><strong>Ollama &amp; LM Studio</strong> — live server detection, hardware-aware fast local judge defaults (like Qwen 4 35B-A3B MoE or Qwen 3.5), and one-click model downloads.</li>
               <li><strong>Apple On-Device Speech</strong> + 6,106 offline clues + synthesized studio SFX &amp; thinking music.</li>
             </ul>
           </div>
           <div class="mode-card">
             <span class="mode-badge badge-gold">Cloud Models &amp; Studio Voices</span>
-            <h3>Plug In What You Already Have</h3>
+            <h3>Smart Board Writer + Fast Local Judge</h3>
             <ul>
-              <li><strong>Google Gemini</strong> — free-tier AI Studio keys unlock ultra-fast single-shot multimodal audio judging.</li>
-              <li><strong>Sign in with ChatGPT</strong> (Plus/Pro plans), <strong>OpenAI API</strong> (including <code>gpt-audio</code> persona voices), <strong>Anthropic Claude</strong>, and <strong>Baseten CLI</strong> browser login.</li>
+              <li><strong>Best-of-Both-Worlds Default</strong> — judge live buzz-ins at sub-second speed locally while automatically using your smartest configured cloud model (Claude, GPT-6.3 Astra, or Gemini 4 Neon) to write 61-clue boards.</li>
+              <li><strong>Google Gemini</strong>, <strong>Sign in with ChatGPT</strong> (Plus/Pro), <strong>OpenAI API</strong> (with <code>gpt-audio</code> voices), <strong>Anthropic Claude</strong>, and <strong>Baseten CLI</strong>.</li>
               <li><strong>ElevenLabs</strong> — studio host voices with free previews plus custom AI-generated Jeopardy SFX &amp; 30s thinking music, lazily cached on disk.</li>
             </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="download-cta">
+      <div class="wrap">
+        <div class="cta-banner">
+          <div class="section-kicker">READY FOR GAME NIGHT?</div>
+          <h2>Download PERIL! for macOS</h2>
+          <p>
+            Apple-notarized Universal app for Apple Silicon and Intel Macs (macOS 14+). Includes 6,106 offline clues, automatic Sparkle updates, and zero subscription fees.
+          </p>
+          <div class="hero-cta-row" style="margin-bottom:0;">
+            <a class="btn-gold btn-gold-lg" href="https://github.com/shawnrushefsky/peril/releases/latest/download/Peril.dmg">
+              Download Peril.dmg (<span data-release-version>v1.0.0</span> &bull; <span data-release-size>28 MB</span>) ↓
+            </a>
+            <a class="btn-glass btn-glass-lg" href="https://github.com/shawnrushefsky/peril" target="_blank" rel="noopener">
+              Star on GitHub ↗
+            </a>
           </div>
         </div>
       </div>
@@ -723,7 +818,9 @@
       <div>
         <strong style="color:#fff;">PERIL!</strong> &mdash; MIT Licensed Open-Source Software. All settings, API keys, boards, and caches stay locally on your Mac.
       </div>
-      <div style="display:flex; gap:18px;">
+      <div style="display:flex; gap:18px; flex-wrap:wrap;">
+        <a href="https://github.com/shawnrushefsky/peril/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="/appcast.xml">Sparkle Appcast</a>
         <a href="https://github.com/shawnrushefsky/peril" target="_blank" rel="noopener">GitHub</a>
         <a href="https://github.com/shawnrushefsky/peril/blob/main/AGENTS.md" target="_blank" rel="noopener">Agent Install Guide</a>
         <a href="https://github.com/shawnrushefsky/peril/issues" target="_blank" rel="noopener">Issues</a>

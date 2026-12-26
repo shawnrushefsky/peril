@@ -1,0 +1,213 @@
+name: Release macOS App
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Semantic version (e.g. 1.0.1, without leading v)"
+        required: true
+        type: string
+      build_number:
+        description: "Monotonically increasing CFBundleVersion integer (e.g. 2)"
+        required: true
+        type: string
+      release_notes:
+        description: "Optional release notes (bullet list; leave blank for auto-generated GitHub notes)"
+        required: false
+        default: ""
+        type: string
+      deploy_website:
+        description: "Update appcast.xml & index.html, commit to main, and deploy whatisperil.tv"
+        required: false
+        default: true
+        type: boolean
+      skip_tests:
+        description: "Skip swift test before building"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build, Sign, Notarize & Publish v${{ inputs.version }}
+    runs-on: macos-15
+    timeout-minutes: 60
+
+    env:
+      APP_VERSION: ${{ inputs.version }}
+      APP_BUILD: ${{ inputs.build_number }}
+      KEYCHAIN_NAME: peril-build.keychain-db
+      NOTARY_PROFILE: peril-notary
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate release inputs & secrets
+        run: |
+          set -euo pipefail
+          if [[ ! "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.]+)?$ ]]; then
+            echo "Error: version '$APP_VERSION' must look like 1.0.1 (no leading v)." >&2
+            exit 1
+          fi
+          if [[ ! "$APP_BUILD" =~ ^[0-9]+$ ]]; then
+            echo "Error: build_number '$APP_BUILD' must be a positive integer." >&2
+            exit 1
+          fi
+          for secret_name in \
+            DEVELOPER_ID_CERT_BASE64 \
+            DEVELOPER_ID_CERT_PASSWORD \
+            APPLE_ID \
+            APPLE_TEAM_ID \
+            APPLE_APP_SPECIFIC_PASSWORD \
+            SPARKLE_PRIVATE_ED_KEY
+          do
+            if [[ -z "${!secret_name:-}" ]]; then
+              echo "Error: Missing required repository secret: $secret_name" >&2
+              exit 1
+            fi
+          done
+        env:
+          DEVELOPER_ID_CERT_BASE64: ${{ secrets.DEVELOPER_ID_CERT_BASE64 }}
+          DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
+
+      - name: Run unit tests
+        if: ${{ !inputs.skip_tests }}
+        run: swift test --disable-keychain
+
+      - name: Configure temporary signing keychain & notarytool profile
+        env:
+          DEVELOPER_ID_CERT_BASE64: ${{ secrets.DEVELOPER_ID_CERT_BASE64 }}
+          DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="$RUNNER_TEMP/$KEYCHAIN_NAME"
+          KEYCHAIN_PASS="$(uuidgen)"
+          echo "KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+          # Prepend our temp keychain to the user search list
+          EXISTING_KEYCHAINS=$(security list-keychains -d user | sed 's/"//g' | tr '\n' ' ')
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $EXISTING_KEYCHAINS
+          security default-keychain -d user -s "$KEYCHAIN_PATH"
+
+          # Install Apple's official Developer ID G2 intermediate certificate
+          curl -fsSL https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer -o "$RUNNER_TEMP/DeveloperIDG2CA.cer"
+          security import "$RUNNER_TEMP/DeveloperIDG2CA.cer" -k "$KEYCHAIN_PATH" -A
+
+          # Import Developer ID Application .p12 certificate + private key
+          CERT_P12="$RUNNER_TEMP/developer-id.p12"
+          printf '%s' "$DEVELOPER_ID_CERT_BASE64" | base64 --decode > "$CERT_P12"
+          security import "$CERT_P12" \
+            -k "$KEYCHAIN_PATH" \
+            -P "$DEVELOPER_ID_CERT_PASSWORD" \
+            -T /usr/bin/codesign \
+            -T /usr/bin/security
+          rm -f "$CERT_P12"
+
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security find-identity -v -p codesigning "$KEYCHAIN_PATH"
+
+          # Store Apple notarization credentials in our temp keychain
+          xcrun notarytool store-credentials "$NOTARY_PROFILE" \
+            --keychain "$KEYCHAIN_PATH" \
+            --apple-id "$APPLE_ID" \
+            --team-id "$APPLE_TEAM_ID" \
+            --password "$APPLE_APP_SPECIFIC_PASSWORD"
+
+      - name: Build, sign, notarize, and staple Universal Peril.dmg
+        env:
+          SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
+        run: |
+          set -euo pipefail
+          chmod +x scripts/build-app.sh scripts/release-dmg.sh
+          ./scripts/release-dmg.sh --universal
+
+          # Export Sparkle EdDSA signature and byte size to step outputs
+          test -f dist/sparkle-signature.env
+          cat dist/sparkle-signature.env >> "$GITHUB_ENV"
+
+      - name: Upload Peril.dmg workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Peril-v${{ inputs.version }}-macOS-Universal
+          path: dist/Peril.dmg
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          TAG="v${APP_VERSION}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists — uploading updated Peril.dmg (--clobber)..."
+            gh release upload "$TAG" dist/Peril.dmg --clobber
+          elif [[ -n "$RELEASE_NOTES" ]]; then
+            gh release create "$TAG" dist/Peril.dmg \
+              --title "PERIL! ${TAG}" \
+              --notes "$RELEASE_NOTES"
+          else
+            gh release create "$TAG" dist/Peril.dmg \
+              --title "PERIL! ${TAG}" \
+              --generate-notes
+          fi
+
+      - name: Update appcast.xml & website download metadata
+        if: ${{ inputs.deploy_website }}
+        env:
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          DMG_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/v${APP_VERSION}/Peril.dmg"
+          python3 scripts/update-release-site.py \
+            --version "$APP_VERSION" \
+            --build "$APP_BUILD" \
+            --dmg-url "$DMG_URL" \
+            --length "$SPARKLE_DMG_LENGTH" \
+            --ed-signature "$SPARKLE_ED_SIGNATURE" \
+            --release-notes "$RELEASE_NOTES"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add site/public/appcast.xml site/public/index.html
+          if ! git diff --cached --quiet; then
+            git commit -m "Release v${APP_VERSION}: update Sparkle appcast & website download"
+            git push origin HEAD:main
+          fi
+
+      - name: Deploy whatisperil.tv via Cloudflare Wrangler
+        if: ${{ inputs.deploy_website }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [[ -z "${CLOUDFLARE_API_TOKEN:-}" ]]; then
+            echo "CLOUDFLARE_API_TOKEN secret is not set — skipping automatic Cloudflare deploy."
+            echo "Run 'wrangler deploy --config site/wrangler.jsonc' locally or add CLOUDFLARE_API_TOKEN to repo secrets."
+            exit 0
+          fi
+          npx --yes wrangler@4 deploy --config site/wrangler.jsonc
+
+      - name: Clean up temporary signing keychain
+        if: always()
+        run: |
+          if [[ -n "${KEYCHAIN_PATH:-}" && -f "$KEYCHAIN_PATH" ]]; then
+            security delete-keychain "$KEYCHAIN_PATH" || true
+          fi

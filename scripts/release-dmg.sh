@@ -51,9 +51,20 @@ for arg in "$@"; do
   esac
 done
 
+KEYCHAIN_ARGS=()
+NOTARY_KEYCHAIN_ARGS=()
+if [[ -n "${KEYCHAIN_PATH:-}" ]]; then
+  KEYCHAIN_ARGS=(--keychain "$KEYCHAIN_PATH")
+  NOTARY_KEYCHAIN_ARGS=(--keychain "$KEYCHAIN_PATH")
+fi
+
 # Auto-detect Developer ID Application identity if not explicitly set
 if [[ -z "${DEVELOPER_ID:-}" ]]; then
-  DEVELOPER_ID="$(security find-identity -v -p codesigning | grep "Developer ID Application:" | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/' || true)"
+  if [[ -n "${KEYCHAIN_PATH:-}" ]]; then
+    DEVELOPER_ID="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | grep "Developer ID Application:" | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/' || true)"
+  else
+    DEVELOPER_ID="$(security find-identity -v -p codesigning | grep "Developer ID Application:" | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/' || true)"
+  fi
 fi
 
 if [[ -z "${DEVELOPER_ID:-}" ]]; then
@@ -101,27 +112,28 @@ SPK_FW="$APP_DIR/Contents/Frameworks/Sparkle.framework"
 if [[ -d "$SPK_FW" ]]; then
   SPK="$SPK_FW/Versions/B"
   if [[ -d "$SPK/XPCServices/Installer.xpc" ]]; then
-    codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID" "$SPK/XPCServices/Installer.xpc"
+    codesign --force --options runtime --timestamp ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$DEVELOPER_ID" "$SPK/XPCServices/Installer.xpc"
   fi
   if [[ -d "$SPK/XPCServices/Downloader.xpc" ]]; then
-    codesign --force --options runtime --timestamp --preserve-metadata=entitlements --sign "$DEVELOPER_ID" "$SPK/XPCServices/Downloader.xpc"
+    codesign --force --options runtime --timestamp --preserve-metadata=entitlements ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$DEVELOPER_ID" "$SPK/XPCServices/Downloader.xpc"
   fi
   if [[ -d "$SPK/Updater.app" ]]; then
-    codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID" "$SPK/Updater.app"
+    codesign --force --options runtime --timestamp ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$DEVELOPER_ID" "$SPK/Updater.app"
   fi
   if [[ -f "$SPK/Autoupdate" ]]; then
-    codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID" "$SPK/Autoupdate"
+    codesign --force --options runtime --timestamp ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$DEVELOPER_ID" "$SPK/Autoupdate"
   fi
-  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID" "$SPK_FW"
+  codesign --force --options runtime --timestamp ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$DEVELOPER_ID" "$SPK_FW"
 fi
 
 WEBRTC_FW="$APP_DIR/Contents/Frameworks/WebRTC.framework"
 if [[ -d "$WEBRTC_FW" ]]; then
-  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID" "$WEBRTC_FW"
+  codesign --force --options runtime --timestamp ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$DEVELOPER_ID" "$WEBRTC_FW"
 fi
 
 codesign --force --options runtime --timestamp \
   --entitlements "$ENTITLEMENTS" \
+  ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} \
   --sign "$DEVELOPER_ID" \
   "$APP_DIR"
 
@@ -144,11 +156,11 @@ hdiutil create \
 rm -rf "$STAGE_DIR"
 
 echo "==> Signing $DMG_PATH..."
-codesign --force --timestamp --sign "$DEVELOPER_ID" "$DMG_PATH"
+codesign --force --timestamp ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$DEVELOPER_ID" "$DMG_PATH"
 
 if [[ "$SKIP_NOTARY" == false ]]; then
   echo "==> Submitting $DMG_PATH to Apple notarization service (profile: $NOTARY_PROFILE)..."
-  xcrun notarytool submit "$DMG_PATH" --keychain-profile "$NOTARY_PROFILE" --wait
+  xcrun notarytool submit "$DMG_PATH" --keychain-profile "$NOTARY_PROFILE" ${NOTARY_KEYCHAIN_ARGS[@]+"${NOTARY_KEYCHAIN_ARGS[@]}"} --wait
 
   echo "==> Stapling notarization ticket to $DMG_PATH and $APP_DIR..."
   xcrun stapler staple "$DMG_PATH"
@@ -166,7 +178,20 @@ fi
 SIGN_UPDATE="$(find "$ROOT_DIR/.build/artifacts" -type f -path "*/bin/sign_update" 2>/dev/null | head -n 1 || true)"
 if [[ -n "$SIGN_UPDATE" && -x "$SIGN_UPDATE" ]]; then
   echo "==> Sparkle EdDSA signature for site/public/appcast.xml:"
-  "$SIGN_UPDATE" "$DMG_PATH" || true
+  DMG_LENGTH="$(stat -f%z "$DMG_PATH")"
+  ED_SIG=""
+  if [[ -n "${SPARKLE_PRIVATE_ED_KEY:-}" ]]; then
+    ED_SIG="$(printf '%s' "$SPARKLE_PRIVATE_ED_KEY" | "$SIGN_UPDATE" --ed-key-file - -p "$DMG_PATH")"
+  else
+    ED_SIG="$("$SIGN_UPDATE" -p "$DMG_PATH" || true)"
+  fi
+  if [[ -n "$ED_SIG" ]]; then
+    echo "sparkle:edSignature=\"${ED_SIG}\" length=\"${DMG_LENGTH}\""
+    cat > "$DIST_DIR/sparkle-signature.env" << EOF
+SPARKLE_ED_SIGNATURE=${ED_SIG}
+SPARKLE_DMG_LENGTH=${DMG_LENGTH}
+EOF
+  fi
 fi
 
 echo ""
