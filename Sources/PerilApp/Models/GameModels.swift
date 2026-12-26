@@ -771,6 +771,19 @@ public enum LLMProviderKind: String, Codable, CaseIterable, Sendable, Identifiab
         case .gemini: return "gemini-helium"
         case .openai: return "gpt-6-luna"
         case .anthropic: return "claude-sonnet-5-6"
+        case .ollama: return LocalModelRecommender.recommendedFastJudge(for: .ollama).modelId
+        case .lmStudio: return LocalModelRecommender.recommendedFastJudge(for: .lmStudio).modelId
+        case .custom: return "meta-llama/Llama-3.3-70B-Instruct"
+        }
+    }
+
+    /// Frontier / smarter model default used specifically for writing 61-clue trivia boards,
+    /// while `defaultModel` prioritizes low-latency live judging & voice parsing.
+    public var defaultBoardWriterModel: String {
+        switch self {
+        case .gemini: return "gemini-4-neon"
+        case .openai: return "gpt-6.3-astra"
+        case .anthropic: return "claude-sonnet-5-6"
         case .ollama: return LocalModelRecommender.recommendedDefault(for: .ollama).modelId
         case .lmStudio: return LocalModelRecommender.recommendedDefault(for: .lmStudio).modelId
         case .custom: return "meta-llama/Llama-3.3-70B-Instruct"
@@ -809,6 +822,22 @@ public enum LLMProviderKind: String, Codable, CaseIterable, Sendable, Identifiab
     }
 }
 
+public enum BoardWriterModelMode: String, Codable, CaseIterable, Sendable, Identifiable {
+    case smartAuto = "smart_auto"
+    case sameAsJudge = "same_as_judge"
+    case custom = "custom"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .smartAuto: return "Auto (Smartest)"
+        case .sameAsJudge: return "Same as Judge"
+        case .custom: return "Custom"
+        }
+    }
+}
+
 public struct LocalModelRecommendation: Sendable, Equatable {
     public let modelId: String
     public let memoryGB: Int
@@ -821,6 +850,34 @@ public struct LocalModelRecommendation: Sendable, Equatable {
 public enum LocalModelRecommender {
     public static var currentMacMemoryGB: Int {
         max(8, Int(round(Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824.0)))
+    }
+
+    /// Fast local model recommendation tuned for <1s live answer judging, voice parsing & host banter.
+    /// Prefers MoE (3B active params) on 48GB+ Macs, 9B on 16–32GB Macs, and 4B on <16GB Macs.
+    public static func recommendedFastJudge(
+        for provider: LLMProviderKind,
+        memoryGB: Int = LocalModelRecommender.currentMacMemoryGB
+    ) -> LocalModelRecommendation {
+        let isLMStudio = (provider == .lmStudio)
+        if memoryGB >= 48 {
+            return LocalModelRecommendation(
+                modelId: isLMStudio ? "qwen/qwen4-35b-a3b" : "qwen4:35b-a3b",
+                memoryGB: memoryGB,
+                note: "\(memoryGB) GB RAM detected — Qwen 4 35B-A3B MoE activates only 3B params per token (ultra-fast judging + smart!)."
+            )
+        } else if memoryGB >= 16 {
+            return LocalModelRecommendation(
+                modelId: isLMStudio ? "qwen/qwen3.5-9b" : "qwen3.5:9b",
+                memoryGB: memoryGB,
+                note: "\(memoryGB) GB RAM detected — Qwen 3.5 9B (~6 GB) gives snappy <1s live judging & banter."
+            )
+        } else {
+            return LocalModelRecommendation(
+                modelId: isLMStudio ? "qwen/qwen3.5-4b" : "qwen3.5:4b",
+                memoryGB: memoryGB,
+                note: "\(memoryGB) GB RAM detected — Qwen 3.5 4B (~3 GB) gives ultra-fast local judging."
+            )
+        }
     }
 
     public static func recommendedDefault(

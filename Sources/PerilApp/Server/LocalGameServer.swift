@@ -862,7 +862,7 @@ public final class LocalGameServer: ObservableObject {
             error: error,
             boards: summaries,
             selectedBoardId: engine.selectedBoard.id,
-            hasConfiguredLLM: settings.hasConfiguredLLM,
+            hasConfiguredLLM: settings.hasConfiguredBoardWriterLLM,
             boardGenRunning: hostBoardGenRunning,
             boardGenStatus: hostBoardGenStatus,
             boardGenTranscript: hostBoardGenTranscript,
@@ -950,7 +950,7 @@ public final class LocalGameServer: ObservableObject {
         broadcastHostBoardsState()
 
         let sttCfg = engine.currentSTTConfig()
-        let llmCfg: LLMConfig? = settings.hasConfiguredLLM ? settings.makeActiveLLMConfig() : nil
+        let llmCfg: LLMConfig? = settings.makeBoardWriterLLMConfig()
         let generator = self.boardGenerator
 
         hostBoardGenTask = Task { @MainActor [weak self] in

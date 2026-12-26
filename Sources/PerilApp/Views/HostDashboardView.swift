@@ -634,6 +634,11 @@ public struct HostDashboardView: View {
                             ok: settings.hasConfiguredLLM
                         )
                         statusRow(
+                            title: "Clue Writer",
+                            value: settings.hasConfiguredBoardWriterLLM ? settings.activeBoardWriterDisplayLabel : "Offline Bank",
+                            ok: settings.hasConfiguredBoardWriterLLM
+                        )
+                        statusRow(
                             title: "Voice STT",
                             value: {
                                 if settings.fastJudgingEnabled && settings.makeActiveLLMConfig().supportsDirectAudioJudging {

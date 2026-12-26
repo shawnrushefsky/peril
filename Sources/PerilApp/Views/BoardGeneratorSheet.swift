@@ -165,7 +165,18 @@ public struct BoardGeneratorSheet: View {
 
             // Generation Mode Selector
             VStack(alignment: .leading, spacing: 6) {
-                Text("Board Sourcing Mode").font(.headline)
+                HStack {
+                    Text("Board Sourcing Mode").font(.headline)
+                    Spacer()
+                    if mode != .bankOnly && settings.hasConfiguredBoardWriterLLM {
+                        Label("Writer: \(settings.activeBoardWriterDisplayLabel)", systemImage: "sparkles")
+                            .font(.caption2.bold())
+                            .foregroundStyle(StudioPalette.emerald)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(StudioPalette.emerald.opacity(0.14), in: Capsule())
+                    }
+                }
                 Picker("Mode", selection: $mode) {
                     ForEach(BoardGenerationMode.allCases) { m in
                         Text(m.displayName).tag(m)
@@ -177,11 +188,11 @@ public struct BoardGeneratorSheet: View {
                     .foregroundStyle(.secondary)
             }
 
-            if mode != .bankOnly && !settings.hasConfiguredLLM {
+            if mode != .bankOnly && !settings.hasConfiguredBoardWriterLLM {
                 HStack(spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(.yellow)
-                    Text("No \(settings.activeLLMDisplayLabel) credentials configured — switch to \"Verified Bank Only\" to curate offline, or configure an LLM (or Sign in with ChatGPT) in Settings.")
+                    Text("No Board Writer LLM credentials configured — switch to \"Verified Bank Only\" to curate offline, or configure an LLM (or Sign in with ChatGPT) in Settings.")
                         .font(.caption)
                 }
                 .padding(10)
@@ -309,7 +320,7 @@ public struct BoardGeneratorSheet: View {
                         )
                     }
                     .buttonStyle(StudioGoldButtonStyle())
-                    .disabled(isGenerating || (mode != .bankOnly && !settings.hasConfiguredLLM))
+                    .disabled(isGenerating || (mode != .bankOnly && !settings.hasConfiguredBoardWriterLLM))
                 }
             }
             .padding(22)
@@ -394,7 +405,7 @@ public struct BoardGeneratorSheet: View {
                         trulyRandom = false
                         theme = parsed.theme
                     }
-                    if mode != .bankOnly && !settings.hasConfiguredLLM {
+                    if mode != .bankOnly && !settings.hasConfiguredBoardWriterLLM {
                         mode = .bankOnly
                     }
                     voiceStatusText = "🎙️ Heard: \"\(parsed.rawTranscript)\""
@@ -419,7 +430,7 @@ public struct BoardGeneratorSheet: View {
             ? "Planning \(seriesGameCount)-game story arc & selecting clues..."
             : "Selecting top matching pre-validated clues..."
 
-        let cfg: LLMConfig? = settings.hasConfiguredLLM ? settings.makeActiveLLMConfig() : nil
+        let cfg: LLMConfig? = settings.makeBoardWriterLLMConfig()
         let topic = trulyRandom ? "" : theme
         let isRandom = trulyRandom
         let diff = difficulty

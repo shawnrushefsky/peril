@@ -352,8 +352,12 @@ public struct SettingsView: View {
 
     private var aiJudgeTab: some View {
         Form {
-            Section("Answer Judging & Board Generation LLM") {
-                Picker("Active LLM Provider", selection: $settings.llmProvider) {
+            Section("Live Answer Judge & Host Banter (Fast Model)") {
+                Text("Runs live on every buzz-in and voice pick — a fast local model (Ollama / LM Studio) or fast cloud model keeps gameplay responsive.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Picker("Live Judge Provider", selection: $settings.llmProvider) {
                     ForEach(LLMProviderKind.allCases) { p in
                         Text(p.shortLabel).tag(p)
                     }
@@ -496,24 +500,24 @@ public struct SettingsView: View {
                     }
                     modelFieldRow(binding: $settings.anthropicModel, label: "Anthropic Model")
                 } else if settings.llmProvider == .ollama {
-                    let rec = LocalModelRecommender.recommendedDefault(for: .ollama)
+                    let rec = LocalModelRecommender.recommendedFastJudge(for: .ollama)
                     localProviderControls(
                         provider: .ollama,
                         urlBinding: $settings.ollamaBaseURL,
                         modelBinding: $settings.ollamaModel,
                         defaultURL: "http://127.0.0.1:11434",
                         recommendation: rec,
-                        setupHint: "Runs 100% locally with zero API key. Launch Ollama (or run `ollama pull \(rec.modelId)`), then click Scan Models to pick any installed model."
+                        setupHint: "Runs 100% locally with zero API key for fast live judging. Launch Ollama (or run `ollama pull \(rec.modelId)`), then click Scan Models."
                     )
                 } else if settings.llmProvider == .lmStudio {
-                    let rec = LocalModelRecommender.recommendedDefault(for: .lmStudio)
+                    let rec = LocalModelRecommender.recommendedFastJudge(for: .lmStudio)
                     localProviderControls(
                         provider: .lmStudio,
                         urlBinding: $settings.lmStudioBaseURL,
                         modelBinding: $settings.lmStudioModel,
                         defaultURL: "http://127.0.0.1:1234/v1",
                         recommendation: rec,
-                        setupHint: "Runs 100% locally with zero API key. Open LM Studio → Developer tab → load a Qwen or any GGUF/MLX model → Start Server, then click Scan Models."
+                        setupHint: "Runs 100% locally with zero API key for fast live judging. Open LM Studio → Developer tab → load a fast Qwen/MLX model → Start Server."
                     )
                 } else {
                     basetenCLIControls
@@ -641,6 +645,83 @@ public struct SettingsView: View {
                         .foregroundStyle(llmStatus.hasPrefix("Connected") || llmStatus.hasPrefix("Loaded") ? Color.green : Color.orange)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            Section("Board & Clue Writer (Smart Model)") {
+                Picker("Clue Writer Mode", selection: $settings.boardWriterMode) {
+                    ForEach(BoardWriterModelMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                HStack(spacing: 8) {
+                    Image(systemName: "sparkles")
+                        .foregroundStyle(settings.hasConfiguredBoardWriterLLM ? Color.green : Color.secondary)
+                    Text("Active Clue Writer: \(settings.activeBoardWriterDisplayLabel)")
+                        .font(.callout.bold())
+                    Spacer()
+                }
+
+                if settings.boardWriterMode == .smartAuto {
+                    Text("Automatically uses your smartest configured cloud model (e.g. Claude, GPT-6.3 Astra, or Gemini 4 Neon) for writing 61-clue boards—even while your Live Judge runs on a fast local model!")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if settings.boardWriterMode == .custom {
+                    Picker("Clue Writer Provider", selection: $settings.boardWriterProvider) {
+                        ForEach(LLMProviderKind.allCases) { p in
+                            Text(p.displayName).tag(p)
+                        }
+                    }
+                    TextField(
+                        "Clue Writer Model (blank = \(settings.boardWriterProvider.defaultBoardWriterModel))",
+                        text: $settings.boardWriterModel
+                    )
+                    HStack(spacing: 6) {
+                        Text("Smart Presets:").font(.caption).foregroundStyle(.secondary)
+                        Button("Gemini 4 Neon") {
+                            settings.boardWriterProvider = .gemini
+                            settings.boardWriterModel = "gemini-4-neon"
+                        }
+                        Button("GPT-6.3 Astra") {
+                            settings.boardWriterProvider = .openai
+                            settings.boardWriterModel = "gpt-6.3-astra"
+                        }
+                        Button("Claude Sonnet") {
+                            settings.boardWriterProvider = .anthropic
+                            settings.boardWriterModel = "claude-sonnet-5-6"
+                        }
+                        Button("Qwen 4 35B") {
+                            settings.boardWriterProvider = .ollama
+                            settings.boardWriterModel = "qwen4:35b-a3b"
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    if !settings.isProviderConfigured(settings.boardWriterProvider) {
+                        Text("⚠️ \(settings.boardWriterProvider.displayName) isn't configured yet — enter its key/sign-in in the section above.")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                }
+
+                if let writerWarning = settings.smallModelBoardWarning {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                            .font(.caption)
+                            .padding(.top, 1)
+                        Text(writerWarning)
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
                 }
             }
 
@@ -820,19 +901,35 @@ public struct SettingsView: View {
         }
 
         if let boardWarning = LocalModelRecommender.boardGenerationWarning(provider: provider, modelId: requestedModel) {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
-                    .font(.caption)
-                    .padding(.top, 1)
-                Text(boardWarning)
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
+            if settings.smallModelBoardWarning == nil {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "bolt.circle.fill")
+                        .foregroundStyle(.green)
+                        .font(.caption)
+                        .padding(.top, 1)
+                    Text("Great for fast live judging — Peril will automatically use \(settings.activeBoardWriterDisplayLabel) to write boards.")
+                        .font(.caption)
+                        .foregroundStyle(.green)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.green.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+            } else {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                        .font(.caption)
+                        .padding(.top, 1)
+                    Text(boardWarning)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
             }
-            .padding(8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
         }
 
         Text(setupHint + " Tip: If a model isn't installed yet, click Download (or Test Active LLM) and Peril will pull it automatically.")

@@ -2886,4 +2886,74 @@ final class PerilEngineTests: XCTestCase {
 
         XCTAssertTrue(WebAssets.hostRemoteHTML().contains("boardGenModelWarning"))
     }
+
+    @MainActor
+    func testSmartBoardWriterVsFastLocalJudgeResolution() {
+        // 1. Hardware-aware fast local judge recommendations prioritize low-latency models
+        XCTAssertEqual(LocalModelRecommender.recommendedFastJudge(for: .ollama, memoryGB: 64).modelId, "qwen4:35b-a3b")
+        XCTAssertEqual(LocalModelRecommender.recommendedFastJudge(for: .lmStudio, memoryGB: 48).modelId, "qwen/qwen4-35b-a3b")
+        XCTAssertEqual(LocalModelRecommender.recommendedFastJudge(for: .ollama, memoryGB: 24).modelId, "qwen3.5:9b")
+        XCTAssertEqual(LocalModelRecommender.recommendedFastJudge(for: .ollama, memoryGB: 16).modelId, "qwen3.5:9b")
+        XCTAssertEqual(LocalModelRecommender.recommendedFastJudge(for: .ollama, memoryGB: 8).modelId, "qwen3.5:4b")
+
+        // 2. Fast local judge (Ollama qwen3.5:4b) + configured cloud key -> Smart Auto writes boards with Claude, judges locally, zero warning!
+        let settings = SettingsStore(persistToDisk: false)
+        settings.geminiAPIKey = ""
+        settings.openAIAPIKey = ""
+        settings.chatGPTOAuthSession = nil
+        settings.anthropicAPIKey = ""
+        settings.customLLMAPIKey = ""
+        settings.useBasetenCLI = false
+
+        settings.llmProvider = .ollama
+        settings.ollamaModel = "qwen3.5:4b"
+        settings.boardWriterMode = .smartAuto
+        settings.anthropicAPIKey = "sk-ant-test-key"
+
+        let judgeCfg = settings.makeActiveLLMConfig()
+        XCTAssertEqual(judgeCfg.provider, .ollama)
+        XCTAssertEqual(judgeCfg.model, "qwen3.5:4b")
+
+        let writerCfg = settings.makeBoardWriterLLMConfig()
+        XCTAssertEqual(writerCfg?.provider, .anthropic)
+        XCTAssertEqual(writerCfg?.model, LLMProviderKind.anthropic.defaultBoardWriterModel)
+        XCTAssertNil(settings.smallModelBoardWarning, "Smart cloud writer clears small-local-judge warning")
+
+        // 3. Fast cloud judge defaults (gemini-helium / gpt-6-luna) automatically upgrade to frontier models for writing boards
+        settings.anthropicAPIKey = ""
+        settings.llmProvider = .gemini
+        settings.geminiAPIKey = "AIza-test-key"
+        settings.geminiModel = "gemini-helium"
+        XCTAssertEqual(settings.makeActiveLLMConfig().model, "gemini-helium")
+        XCTAssertEqual(settings.makeBoardWriterLLMConfig()?.model, "gemini-4-neon")
+
+        settings.llmProvider = .openai
+        settings.openAIAuthMode = .apiKey
+        settings.openAIAPIKey = "sk-openai-test"
+        settings.openAIModel = "gpt-6-luna"
+        XCTAssertEqual(settings.makeActiveLLMConfig().model, "gpt-6-luna")
+        XCTAssertEqual(settings.makeBoardWriterLLMConfig()?.model, "gpt-6.3-astra")
+
+        // 4. 100% local setup with no cloud keys falls back to local model and surfaces small-model warning
+        settings.geminiAPIKey = ""
+        settings.openAIAPIKey = ""
+        settings.llmProvider = .ollama
+        settings.ollamaModel = "qwen3.5:4b"
+        XCTAssertEqual(settings.makeBoardWriterLLMConfig()?.provider, .ollama)
+        XCTAssertEqual(settings.makeBoardWriterLLMConfig()?.model, "qwen3.5:4b")
+        XCTAssertNotNil(settings.smallModelBoardWarning)
+
+        // 5. Explicit .sameAsJudge and .custom modes override .smartAuto
+        settings.geminiAPIKey = "AIza-test-key"
+        settings.boardWriterMode = .sameAsJudge
+        XCTAssertEqual(settings.makeBoardWriterLLMConfig()?.provider, .ollama)
+        XCTAssertNotNil(settings.smallModelBoardWarning)
+
+        settings.boardWriterMode = .custom
+        settings.boardWriterProvider = .gemini
+        settings.boardWriterModel = "gemini-4-carbon"
+        XCTAssertEqual(settings.makeBoardWriterLLMConfig()?.provider, .gemini)
+        XCTAssertEqual(settings.makeBoardWriterLLMConfig()?.model, "gemini-4-carbon")
+        XCTAssertNil(settings.smallModelBoardWarning)
+    }
 }

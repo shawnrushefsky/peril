@@ -21,6 +21,9 @@ private struct PersistedSettings: Codable {
     var customLLMModel: String?
     var customLLMAuthStyle: String?
     var useBasetenCLI: Bool?
+    var boardWriterMode: String?
+    var boardWriterProvider: String?
+    var boardWriterModel: String?
 
     var sttProvider: String?
     var openAISTTModel: String?
@@ -97,6 +100,9 @@ public final class SettingsStore: ObservableObject {
     @Published public var customLLMModel: String { didSet { save() } }
     @Published public var customLLMAuthStyle: CustomAuthHeaderStyle { didSet { save() } }
     @Published public var useBasetenCLI: Bool { didSet { save() } }
+    @Published public var boardWriterMode: BoardWriterModelMode { didSet { save() } }
+    @Published public var boardWriterProvider: LLMProviderKind { didSet { save() } }
+    @Published public var boardWriterModel: String { didSet { save() } }
     @Published public var trussRCImportedProfile: String? = nil
 
     // MARK: - STT Settings
@@ -186,7 +192,15 @@ public final class SettingsStore: ObservableObject {
             return fallback
         }
 
-        self.llmProvider = LLMProviderKind(rawValue: str(disk?.llmProvider, "peril.llmProvider", "")) ?? .gemini
+        if let savedProvider = LLMProviderKind(rawValue: str(disk?.llmProvider, "peril.llmProvider", "")) {
+            self.llmProvider = savedProvider
+        } else if persistToDisk, let detectedLocal = Self.detectInstalledLocalJudgeProvider() {
+            // Default fresh installs to a fast local judge when Ollama or LM Studio is already installed,
+            // while Board & Clue Writer (.smartAuto) automatically uses any configured smart cloud model!
+            self.llmProvider = detectedLocal
+        } else {
+            self.llmProvider = .gemini
+        }
         self.geminiAPIKey = str(disk?.geminiAPIKey, "peril.geminiAPIKey", env["GEMINI_API_KEY"] ?? "")
         let loadedGeminiModel = str(disk?.geminiModel, "peril.geminiModel", LLMProviderKind.gemini.defaultModel)
         self.geminiModel = (loadedGeminiModel == "gemini-2.5-flash") ? LLMProviderKind.gemini.defaultModel : loadedGeminiModel
@@ -239,6 +253,10 @@ public final class SettingsStore: ObservableObject {
                 && loadedCustomURL.lowercased().contains("baseten.co")
                 && BasetenCLIService.findBasetenBinary() != nil
         }
+
+        self.boardWriterMode = BoardWriterModelMode(rawValue: str(disk?.boardWriterMode, "peril.boardWriterMode", "")) ?? .smartAuto
+        self.boardWriterProvider = LLMProviderKind(rawValue: str(disk?.boardWriterProvider, "peril.boardWriterProvider", "")) ?? .gemini
+        self.boardWriterModel = str(disk?.boardWriterModel, "peril.boardWriterModel", "")
 
         self.sttProvider = STTProviderKind(rawValue: str(disk?.sttProvider, "peril.sttProvider", "")) ?? .auto
         self.openAISTTModel = str(disk?.openAISTTModel, "peril.openAISTTModel", "gpt-transcribe")
@@ -370,6 +388,9 @@ public final class SettingsStore: ObservableObject {
             customLLMModel: customLLMModel,
             customLLMAuthStyle: customLLMAuthStyle.rawValue,
             useBasetenCLI: useBasetenCLI,
+            boardWriterMode: boardWriterMode.rawValue,
+            boardWriterProvider: boardWriterProvider.rawValue,
+            boardWriterModel: boardWriterModel,
             sttProvider: sttProvider.rawValue,
             openAISTTModel: openAISTTModel,
             elevenLabsSTTModel: elevenLabsSTTModel,
@@ -460,8 +481,8 @@ public final class SettingsStore: ObservableObject {
         }
     }
 
-    public var hasConfiguredLLM: Bool {
-        switch llmProvider {
+    public func isProviderConfigured(_ provider: LLMProviderKind) -> Bool {
+        switch provider {
         case .ollama:
             return !ollamaBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         case .lmStudio:
@@ -474,39 +495,140 @@ public final class SettingsStore: ObservableObject {
             if url.hasPrefix("http://localhost") || url.hasPrefix("http://127.0.0.1") {
                 return !url.isEmpty
             }
-            return !url.isEmpty && !activeLLMAPIKey.isEmpty
+            return !url.isEmpty && !customLLMAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         case .openai:
             if openAIAuthMode == .chatGPTOAuth {
                 return isSignedInWithChatGPT
             }
             return !openAIAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        case .gemini, .anthropic:
-            return !activeLLMAPIKey.isEmpty
+        case .gemini:
+            return !geminiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .anthropic:
+            return !anthropicAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
+    }
+
+    public var hasConfiguredLLM: Bool {
+        isProviderConfigured(llmProvider)
+    }
+
+    public func makeLLMConfig(for provider: LLMProviderKind, modelOverride: String? = nil) -> LLMConfig {
+        let baseURL: String?
+        let apiKey: String
+        let defaultModelForProvider: String
+        switch provider {
+        case .gemini:
+            baseURL = nil
+            apiKey = geminiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            defaultModelForProvider = geminiModel
+        case .openai:
+            baseURL = nil
+            apiKey = openAIAuthMode == .chatGPTOAuth
+                ? (chatGPTOAuthSession?.accessToken.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+                : openAIAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            defaultModelForProvider = openAIModel
+        case .anthropic:
+            baseURL = nil
+            apiKey = anthropicAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            defaultModelForProvider = anthropicModel
+        case .ollama:
+            baseURL = ollamaBaseURL
+            apiKey = ""
+            defaultModelForProvider = ollamaModel
+        case .lmStudio:
+            baseURL = lmStudioBaseURL
+            apiKey = ""
+            defaultModelForProvider = lmStudioModel
+        case .custom:
+            baseURL = customLLMBaseURL
+            apiKey = customLLMAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            defaultModelForProvider = customLLMModel
+        }
+        let chosenModel: String = {
+            let trimmed = modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? defaultModelForProvider : trimmed
+        }()
+        return LLMConfig(
+            provider: provider,
+            apiKey: apiKey,
+            model: chosenModel,
+            customBaseURL: baseURL,
+            customAuthStyle: provider.isLocal ? .bearer : customLLMAuthStyle,
+            openAIAuthMode: openAIAuthMode,
+            hasRefreshToken: provider == .openai && openAIAuthMode == .chatGPTOAuth && !(chatGPTOAuthSession?.refreshToken.isEmpty ?? true),
+            useBasetenCLI: provider == .custom && useBasetenCLI
+        )
+    }
+
+    /// Resolves the LLM used specifically for writing 61-clue trivia boards & multi-game series.
+    /// Defaults to `.smartAuto`, which picks the smartest configured cloud/frontier model (even when
+    /// your live judge is a fast local Ollama/LM Studio model!) and upgrades fast cloud judge models
+    /// like `gemini-helium` or `gpt-6-luna` to `gemini-4-neon` / `gpt-6.3-astra` for clue writing.
+    public func makeBoardWriterLLMConfig() -> LLMConfig? {
+        switch boardWriterMode {
+        case .sameAsJudge:
+            return hasConfiguredLLM ? makeActiveLLMConfig() : nil
+
+        case .custom:
+            guard isProviderConfigured(boardWriterProvider) else { return nil }
+            let trimmed = boardWriterModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            let targetModel = trimmed.isEmpty ? boardWriterProvider.defaultBoardWriterModel : trimmed
+            return makeLLMConfig(for: boardWriterProvider, modelOverride: targetModel)
+
+        case .smartAuto:
+            // 1. If the active judge is already a configured cloud provider, use it — upgrading fast judge
+            // defaults to that provider's frontier board-writing model automatically.
+            if !llmProvider.isLocal && isProviderConfigured(llmProvider) {
+                let fastJudgeUpgradeSet: Set<String> = ["gemini-helium", "gemini-3.8-flash", "gpt-6-luna"]
+                let currentLower = activeLLMModel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let upgradedModel = fastJudgeUpgradeSet.contains(currentLower)
+                    ? llmProvider.defaultBoardWriterModel
+                    : activeLLMModel
+                return makeLLMConfig(for: llmProvider, modelOverride: upgradedModel)
+            }
+
+            // 2. Active judge is a fast local model (or unconfigured): prefer any configured frontier cloud
+            // provider for writing boards so you get blazing-fast local judging + smart cloud clue writing!
+            let cloudPriority: [LLMProviderKind] = [.anthropic, .openai, .gemini, .custom]
+            for cloud in cloudPriority where isProviderConfigured(cloud) {
+                let targetModel = (cloud == .custom)
+                    ? (customLLMModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? cloud.defaultBoardWriterModel : customLLMModel)
+                    : cloud.defaultBoardWriterModel
+                return makeLLMConfig(for: cloud, modelOverride: targetModel)
+            }
+
+            // 3. 100% local setup (zero cloud credentials): fall back to active local model
+            return hasConfiguredLLM ? makeActiveLLMConfig() : nil
+        }
+    }
+
+    public var hasConfiguredBoardWriterLLM: Bool {
+        makeBoardWriterLLMConfig()?.isConfigured == true
+    }
+
+    public var activeBoardWriterDisplayLabel: String {
+        guard let cfg = makeBoardWriterLLMConfig() else {
+            return "Offline Bank Only"
+        }
+        let providerLabel: String = {
+            if cfg.provider == .openai && openAIAuthMode == .chatGPTOAuth {
+                return "ChatGPT"
+            }
+            if cfg.provider == .custom && cfg.useBasetenCLI {
+                return "Baseten CLI"
+            }
+            return cfg.provider.shortLabel
+        }()
+        return "\(providerLabel) (\(cfg.model))"
     }
 
     public var smallModelBoardWarning: String? {
-        LocalModelRecommender.boardGenerationWarning(provider: llmProvider, modelId: activeLLMModel)
+        guard let writer = makeBoardWriterLLMConfig() else { return nil }
+        return LocalModelRecommender.boardGenerationWarning(provider: writer.provider, modelId: writer.model)
     }
 
     public func makeActiveLLMConfig() -> LLMConfig {
-        let baseURL: String?
-        switch llmProvider {
-        case .ollama: baseURL = ollamaBaseURL
-        case .lmStudio: baseURL = lmStudioBaseURL
-        case .custom: baseURL = customLLMBaseURL
-        default: baseURL = nil
-        }
-        return LLMConfig(
-            provider: llmProvider,
-            apiKey: activeLLMAPIKey,
-            model: activeLLMModel,
-            customBaseURL: baseURL,
-            customAuthStyle: llmProvider.isLocal ? .bearer : customLLMAuthStyle,
-            openAIAuthMode: openAIAuthMode,
-            hasRefreshToken: llmProvider == .openai && openAIAuthMode == .chatGPTOAuth && !(chatGPTOAuthSession?.refreshToken.isEmpty ?? true),
-            useBasetenCLI: llmProvider == .custom && useBasetenCLI
-        )
+        makeLLMConfig(for: llmProvider)
     }
 
     public var activeHostProfile: HostProfile {
@@ -616,6 +738,27 @@ public final class SettingsStore: ObservableObject {
 
     private static func defaultSettingsFileURL() -> URL {
         defaultAppSupportDirectory().appendingPathComponent("settings.json")
+    }
+
+    public static func detectInstalledLocalJudgeProvider() -> LLMProviderKind? {
+        let fm = FileManager.default
+        let ollamaPaths = [
+            "/Applications/Ollama.app",
+            "/usr/local/bin/ollama",
+            "/opt/homebrew/bin/ollama",
+            (NSHomeDirectory() as NSString).appendingPathComponent("Applications/Ollama.app")
+        ]
+        if ollamaPaths.contains(where: { fm.fileExists(atPath: $0) }) {
+            return .ollama
+        }
+        let lmStudioPaths = [
+            "/Applications/LM Studio.app",
+            (NSHomeDirectory() as NSString).appendingPathComponent("Applications/LM Studio.app")
+        ]
+        if lmStudioPaths.contains(where: { fm.fileExists(atPath: $0) }) {
+            return .lmStudio
+        }
+        return nil
     }
 
     public var appSupportDirectory: URL { Self.defaultAppSupportDirectory() }
