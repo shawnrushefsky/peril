@@ -1,0 +1,28 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "peril-play-relay",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "routes": [
+    {
+      "pattern": "play.whatisperil.tv",
+      "custom_domain": true
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "PERIL_ROOMS",
+        "class_name": "PerilRoom"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "PerilRoom"
+      ]
+    }
+  ]
+}

@@ -346,6 +346,8 @@ public struct ClientMessage: Codable, Sendable {
     public let trulyRandom: Bool?
     public let audioBase64: String?
     public let audioMimeType: String?
+    public let reqId: String?
+    public let path: String?
 }
 
 // MARK: - Server -> Client WebSocket Envelope
@@ -367,6 +369,9 @@ public struct ServerEnvelope: Codable, Sendable {
     public let boardGenTranscript: String?
     public let spokenName: String?
     public let heardText: String?
+    public let reqId: String?
+    public let mimeType: String?
+    public let dataBase64: String?
 
     public init(
         type: String,
@@ -384,7 +389,10 @@ public struct ServerEnvelope: Codable, Sendable {
         boardGenStatus: String? = nil,
         boardGenTranscript: String? = nil,
         spokenName: String? = nil,
-        heardText: String? = nil
+        heardText: String? = nil,
+        reqId: String? = nil,
+        mimeType: String? = nil,
+        dataBase64: String? = nil
     ) {
         self.type = type
         self.snapshot = snapshot
@@ -402,5 +410,8 @@ public struct ServerEnvelope: Codable, Sendable {
         self.boardGenTranscript = boardGenTranscript
         self.spokenName = spokenName
         self.heardText = heardText
+        self.reqId = reqId
+        self.mimeType = mimeType
+        self.dataBase64 = dataBase64
     }
 }

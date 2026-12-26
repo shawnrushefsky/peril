@@ -493,10 +493,26 @@ public struct HostDashboardView: View {
                             .buttonStyle(StudioGlassButtonStyle())
                         }
 
-                        if server.tlsEnabled {
+                        if server.hostedRelayConnected {
+                            HStack(spacing: 5) {
+                                Image(systemName: "bolt.shield.fill")
+                                Text(
+                                    server.directLANPeerCount > 0
+                                        ? "Verified HTTPS • ⚡ \(server.directLANPeerCount) Direct LAN"
+                                        : (server.cloudFallbackPeerCount > 0
+                                            ? "Verified HTTPS • ☁️ \(server.cloudFallbackPeerCount) Cloud Relay"
+                                            : "Verified HTTPS • Direct-LAN WebRTC")
+                                )
+                            }
+                            .font(.caption2.bold())
+                            .foregroundStyle(emerald)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 3)
+                            .background(emerald.opacity(0.16), in: Capsule())
+                        } else if server.tlsEnabled {
                             HStack(spacing: 5) {
                                 Image(systemName: "lock.shield.fill")
-                                Text("HTTPS Auto-Mic Ready")
+                                Text("Local HTTPS Auto-Mic Ready")
                             }
                             .font(.caption2.bold())
                             .foregroundStyle(emerald)

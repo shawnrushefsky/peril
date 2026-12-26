@@ -1,10 +1,325 @@
 import Foundation
 
 public enum WebAssets {
+    // MARK: - Shared Hosted HTTPS + Direct-LAN WebRTC Transport Layer
+
+    /// Unified transport injected into Phone Podium, Host Remote, and Browser TV pages.
+    /// - When opened directly on local Wi-Fi (`!window.PERIL_HOSTED`): uses a plain local WebSocket (zero overhead).
+    /// - When opened via `https://play.whatisperil.tv/r/<roomId>`: performs a ~1s WebRTC handshake via Cloudflare,
+    ///   then switches 100% of game traffic (buzzes, mic WAV audio, clue photos) onto a Direct-LAN WebRTC DataChannel
+    ///   and closes the Cloudflare signaling socket (falling back cleanly to Cloudflare relay if AP isolation blocks P2P).
+    public static func hostedTransportScriptTag() -> String {
+        #"""
+        <script>
+        (() => {
+          const CHUNK_LIMIT = 36000;
+          const assetBlobCache = new Map();
+          const pendingAssetReqs = new Map();
+          let activeTransport = null;
+          let assetSeq = 1;
+
+          function encodeFrames(text) {
+            if (!text || text.length <= CHUNK_LIMIT) return [text];
+            const id = Math.random().toString(36).slice(2, 10);
+            const total = Math.ceil(text.length / CHUNK_LIMIT);
+            const out = [];
+            for (let i = 0; i < total; i++) {
+              out.push(JSON.stringify({ __chunk: id, i, n: total, d: text.slice(i * CHUNK_LIMIT, (i + 1) * CHUNK_LIMIT) }));
+            }
+            return out;
+          }
+
+          function createAssembler() {
+            const buffers = new Map();
+            return (raw) => {
+              if (typeof raw !== 'string' || raw.indexOf('"__chunk"') === -1) return raw;
+              let env;
+              try { env = JSON.parse(raw); } catch (_) { return raw; }
+              if (!env || !env.__chunk || !env.n) return raw;
+              let entry = buffers.get(env.__chunk);
+              if (!entry) { entry = { total: env.n, parts: new Array(env.n), count: 0 }; buffers.set(env.__chunk, entry); }
+              if (entry.parts[env.i] === undefined) { entry.parts[env.i] = env.d; entry.count++; }
+              if (entry.count >= entry.total) {
+                buffers.delete(env.__chunk);
+                return entry.parts.join('');
+              }
+              if (buffers.size > 16) buffers.clear();
+              return null;
+            };
+          }
+
+          function handleInternalAssetResponse(raw) {
+            if (typeof raw !== 'string' || raw.indexOf('"asset_response"') === -1) return false;
+            let msg;
+            try { msg = JSON.parse(raw); } catch (_) { return false; }
+            if (!msg || msg.type !== 'asset_response' || !msg.reqId) return false;
+            const waiter = pendingAssetReqs.get(msg.reqId);
+            if (!waiter) return true;
+            pendingAssetReqs.delete(msg.reqId);
+            if (msg.dataBase64 && msg.mimeType) {
+              try {
+                const bin = atob(msg.dataBase64);
+                const bytes = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                const url = URL.createObjectURL(new Blob([bytes], { type: msg.mimeType }));
+                assetBlobCache.set(waiter.path, url);
+                waiter.resolve(url);
+                return true;
+              } catch (_) {}
+            }
+            waiter.resolve('');
+            return true;
+          }
+
+          window.perilCachedAssetURL = (path) => {
+            if (!window.PERIL_HOSTED) return path;
+            return assetBlobCache.get(path) || '';
+          };
+
+          window.perilImgSrcAttr = (path) => {
+            if (!path) return '';
+            if (!window.PERIL_HOSTED) return `src="${String(path).replace(/"/g, '&quot;')}"`;
+            const cached = assetBlobCache.get(path);
+            if (cached) return `src="${cached}"`;
+            return `data-peril-src="${String(path).replace(/"/g, '&quot;')}"`;
+          };
+
+          window.perilFetchAssetURL = (path) => {
+            if (!path) return Promise.resolve('');
+            if (!window.PERIL_HOSTED) return Promise.resolve(path);
+            if (assetBlobCache.has(path)) return Promise.resolve(assetBlobCache.get(path));
+            if (!activeTransport || activeTransport.readyState !== WebSocket.OPEN) return Promise.resolve('');
+            const reqId = 'a' + (assetSeq++);
+            return new Promise((resolve) => {
+              pendingAssetReqs.set(reqId, { path, resolve });
+              setTimeout(() => {
+                if (pendingAssetReqs.has(reqId)) {
+                  pendingAssetReqs.delete(reqId);
+                  resolve('');
+                }
+              }, 8000);
+              activeTransport.send(JSON.stringify({ type: 'fetch_asset', reqId, path }));
+            });
+          };
+
+          window.perilHydrateAssets = (root) => {
+            if (!window.PERIL_HOSTED || !root) return;
+            root.querySelectorAll('img[data-peril-src]').forEach((img) => {
+              const p = img.getAttribute('data-peril-src');
+              if (!p || img.dataset.perilFetching === '1') return;
+              img.dataset.perilFetching = '1';
+              window.perilFetchAssetURL(p).then((blobUrl) => {
+                if (blobUrl && img.isConnected) {
+                  img.src = blobUrl;
+                  img.removeAttribute('data-peril-src');
+                }
+                img.dataset.perilFetching = '0';
+              });
+            });
+          };
+
+          window.createPerilTransport = (localWSURL) => {
+            if (!window.PERIL_HOSTED) {
+              const ws = new WebSocket(localWSURL);
+              ws.transportMode = 'local_ws';
+              activeTransport = ws;
+              return ws;
+            }
+
+            let clientId = '';
+            try {
+              clientId = sessionStorage.getItem('peril_client_id') || '';
+              if (!clientId) {
+                clientId = (crypto.randomUUID ? crypto.randomUUID().replace(/-/g, '') : (Date.now().toString(36) + Math.random().toString(36).slice(2, 10)));
+                sessionStorage.setItem('peril_client_id', clientId);
+              }
+            } catch (_) {
+              clientId = Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+            }
+
+            const assemble = createAssembler();
+            let sigWs = null;
+            let pc = null;
+            let dc = null;
+            let didFireOpen = false;
+            let didFireClose = false;
+            let remoteDescSet = false;
+            let pendingRemoteIce = [];
+
+            const transport = {
+              transportMode: 'connecting',
+              onopen: null,
+              onmessage: null,
+              onclose: null,
+              onTransportChange: null,
+              get readyState() {
+                if (didFireClose) return WebSocket.CLOSED;
+                if (dc && dc.readyState === 'open') return WebSocket.OPEN;
+                if (sigWs && sigWs.readyState === WebSocket.OPEN && didFireOpen) return WebSocket.OPEN;
+                return WebSocket.CONNECTING;
+              },
+              send(text) {
+                if (didFireClose) return;
+                const frames = encodeFrames(String(text));
+                if (dc && dc.readyState === 'open') {
+                  for (const f of frames) { try { dc.send(f); } catch (_) {} }
+                  return;
+                }
+                if (sigWs && sigWs.readyState === WebSocket.OPEN) {
+                  for (const f of frames) {
+                    try { sigWs.send(JSON.stringify({ type: 'relay_to_host', payload: f })); } catch (_) {}
+                  }
+                }
+              },
+              close() {
+                fireClose();
+              }
+            };
+            activeTransport = transport;
+
+            function deliverAppMessage(raw) {
+              const full = assemble(raw);
+              if (full === null) return;
+              if (handleInternalAssetResponse(full)) return;
+              if (transport.onmessage) transport.onmessage({ data: full });
+            }
+
+            function fireClose() {
+              if (didFireClose) return;
+              didFireClose = true;
+              try { if (dc) { dc.onopen = dc.onmessage = dc.onclose = null; dc.close(); } } catch (_) {}
+              try { if (pc) { pc.onicecandidate = pc.oniceconnectionstatechange = null; pc.close(); } } catch (_) {}
+              try { if (sigWs) { sigWs.onopen = sigWs.onmessage = sigWs.onclose = null; sigWs.close(); } } catch (_) {}
+              dc = null; pc = null; sigWs = null;
+              if (transport.onclose) transport.onclose();
+            }
+
+            async function startWebRTC() {
+              if (typeof RTCPeerConnection === 'undefined') return;
+              try {
+                pc = new RTCPeerConnection({
+                  iceServers: [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }]
+                });
+                dc = pc.createDataChannel('peril', { ordered: true });
+                dc.onopen = () => {
+                  if (didFireClose) return;
+                  transport.transportMode = 'webrtc_lan';
+                  try { dc.send(JSON.stringify({ type: 'webrtc_ready' })); } catch (_) {}
+                  if (!didFireOpen) {
+                    didFireOpen = true;
+                    if (transport.onopen) transport.onopen();
+                  }
+                  if (transport.onTransportChange) transport.onTransportChange('webrtc_lan');
+                  // Close Cloudflare signaling WS cleanly so 0 gameplay bytes touch the cloud!
+                  if (sigWs) {
+                    const s = sigWs;
+                    sigWs = null;
+                    s.onclose = null;
+                    try { s.close(1000, 'webrtc_direct'); } catch (_) {}
+                  }
+                };
+                dc.onmessage = (ev) => {
+                  if (typeof ev.data === 'string') deliverAppMessage(ev.data);
+                };
+                dc.onclose = () => {
+                  if (!sigWs || sigWs.readyState !== WebSocket.OPEN) fireClose();
+                };
+                pc.onicecandidate = (ev) => {
+                  if (ev.candidate && sigWs && sigWs.readyState === WebSocket.OPEN) {
+                    try {
+                      sigWs.send(JSON.stringify({
+                        type: 'rtc_ice',
+                        candidate: ev.candidate.candidate,
+                        sdpMid: ev.candidate.sdpMid || '',
+                        sdpMLineIndex: ev.candidate.sdpMLineIndex ?? 0
+                      }));
+                    } catch (_) {}
+                  }
+                };
+                pc.oniceconnectionstatechange = () => {
+                  if (!pc) return;
+                  const st = pc.iceConnectionState;
+                  if ((st === 'failed' || st === 'closed') && (!sigWs || sigWs.readyState !== WebSocket.OPEN)) {
+                    fireClose();
+                  }
+                };
+
+                const offer = await pc.createOffer();
+                await pc.setLocalDescription(offer);
+                if (sigWs && sigWs.readyState === WebSocket.OPEN) {
+                  sigWs.send(JSON.stringify({ type: 'rtc_offer', sdp: offer.sdp }));
+                }
+              } catch (_) {}
+            }
+
+            const sigURL = `${window.PERIL_HOSTED.signalURL}&clientId=${encodeURIComponent(clientId)}`;
+            sigWs = new WebSocket(sigURL);
+            sigWs.onmessage = async (ev) => {
+              let msg;
+              try { msg = JSON.parse(ev.data); } catch (_) { return; }
+              if (msg.type === 'signal_ready') {
+                transport.transportMode = 'cloud_relay';
+                if (!didFireOpen) {
+                  didFireOpen = true;
+                  if (transport.onopen) transport.onopen();
+                }
+                if (transport.onTransportChange) transport.onTransportChange('cloud_relay');
+                startWebRTC();
+                return;
+              }
+              if (msg.type === 'rtc_answer' && pc && msg.sdp) {
+                try {
+                  await pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
+                  remoteDescSet = true;
+                  const queued = pendingRemoteIce.slice();
+                  pendingRemoteIce = [];
+                  for (const c of queued) {
+                    try { await pc.addIceCandidate(c); } catch (_) {}
+                  }
+                } catch (_) {}
+                return;
+              }
+              if (msg.type === 'rtc_ice' && pc && msg.candidate) {
+                const cand = { candidate: msg.candidate, sdpMid: msg.sdpMid || '', sdpMLineIndex: msg.sdpMLineIndex ?? 0 };
+                if (remoteDescSet) {
+                  try { await pc.addIceCandidate(cand); } catch (_) {}
+                } else {
+                  pendingRemoteIce.push(cand);
+                }
+                return;
+              }
+              if (msg.type === 'relay_to_client' && typeof msg.payload === 'string') {
+                deliverAppMessage(msg.payload);
+                return;
+              }
+              if (msg.type === 'room_offline' || msg.type === 'host_disconnected') {
+                fireClose();
+              }
+            };
+            sigWs.onclose = () => {
+              if (dc && dc.readyState === 'open') return;
+              fireClose();
+            };
+            sigWs.onerror = () => {};
+
+            return transport;
+          };
+        })();
+        </script>
+        """#
+    }
+
+    private static func injectHostedTransport(_ html: String) -> String {
+        guard let range = html.range(of: "</head>") else { return html }
+        var out = html
+        out.insert(contentsOf: "\n" + hostedTransportScriptTag() + "\n", at: range.lowerBound)
+        return out
+    }
+
     // MARK: - Mobile Phone Controller PWA (`/`) — 3D Handheld Buzzer & Contestant Lectern
 
     public static func phoneControllerHTML() -> String {
-        #"""
+        let html = #"""
         <!DOCTYPE html>
         <html lang="en">
         <head>
@@ -918,7 +1233,11 @@ public enum WebAssets {
 
           function connectWS() {
             const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-            ws = new WebSocket(`${proto}//${location.host}/ws`);
+            ws = window.createPerilTransport(`${proto}//${location.host}/ws`);
+            ws.onTransportChange = () => {
+              const p = me();
+              if (p) renderHeader(p);
+            };
             ws.onopen = () => {
               if (joined && myName) {
                 send({ type: 'join', playerId: myPlayerId, name: myName, spokenName: mySpokenName || undefined, occupation: myOccupation || undefined, colorHex: myColor, signatureDataURL: mySigDataURL });
@@ -1548,11 +1867,19 @@ public enum WebAssets {
               return;
             }
             const showDelta = scoreDeltaBadge && (Date.now() - scoreDeltaBadge.id) < 1900;
+            const linkPill = window.PERIL_HOSTED
+              ? (ws && ws.transportMode === 'webrtc_lan'
+                  ? `<div class="rank-pill" style="background:rgba(22,214,125,0.18);border-color:rgba(22,214,125,0.55);color:#78F7BA;">⚡ Direct LAN</div>`
+                  : `<div class="rank-pill" style="background:rgba(0,210,255,0.15);border-color:rgba(0,210,255,0.45);color:#A3ECFF;">☁️ Relay</div>`)
+              : '';
             slot.innerHTML = `
               <div class="lectern-header" style="border-top-color:${escapeHtml(player.colorHex || '#FFCC00')}">
                 <div class="lectern-top-row">
                   <div class="logo-sm">PERIL!</div>
-                  <div class="rank-pill">${escapeHtml(rankSummary(player))}</div>
+                  <div style="display:flex;gap:6px;align-items:center;">
+                    <div class="rank-pill">${escapeHtml(rankSummary(player))}</div>
+                    ${linkPill}
+                  </div>
                   <div style="display:flex;gap:6px;">
                     <button class="sfx-toggle" id="autoMicBtn" title="Auto-Enable Mic on Your Turn" style="${autoMicEnabled ? 'border-color:rgba(22,214,125,0.65);color:#78F7BA;' : 'opacity:0.65;'}">${autoMicEnabled ? '🎙️' : '🎙️✕'}</button>
                     <button class="sfx-toggle" id="sfxBtn" title="Phone SFX">${phoneSFXEnabled ? '🔊' : '🔇'}</button>
@@ -1693,6 +2020,7 @@ public enum WebAssets {
               case 'gameOver': renderGameOver(main, player); break;
               default: renderWaitingCard(main, 'PERIL!', state.hostBannerText || '');
             }
+            window.perilHydrateAssets(main);
           }
 
           function renderColorPickerHTML(activeHex, inputId) {
@@ -2152,7 +2480,7 @@ public enum WebAssets {
                     ${speedTag}
                     <div class="clue-preview">
                       <div class="clue-cat">${escapeHtml(ac.categoryTitle || '')} • ${formatMoney(ac.effectiveWager || 0)}</div>
-                      ${ac.mediaKind === 'photo' && ac.mediaURL ? `<img class="clue-photo" src="${escapeHtml(ac.mediaURL)}" alt="Clue photo" onerror="if(!this.dataset.r){this.dataset.r='1';setTimeout(()=>{this.src=this.src.split('?')[0]+'?r='+Date.now();},350);}">` : ''}
+                      ${ac.mediaKind === 'photo' && ac.mediaURL ? `<img class="clue-photo" ${window.perilImgSrcAttr(ac.mediaURL)} alt="Clue photo" onerror="if(!window.PERIL_HOSTED && !this.dataset.r){this.dataset.r='1';setTimeout(()=>{this.src=this.src.split('?')[0]+'?r='+Date.now();},350);}">` : ''}
                       ${ac.mediaKind === 'audio' ? `<div style="margin:6px 0;font-size:12px;font-weight:900;color:${ac.isPlayingClueAudio ? '#78F7BA' : '#FFCC00'};">🎵 ${ac.isPlayingClueAudio ? 'PLAYING MUSICAL CLUE...' : 'MUSICAL CLUE'}</div>` : ''}
                       <div class="clue-text">${escapeHtml(ac.prompt || '')}</div>
                     </div>
@@ -2208,7 +2536,7 @@ public enum WebAssets {
                   <div class="stage-clue-col">
                     <div class="clue-preview">
                       <div class="clue-cat">${escapeHtml(ac.categoryTitle || '')} • ${formatMoney(ac.effectiveWager || 0)}</div>
-                      ${ac.mediaKind === 'photo' && ac.mediaURL ? `<img class="clue-photo" src="${escapeHtml(ac.mediaURL)}" alt="Clue photo" onerror="if(!this.dataset.r){this.dataset.r='1';setTimeout(()=>{this.src=this.src.split('?')[0]+'?r='+Date.now();},350);}">` : ''}
+                      ${ac.mediaKind === 'photo' && ac.mediaURL ? `<img class="clue-photo" ${window.perilImgSrcAttr(ac.mediaURL)} alt="Clue photo" onerror="if(!window.PERIL_HOSTED && !this.dataset.r){this.dataset.r='1';setTimeout(()=>{this.src=this.src.split('?')[0]+'?r='+Date.now();},350);}">` : ''}
                       <div class="clue-text">${escapeHtml(ac.prompt || '')}</div>
                     </div>
                   </div>
@@ -2273,7 +2601,7 @@ public enum WebAssets {
                 <div class="stage-clue-col">
                   <div class="clue-preview">
                     <div class="clue-cat">${escapeHtml(ac.categoryTitle || '')} • ${formatMoney(ac.effectiveWager || 0)}</div>
-                    ${ac.mediaKind === 'photo' && ac.mediaURL ? `<img class="clue-photo" src="${escapeHtml(ac.mediaURL)}" alt="Clue photo" onerror="if(!this.dataset.r){this.dataset.r='1';setTimeout(()=>{this.src=this.src.split('?')[0]+'?r='+Date.now();},350);}">` : ''}
+                    ${ac.mediaKind === 'photo' && ac.mediaURL ? `<img class="clue-photo" ${window.perilImgSrcAttr(ac.mediaURL)} alt="Clue photo" onerror="if(!window.PERIL_HOSTED && !this.dataset.r){this.dataset.r='1';setTimeout(()=>{this.src=this.src.split('?')[0]+'?r='+Date.now();},350);}">` : ''}
                     ${ac.mediaKind === 'audio' ? `<div style="margin:6px 0;font-size:12px;font-weight:900;color:${ac.isPlayingClueAudio ? '#78F7BA' : '#FFCC00'};">🎵 ${ac.isPlayingClueAudio ? 'PLAYING MUSICAL CLUE...' : 'MUSICAL CLUE'}</div>` : ''}
                     <div class="clue-text">${escapeHtml(ac.prompt || '')}</div>
                   </div>
@@ -2453,12 +2781,13 @@ public enum WebAssets {
         </body>
         </html>
         """#
+        return injectHostedTransport(html)
     }
 
     // MARK: - Browser / Chromecast TV Board View (`/tv`)
 
     public static func tvBoardHTML() -> String {
-        #"""
+        let html = #"""
         <!DOCTYPE html>
         <html lang="en">
         <head>
@@ -2691,7 +3020,7 @@ public enum WebAssets {
 
           function connect() {
             const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-            const ws = new WebSocket(`${proto}//${location.host}/ws`);
+            const ws = window.createPerilTransport(`${proto}//${location.host}/ws`);
             ws.onopen = () => ws.send(JSON.stringify({ type: 'tv_subscribe' }));
             ws.onmessage = (ev) => {
               const msg = JSON.parse(ev.data);
@@ -2709,9 +3038,13 @@ public enum WebAssets {
               if (msg.sfx) playSFX(msg.sfx);
               if (msg.audioURL && msg.audioURL !== lastPlayedAudioURL && audioUnlocked) {
                 lastPlayedAudioURL = msg.audioURL;
-                audioEl.src = msg.audioURL;
-                audioEl.playbackRate = (state && state.hostSpeechSpeed) ? state.hostSpeechSpeed : 1.0;
-                audioEl.play().catch(() => {});
+                const wantedURL = msg.audioURL;
+                window.perilFetchAssetURL(wantedURL).then((resolved) => {
+                  if (!resolved || lastPlayedAudioURL !== wantedURL) return;
+                  audioEl.src = resolved;
+                  audioEl.playbackRate = (state && state.hostSpeechSpeed) ? state.hostSpeechSpeed : 1.0;
+                  audioEl.play().catch(() => {});
+                });
               } else if (state && state.hostSpeechSpeed && !audioEl.paused) {
                 audioEl.playbackRate = state.hostSpeechSpeed;
               }
@@ -2720,9 +3053,13 @@ public enum WebAssets {
                   const k = state.activeClue.mediaURL + '|' + state.activeClue.prompt;
                   if (lastPlayedClueMediaKey !== k) {
                     lastPlayedClueMediaKey = k;
-                    clueAudioEl.src = state.activeClue.mediaURL;
-                    clueAudioEl.currentTime = 0;
-                    clueAudioEl.play().catch(() => {});
+                    const mediaPath = state.activeClue.mediaURL;
+                    window.perilFetchAssetURL(mediaPath).then((resolved) => {
+                      if (!resolved || lastPlayedClueMediaKey !== k) return;
+                      clueAudioEl.src = resolved;
+                      clueAudioEl.currentTime = 0;
+                      clueAudioEl.play().catch(() => {});
+                    });
                   }
                 } else if (!state.activeClue.isPlayingClueAudio) {
                   lastPlayedClueMediaKey = null;
@@ -2801,7 +3138,7 @@ public enum WebAssets {
                     <div style="margin-top:24px;font-size:22px;font-weight:800;color:var(--gold);">${esc(state.joinURL)}</div>
                   </div>
                   <div style="text-align:center;">
-                    <div class="qr-box"><img src="/qr.png" alt="Join QR"></div>
+                    <div class="qr-box"><img ${window.perilImgSrcAttr('/qr.png')} alt="Join QR"></div>
                     <div style="margin-top:14px;font-size:24px;font-weight:900;letter-spacing:4px;color:var(--gold);">SCAN TO JOIN</div>
                   </div>
                 </div>
@@ -2922,7 +3259,7 @@ public enum WebAssets {
                 : '';
               const mainClueBody = isPhoto
                 ? `<div style="display:flex;align-items:center;justify-content:center;gap:36px;width:100%;max-width:1540px;margin:10px 0;">
-                     <img src="${esc(ac.mediaURL)}" alt="Clue" style="flex:0 1 auto;max-width:40vw;max-height:40vh;border-radius:14px;border:3.5px solid var(--gold);box-shadow:0 12px 30px rgba(0,0,0,0.75);object-fit:contain;background:rgba(0,0,0,0.3);">
+                     <img ${window.perilImgSrcAttr(ac.mediaURL)} alt="Clue" style="flex:0 1 auto;max-width:40vw;max-height:40vh;border-radius:14px;border:3.5px solid var(--gold);box-shadow:0 12px 30px rgba(0,0,0,0.75);object-fit:contain;background:rgba(0,0,0,0.3);">
                      <div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:14px;max-width:48vw;">
                        <div style="padding:6px 18px;border-radius:999px;background:rgba(0,0,0,0.48);border:1.5px solid var(--gold);color:var(--gold);font-size:17px;font-weight:900;letter-spacing:2px;">📺 LOOK AT THE MONITOR</div>
                        <div class="clue-prompt" style="font-size:clamp(24px,2.7vw,38px);">${esc(ac.prompt)}</div>
@@ -2941,6 +3278,7 @@ public enum WebAssets {
             }
 
             const podiums = document.getElementById('podiums');
+            window.perilHydrateAssets(stage);
             const ac = state.activeClue || {};
             const activeBuzz = ac.activeBuzzerPlayerId;
             const showDelta = (state.phase === 'clueResult' || state.phase === 'reboundPause') && ac.lastAnsweredPlayerId && ac.lastAwardedDelta;
@@ -2974,12 +3312,13 @@ public enum WebAssets {
         </body>
         </html>
         """#
+        return injectHostedTransport(html)
     }
 
     // MARK: - Couch Phone Host Remote (/host)
 
     public static func hostRemoteHTML() -> String {
-        #"""
+        let html = #"""
         <!DOCTYPE html>
         <html lang="en">
         <head>
@@ -3362,7 +3701,8 @@ public enum WebAssets {
 
           function connect() {
             const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-            ws = new WebSocket(`${proto}//${location.host}/ws`);
+            ws = window.createPerilTransport(`${proto}//${location.host}/ws`);
+            ws.onTransportChange = () => render();
             ws.onopen = () => {
               if (hostToken) send({ type: 'host_subscribe', hostToken });
               render();
@@ -3461,7 +3801,8 @@ public enum WebAssets {
             const ac = state.activeClue;
             const phase = state.phase;
             const roundLabel = state.round === 'double' ? 'DOUBLE' : state.round === 'final' ? 'FINAL' : 'SINGLE';
-            sub.textContent = state.boardTitle + (t ? ` • 🏆 G${t.currentGameNumber}/${t.totalGames}` : '');
+            const linkTag = window.PERIL_HOSTED ? (ws && ws.transportMode === 'webrtc_lan' ? ' • ⚡ Direct LAN' : ' • ☁️ Relay') : '';
+            sub.textContent = state.boardTitle + (t ? ` • 🏆 G${t.currentGameNumber}/${t.totalGames}` : '') + linkTag;
             pill.textContent = `${roundLabel} • ${phase.replace(/([A-Z])/g, ' $1').toUpperCase()}`;
 
             const creditVal = state.lastClueValue || (ac ? ac.value : 0);
@@ -3849,5 +4190,6 @@ public enum WebAssets {
         </body>
         </html>
         """#
+        return injectHostedTransport(html)
     }
 }

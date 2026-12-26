@@ -66,6 +66,10 @@ private struct PersistedSettings: Codable {
     var httpPort: Int?
     var httpsPort: Int?
     var customPublicURL: String?
+    var hostedJoinEnabled: Bool?
+    var hostedRelayBaseURL: String?
+    var hostedRoomId: String?
+    var hostedRoomSecret: String?
 }
 
 @MainActor
@@ -144,6 +148,10 @@ public final class SettingsStore: ObservableObject {
     @Published public var httpPort: Int { didSet { save() } }
     @Published public var httpsPort: Int { didSet { save() } }
     @Published public var customPublicURL: String { didSet { save() } }
+    @Published public var hostedJoinEnabled: Bool { didSet { save() } }
+    @Published public var hostedRelayBaseURL: String { didSet { save() } }
+    @Published public var hostedRoomId: String { didSet { save() } }
+    @Published public var hostedRoomSecret: String { didSet { save() } }
 
     public init(persistToDisk: Bool = true) {
         self.persistToDisk = persistToDisk
@@ -277,6 +285,13 @@ public final class SettingsStore: ObservableObject {
         self.httpPort = integer(disk?.httpPort, "peril.httpPort", 8080)
         self.httpsPort = integer(disk?.httpsPort, "peril.httpsPort", 8443)
         self.customPublicURL = str(disk?.customPublicURL, "peril.customPublicURL", "")
+        self.hostedJoinEnabled = flag(disk?.hostedJoinEnabled, "peril.hostedJoinEnabled", true)
+        let savedRelay = str(disk?.hostedRelayBaseURL, "peril.hostedRelayBaseURL", "https://play.whatisperil.tv")
+        self.hostedRelayBaseURL = savedRelay.isEmpty ? "https://play.whatisperil.tv" : savedRelay
+        let existingRoom = str(disk?.hostedRoomId, "peril.hostedRoomId", "")
+        self.hostedRoomId = existingRoom.count >= 6 ? existingRoom : Self.generateHostedToken(length: 8)
+        let existingSecret = str(disk?.hostedRoomSecret, "peril.hostedRoomSecret", "")
+        self.hostedRoomSecret = existingSecret.count >= 16 ? existingSecret : Self.generateHostedToken(length: 32)
 
         self.isBootstrapping = false
         syncChatGPTTokenManager()
@@ -394,7 +409,11 @@ public final class SettingsStore: ObservableObject {
             maxPlayers: maxPlayers,
             httpPort: httpPort,
             httpsPort: httpsPort,
-            customPublicURL: customPublicURL
+            customPublicURL: customPublicURL,
+            hostedJoinEnabled: hostedJoinEnabled,
+            hostedRelayBaseURL: hostedRelayBaseURL,
+            hostedRoomId: hostedRoomId,
+            hostedRoomSecret: hostedRoomSecret
         )
 
         let encoder = JSONEncoder()
@@ -621,5 +640,20 @@ public final class SettingsStore: ObservableObject {
         let dir = appSupportDirectory.appendingPathComponent("Sounds", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
+    }
+
+    public func rotateHostedRoom() {
+        hostedRoomId = Self.generateHostedToken(length: 8)
+        hostedRoomSecret = Self.generateHostedToken(length: 32)
+    }
+
+    public static func generateHostedToken(length: Int) -> String {
+        let chars = Array("abcdefghjkmnpqrstuvwxyz23456789")
+        var result = ""
+        result.reserveCapacity(length)
+        for _ in 0..<length {
+            result.append(chars[Int.random(in: 0..<chars.count)])
+        }
+        return result
     }
 }

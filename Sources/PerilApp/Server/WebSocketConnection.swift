@@ -2,9 +2,20 @@ import CryptoKit
 import Foundation
 import Network
 
+/// Shared transport abstraction for both local LAN WebSocket connections and
+/// hosted Direct-LAN WebRTC / Cloudflare fallback peer sessions.
+public protocol GameClientSession: AnyObject, Sendable {
+    var id: String { get }
+    var boundPlayerId: String? { get set }
+    var isTVClient: Bool { get set }
+    var isHostClient: Bool { get set }
+    func sendWebSocketText(_ text: String)
+    func close()
+}
+
 /// Lightweight RFC 6455 WebSocket + HTTP/1.1 connection handler over Apple Network.framework.
 /// Supports both plain TCP (HTTP+WS) and TLS (HTTPS+WSS) on the exact same port.
-public final class ClientConnection: @unchecked Sendable {
+public final class ClientConnection: GameClientSession, @unchecked Sendable {
     public let id: String = UUID().uuidString
     public let connection: NWConnection
     public private(set) var isWebSocket: Bool = false

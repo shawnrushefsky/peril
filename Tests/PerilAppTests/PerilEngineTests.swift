@@ -2656,4 +2656,43 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertTrue(phoneHTML.contains("peril_player_occupation"))
         XCTAssertTrue(WebAssets.tvBoardHTML().contains("introSpotlightPlayerId"))
     }
+
+    @MainActor
+    func testHostedWebRTCChunkingSettingsAndTransportMarkup() {
+        // 1. Small payloads pass through without chunking
+        let small = "{\"type\":\"buzz\"}"
+        let smallFrames = WebRTCChunkCodec.encode(small, chunkSize: 100)
+        XCTAssertEqual(smallFrames, [small])
+
+        // 2. Large payloads (e.g. mic WAV or photo clue) chunk and reassemble cleanly even out of order
+        let large = String(repeating: "PERIL12345", count: 12_000) // 120 KB
+        let frames = WebRTCChunkCodec.encode(large, chunkSize: 36_000)
+        XCTAssertEqual(frames.count, 4)
+        let assembler = WebRTCChunkAssembler()
+        XCTAssertNil(assembler.ingest(frames[2]))
+        XCTAssertNil(assembler.ingest(frames[0]))
+        XCTAssertNil(assembler.ingest(frames[3]))
+        let reassembled = assembler.ingest(frames[1])
+        XCTAssertEqual(reassembled, large)
+
+        // 3. Hosted room defaults and rotation in SettingsStore
+        let settings = SettingsStore(persistToDisk: false)
+        XCTAssertTrue(settings.hostedJoinEnabled)
+        XCTAssertEqual(settings.hostedRelayBaseURL, "https://play.whatisperil.tv")
+        let initialRoom = settings.hostedRoomId
+        let initialSecret = settings.hostedRoomSecret
+        XCTAssertGreaterThanOrEqual(initialRoom.count, 8)
+        XCTAssertGreaterThanOrEqual(initialSecret.count, 32)
+        settings.rotateHostedRoom()
+        XCTAssertNotEqual(settings.hostedRoomId, initialRoom)
+        XCTAssertNotEqual(settings.hostedRoomSecret, initialSecret)
+
+        // 4. All three web surfaces inject the Direct-LAN WebRTC + fallback transport layer
+        for html in [WebAssets.phoneControllerHTML(), WebAssets.tvBoardHTML(), WebAssets.hostRemoteHTML()] {
+            XCTAssertTrue(html.contains("window.createPerilTransport"))
+            XCTAssertTrue(html.contains("RTCPeerConnection"))
+            XCTAssertTrue(html.contains("webrtc_direct"))
+            XCTAssertTrue(html.contains("fetch_asset"))
+        }
+    }
 }

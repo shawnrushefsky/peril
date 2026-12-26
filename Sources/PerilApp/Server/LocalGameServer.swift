@@ -16,6 +16,12 @@ public final class LocalGameServer: ObservableObject {
     @Published public private(set) var tlsEnabled: Bool = false
     @Published public private(set) var statusMessage: String = "Stopped"
     @Published public private(set) var connectedClientCount: Int = 0
+    @Published public private(set) var hostedRelayConnected: Bool = false
+    @Published public private(set) var hostedRelayStatus: String = "Off"
+    @Published public private(set) var directLANPeerCount: Int = 0
+    @Published public private(set) var cloudFallbackPeerCount: Int = 0
+
+    public let hostedRelay = HostedRelayManager()
 
     private let engine: GameEngine
     private let settings: SettingsStore
@@ -78,7 +84,22 @@ public final class LocalGameServer: ObservableObject {
             self?.sendLockoutNotice(toPlayerId: playerId, lockoutMs: lockoutMs)
         }
         engine.onHostTokenChanged = { [weak self] in
-            self?.refreshURLs()
+            guard let self else { return }
+            self.hostedRelay.updateHostToken(self.engine.hostToken)
+            self.refreshURLs()
+        }
+
+        hostedRelay.onPeerConnected = { [weak self] peer in
+            self?.handleSessionOpen(conn: peer)
+        }
+        hostedRelay.onPeerMessage = { [weak self] peer, text in
+            self?.handleWSText(conn: peer, text: text)
+        }
+        hostedRelay.onPeerDisconnected = { [weak self] peer in
+            self?.handleHostedSessionClose(peer: peer)
+        }
+        hostedRelay.onRelayStateChanged = { [weak self] in
+            self?.syncHostedRelayState()
         }
     }
 
@@ -89,16 +110,20 @@ public final class LocalGameServer: ObservableObject {
         // 1. Start HTTP + WS listener with async port-conflict fallback
         startHTTPListener(port: settings.httpPort, remainingRetries: 10)
 
-        // 2. Start HTTPS + WSS listener (for mobile browser microphone access!)
+        // 2. Start HTTPS + WSS listener (for local LAN fallback!)
         if let bundle = TLSManager.loadOrCreateTLSIdentity(directory: settings.tlsDirectory, lanIP: lanIP) {
             tlsCertificateDER = bundle.certificateDER
             startHTTPSListener(port: settings.httpsPort, identity: bundle.identity, remainingRetries: 10)
         } else {
             updateStatusAndURLs()
         }
+
+        // 3. Start Hosted HTTPS Join signaling + Direct-LAN WebRTC coordinator (play.whatisperil.tv)
+        syncHostedRelayConnection()
     }
 
     public func stop() {
+        hostedRelay.stop()
         httpListener?.cancel()
         httpListener = nil
         httpsListener?.cancel()
@@ -111,7 +136,52 @@ public final class LocalGameServer: ObservableObject {
         tlsEnabled = false
         activeHTTPSPort = nil
         connectedClientCount = 0
+        hostedRelayConnected = false
+        hostedRelayStatus = "Off"
+        directLANPeerCount = 0
+        cloudFallbackPeerCount = 0
         statusMessage = "Stopped"
+    }
+
+    public func syncHostedRelayConnection() {
+        let custom = settings.customPublicURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if settings.hostedJoinEnabled && custom.isEmpty {
+            hostedRelay.start(
+                baseURL: settings.hostedRelayBaseURL,
+                roomId: settings.hostedRoomId,
+                roomSecret: settings.hostedRoomSecret,
+                hostToken: engine.hostToken
+            )
+            hostedRelayStatus = hostedRelay.statusText
+        } else {
+            hostedRelay.stop()
+            hostedRelayConnected = false
+            hostedRelayStatus = custom.isEmpty ? "Off (Local Wi-Fi)" : "Custom Tunnel"
+            directLANPeerCount = 0
+            cloudFallbackPeerCount = 0
+            refreshURLs()
+        }
+    }
+
+    public func rotateHostedRoomAndReconnect() {
+        settings.rotateHostedRoom()
+        syncHostedRelayConnection()
+    }
+
+    private func syncHostedRelayState() {
+        let prevConnected = hostedRelayConnected
+        hostedRelayConnected = hostedRelay.isConnected
+        hostedRelayStatus = hostedRelay.statusText
+        directLANPeerCount = hostedRelay.directLANPeerCount
+        cloudFallbackPeerCount = hostedRelay.cloudFallbackPeerCount
+        updateClientCount()
+        if prevConnected != hostedRelayConnected || hostedRelayConnected {
+            updateEngineURLs()
+            if hostedRelayConnected && !prevConnected, let url = hostedRelay.hostedJoinURL {
+                engine.log("Hosted HTTPS ready (Direct-LAN WebRTC): \(url)")
+            }
+            engine.broadcast()
+        }
     }
 
     public func refreshURLs() {
@@ -127,17 +197,24 @@ public final class LocalGameServer: ObservableObject {
             engine.joinURL = custom
             engine.httpsJoinURL = custom.hasPrefix("https://") ? custom : nil
             engine.hostRemoteURL = "\(custom)/host?token=\(token)"
+            engine.tvWebURL = "\(custom)/tv"
+        } else if settings.hostedJoinEnabled, hostedRelay.isConnected, let hostedJoin = hostedRelay.hostedJoinURL {
+            engine.joinURL = hostedJoin
+            engine.httpsJoinURL = hostedJoin
+            engine.hostRemoteURL = hostedRelay.hostedHostRemoteURL ?? "\(hostedJoin)/host?token=\(token)"
+            engine.tvWebURL = hostedRelay.hostedTVURL ?? "http://\(lanIP):\(activeHTTPPort)/tv"
         } else if let httpsPort = activeHTTPSPort, tlsEnabled {
             let httpsBase = "https://\(lanIP):\(httpsPort)"
             engine.httpsJoinURL = httpsBase
             engine.joinURL = httpsBase
             engine.hostRemoteURL = "\(httpsBase)/host?token=\(token)"
+            engine.tvWebURL = "http://\(lanIP):\(activeHTTPPort)/tv"
         } else {
             engine.httpsJoinURL = nil
             engine.joinURL = "http://\(lanIP):\(activeHTTPPort)"
             engine.hostRemoteURL = "http://\(lanIP):\(activeHTTPPort)/host?token=\(token)"
+            engine.tvWebURL = "http://\(lanIP):\(activeHTTPPort)/tv"
         }
-        engine.tvWebURL = "http://\(lanIP):\(activeHTTPPort)/tv"
     }
 
     private func updateStatusAndURLs() {
@@ -335,16 +412,20 @@ public final class LocalGameServer: ObservableObject {
         conn.sendHTTPResponse(status: "404 Not Found", contentType: "text/plain", body: Data("Not Found".utf8))
     }
 
-    // MARK: - WebSocket Message Handling
+    // MARK: - WebSocket / WebRTC Peer Message Handling
 
     private nonisolated func handleWSOpen(conn: ClientConnection) {
         Task { @MainActor in
-            self.updateClientCount()
-            let snapshot = self.engine.makePublicSnapshot()
-            let env = ServerEnvelope(type: "state", snapshot: snapshot, playerId: nil, error: nil, lockoutMs: nil, sfx: nil, audioURL: nil)
-            if let text = Self.encodeJSON(env) {
-                conn.sendWebSocketText(text)
-            }
+            self.handleSessionOpen(conn: conn)
+        }
+    }
+
+    private func handleSessionOpen(conn: any GameClientSession) {
+        updateClientCount()
+        let snapshot = engine.makePublicSnapshot()
+        let env = ServerEnvelope(type: "state", snapshot: snapshot, playerId: nil, error: nil, lockoutMs: nil, sfx: nil, audioURL: nil)
+        if let text = Self.encodeJSON(env) {
+            conn.sendWebSocketText(text)
         }
     }
 
@@ -360,7 +441,18 @@ public final class LocalGameServer: ObservableObject {
         }
     }
 
-    private nonisolated func handleWSText(conn: ClientConnection, text: String) {
+    private func handleHostedSessionClose(peer: HostedPeerSession) {
+        updateClientCount()
+        if let pid = peer.boundPlayerId {
+            // Only mark disconnected if this player doesn't have another live session open
+            let stillConnected = allActiveSessions().contains { $0.id != peer.id && $0.boundPlayerId == pid }
+            if !stillConnected {
+                engine.markPlayerDisconnected(pid)
+            }
+        }
+    }
+
+    private nonisolated func handleWSText(conn: any GameClientSession, text: String) {
         guard let data = text.data(using: .utf8),
               let msg = try? JSONDecoder().decode(ClientMessage.self, from: data) else {
             return
@@ -368,6 +460,9 @@ public final class LocalGameServer: ObservableObject {
 
         Task { @MainActor in
             switch msg.type {
+            case "fetch_asset":
+                self.handleFetchAsset(conn: conn, reqId: msg.reqId ?? "", path: msg.path ?? "")
+
             case "tv_subscribe":
                 conn.isTVClient = true
                 let env = ServerEnvelope(type: "state", snapshot: self.engine.makePublicSnapshot())
@@ -648,15 +743,56 @@ public final class LocalGameServer: ObservableObject {
         }
     }
 
+    // MARK: - In-Band Media / Audio / QR Fetch (for Direct-LAN WebRTC Hosted Clients)
+
+    private func handleFetchAsset(conn: any GameClientSession, reqId: String, path: String) {
+        guard !reqId.isEmpty else { return }
+        if path == "/qr.png" {
+            let png = NetworkUtils.makeQRCodePNG(from: engine.joinURL, scale: 12) ?? Data()
+            let env = ServerEnvelope(type: "asset_response", reqId: reqId, mimeType: "image/png", dataBase64: png.base64EncodedString())
+            if let json = Self.encodeJSON(env) { conn.sendWebSocketText(json) }
+            return
+        }
+        if path.hasPrefix("/audio/") && path.hasSuffix(".mp3") {
+            let clipId = String(path.dropFirst("/audio/".count).dropLast(".mp3".count))
+            if let data = engine.hostAudio.clipData(forId: clipId) {
+                let isWAV = data.count >= 4 && String(data: data.prefix(4), encoding: .ascii) == "RIFF"
+                let env = ServerEnvelope(type: "asset_response", reqId: reqId, mimeType: isWAV ? "audio/wav" : "audio/mpeg", dataBase64: data.base64EncodedString())
+                if let json = Self.encodeJSON(env) { conn.sendWebSocketText(json) }
+            } else {
+                let env = ServerEnvelope(type: "asset_response", error: "Audio clip expired", reqId: reqId)
+                if let json = Self.encodeJSON(env) { conn.sendWebSocketText(json) }
+            }
+            return
+        }
+        if path.hasPrefix("/media/") {
+            let filename = String(path.dropFirst("/media/".count))
+            if let media = engine.clueMedia.cachedData(for: filename) {
+                let env = ServerEnvelope(type: "asset_response", reqId: reqId, mimeType: media.mimeType, dataBase64: media.data.base64EncodedString())
+                if let json = Self.encodeJSON(env) { conn.sendWebSocketText(json) }
+            } else {
+                let env = ServerEnvelope(type: "asset_response", error: "Media not found", reqId: reqId)
+                if let json = Self.encodeJSON(env) { conn.sendWebSocketText(json) }
+            }
+            return
+        }
+        let env = ServerEnvelope(type: "asset_response", error: "Unknown asset path", reqId: reqId)
+        if let json = Self.encodeJSON(env) { conn.sendWebSocketText(json) }
+    }
+
     // MARK: - Broadcasting
+
+    private func allActiveSessions() -> [any GameClientSession] {
+        var list: [any GameClientSession] = connectionStore.webSocketConnections()
+        list.append(contentsOf: hostedRelay.activePeerSessions)
+        return list
+    }
 
     private func broadcastSnapshot(_ snapshot: PublicGameSnapshot, sfx: String?, audioURL: String?) {
         let env = ServerEnvelope(type: "state", snapshot: snapshot, playerId: nil, error: nil, lockoutMs: nil, sfx: sfx, audioURL: audioURL)
         guard let text = Self.encodeJSON(env) else { return }
 
-        let targets = connectionStore.webSocketConnections()
-
-        for client in targets {
+        for client in allActiveSessions() {
             client.sendWebSocketText(text)
         }
     }
@@ -675,7 +811,7 @@ public final class LocalGameServer: ObservableObject {
         )
     }
 
-    private func sendHostBoardsState(to conn: ClientConnection, error: String? = nil) {
+    private func sendHostBoardsState(to conn: any GameClientSession, error: String? = nil) {
         if let json = Self.encodeJSON(makeHostBoardsEnvelope(error: error)) {
             conn.sendWebSocketText(json)
         }
@@ -683,7 +819,7 @@ public final class LocalGameServer: ObservableObject {
 
     private func broadcastHostBoardsState(error: String? = nil) {
         guard let json = Self.encodeJSON(makeHostBoardsEnvelope(error: error)) else { return }
-        for conn in connectionStore.webSocketConnections() where conn.isHostClient {
+        for conn in allActiveSessions() where conn.isHostClient {
             conn.sendWebSocketText(json)
         }
     }
@@ -842,7 +978,7 @@ public final class LocalGameServer: ObservableObject {
         let env = ServerEnvelope(type: "lockout", snapshot: nil, playerId: playerId, error: nil, lockoutMs: lockoutMs, sfx: nil, audioURL: nil)
         guard let text = Self.encodeJSON(env) else { return }
 
-        let targets = connectionStore.webSocketConnections().filter { $0.boundPlayerId == playerId }
+        let targets = allActiveSessions().filter { $0.boundPlayerId == playerId }
 
         for client in targets {
             client.sendWebSocketText(text)
@@ -850,7 +986,7 @@ public final class LocalGameServer: ObservableObject {
     }
 
     private func updateClientCount() {
-        connectedClientCount = connectionStore.webSocketConnections().count
+        connectedClientCount = allActiveSessions().count
     }
 
     private static func encodeJSON<T: Encodable>(_ value: T) -> String? {

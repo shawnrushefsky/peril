@@ -69,6 +69,30 @@ else
   echo "Warning: Sparkle.framework not found under .build/ — Peril may fail to launch if linked dynamically." >&2
 fi
 
+# Embed WebRTC.framework (for Direct-LAN P2P WebRTC DataChannel) via `ditto`
+WEBRTC_FW=""
+for candidate in \
+  "$ROOT_DIR/.build/release/WebRTC.framework" \
+  "$ROOT_DIR/.build/arm64-apple-macosx/release/WebRTC.framework" \
+  "$ROOT_DIR/.build/x86_64-apple-macosx/release/WebRTC.framework"
+do
+  if [[ -d "$candidate" ]]; then
+    WEBRTC_FW="$candidate"
+    break
+  fi
+done
+if [[ -z "$WEBRTC_FW" ]]; then
+  WEBRTC_FW="$(find "$ROOT_DIR/.build/artifacts" -type d -path "*/WebRTC.xcframework/macos-*/WebRTC.framework" 2>/dev/null | head -n 1 || true)"
+fi
+if [[ -n "$WEBRTC_FW" && -d "$WEBRTC_FW" ]]; then
+  ditto "$WEBRTC_FW" "$FRAMEWORKS_DIR/WebRTC.framework"
+  if ! otool -l "$MACOS_DIR/Peril" | grep -q "@executable_path/../Frameworks"; then
+    install_name_tool -add_rpath "@executable_path/../Frameworks" "$MACOS_DIR/Peril"
+  fi
+else
+  echo "Warning: WebRTC.framework not found under .build/ — Peril may fail to launch if linked dynamically." >&2
+fi
+
 SPARKLE_KEY_XML=""
 if [[ -n "$SPARKLE_PUBLIC_ED_KEY" ]]; then
   SPARKLE_KEY_XML="    <key>SUPublicEDKey</key>
@@ -127,6 +151,9 @@ if [[ -d "$FRAMEWORKS_DIR/Sparkle.framework" ]]; then
   [[ -d "$SPK/Updater.app" ]] && codesign --force --sign - "$SPK/Updater.app"
   [[ -f "$SPK/Autoupdate" ]] && codesign --force --sign - "$SPK/Autoupdate"
   codesign --force --sign - "$FRAMEWORKS_DIR/Sparkle.framework"
+fi
+if [[ -d "$FRAMEWORKS_DIR/WebRTC.framework" ]]; then
+  codesign --force --sign - "$FRAMEWORKS_DIR/WebRTC.framework"
 fi
 codesign --force --sign - "$APP_DIR"
 

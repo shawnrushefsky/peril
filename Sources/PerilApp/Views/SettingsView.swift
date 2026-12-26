@@ -1083,10 +1083,31 @@ public struct SettingsView: View {
 
     private var networkTab: some View {
         Form {
+            Section("Validated HTTPS Join (Direct-LAN WebRTC)") {
+                Toggle("Use play.whatisperil.tv for zero-warning HTTPS phone join", isOn: $settings.hostedJoinEnabled)
+                    .onChange(of: settings.hostedJoinEnabled) { _, _ in
+                        server.syncHostedRelayConnection()
+                    }
+
+                LabeledContent("Hosted Join Status", value: server.hostedRelayStatus)
+                if server.hostedRelayConnected, let url = server.hostedRelay.hostedJoinURL {
+                    LabeledContent("Live HTTPS Link", value: url)
+                }
+                HStack(spacing: 8) {
+                    Button("New Room Link") {
+                        server.rotateHostedRoomAndReconnect()
+                    }
+                    .disabled(!settings.hostedJoinEnabled)
+                    Text("Cloudflare handles only the 1-second WebRTC handshake; buzzes, audio & photos run directly over your local Wi-Fi.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             Section("Local Wi-Fi Server") {
                 LabeledContent("Mac LAN IP", value: server.lanIP)
                 LabeledContent("Server Status", value: server.statusMessage)
-                LabeledContent("HTTPS Phone Mic Mode", value: server.tlsEnabled ? "Active (:\(server.activeHTTPSPort ?? 8443))" : "Unavailable")
+                LabeledContent("Local LAN HTTPS Fallback", value: server.tlsEnabled ? "Active (:\(server.activeHTTPSPort ?? 8443))" : "Unavailable")
 
                 HStack {
                     TextField("HTTP Port", value: $settings.httpPort, format: .number)
@@ -1094,9 +1115,9 @@ public struct SettingsView: View {
                     Button("Restart Server") { server.start() }
                 }
 
-                TextField("Optional Public HTTPS Tunnel URL (e.g. Cloudflare / Tailscale)", text: $settings.customPublicURL)
+                TextField("Optional Custom Tunnel URL (overrides play.whatisperil.tv)", text: $settings.customPublicURL)
                     .textFieldStyle(.roundedBorder)
-                    .onChange(of: settings.customPublicURL) { _, _ in server.refreshURLs() }
+                    .onChange(of: settings.customPublicURL) { _, _ in server.syncHostedRelayConnection() }
 
                 HStack {
                     Button("Reveal settings.json in Finder") {

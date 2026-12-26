@@ -10,13 +10,15 @@ let package = Package(
         .executable(name: "Peril", targets: ["PerilApp"])
     ],
     dependencies: [
-        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.11.0")
+        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.11.0"),
+        .package(url: "https://github.com/stasel/WebRTC", from: "159.0.0")
     ],
     targets: [
         .executableTarget(
             name: "PerilApp",
             dependencies: [
-                .product(name: "Sparkle", package: "Sparkle")
+                .product(name: "Sparkle", package: "Sparkle"),
+                .product(name: "WebRTC", package: "WebRTC")
             ],
             path: "Sources/PerilApp",
             resources: [
