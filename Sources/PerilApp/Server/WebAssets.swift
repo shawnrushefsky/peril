@@ -3982,21 +3982,36 @@ public enum WebAssets {
             const playersHTML = (state.players || []).map(p => {
               const isSel = state.selectingPlayerId === p.id;
               const totStr = t ? ` • Tot ${money(tournamentCum(p))}` : '';
+              const aiBadge = p.isAI
+                ? `<span style="margin-left:6px;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:900;background:rgba(0,210,255,0.2);color:#7CE8FF;border:1px solid rgba(0,210,255,0.45);">AI · ${esc((p.aiDifficulty || 'club').toUpperCase())}</span>`
+                : '';
               return `
                 <div class="p-row" style="border-left:5px solid ${esc(p.colorHex || '#FFCC00')};">
                   <div class="p-dot" style="background:${esc(p.colorHex || '#FFCC00')};"></div>
                   <div class="p-info">
-                    <div class="p-name">${esc(p.name)}</div>
+                    <div class="p-name">${esc(p.name)}${aiBadge}</div>
                     <div class="p-score">${money(p.score)}${totStr}</div>
                   </div>
                   <div class="p-btns">
                     <button class="mini-btn ${isSel ? 'active' : ''}" data-ctrl="${esc(p.id)}" title="Give Board Control">🎙️</button>
                     <button class="mini-btn" data-adj="${esc(p.id)}" data-d="-200">-200</button>
                     <button class="mini-btn" data-adj="${esc(p.id)}" data-d="200">+200</button>
+                    ${p.isAI ? `<button class="mini-btn" data-rmplayer="${esc(p.id)}" title="Remove AI Player">✕</button>` : ''}
                   </div>
                 </div>
               `;
             }).join('') || `<div class="subtle">No players joined yet.</div>`;
+            const addAIHTML = `
+              <div style="margin-top:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.12);">
+                <div class="subtle" style="margin-bottom:6px;">Solo Mode — Add AI Opponents</div>
+                <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                  <button class="mini-btn" data-add-ai="casual">+ Casual</button>
+                  <button class="mini-btn" data-add-ai="club">+ Club</button>
+                  <button class="mini-btn" data-add-ai="champion">+ Champ</button>
+                  <button class="mini-btn active" data-fill-ai="club">Fill to 3</button>
+                </div>
+              </div>
+            `;
 
             // Voice Board Studio & Switcher card (always visible in Lobby/GameOver, toggleable mid-game)
             const studioExpanded = (phase === 'lobby' || phase === 'gameOver' || showBoardStudioInGame || boardGenRunning || hostRecording);
@@ -4133,6 +4148,7 @@ public enum WebAssets {
                   <div class="card">
                     <div class="sec-title">Contestant Podiums</div>
                     ${playersHTML}
+                    ${addAIHTML}
                   </div>
                 </div>
               </div>
@@ -4268,6 +4284,15 @@ public enum WebAssets {
             });
             root.querySelectorAll('[data-adj]').forEach(btn => {
               btn.onclick = () => act('adjust_score', { playerId: btn.dataset.adj, delta: Number(btn.dataset.d) });
+            });
+            root.querySelectorAll('[data-add-ai]').forEach(btn => {
+              btn.onclick = () => act('add_ai_player', { difficulty: btn.dataset.addAi });
+            });
+            root.querySelectorAll('[data-fill-ai]').forEach(btn => {
+              btn.onclick = () => act('fill_ai_players', { difficulty: btn.dataset.fillAi });
+            });
+            root.querySelectorAll('[data-rmplayer]').forEach(btn => {
+              btn.onclick = () => act('remove_player', { playerId: btn.dataset.rmplayer });
             });
           }
 

@@ -591,18 +591,34 @@ public struct HostDashboardView: View {
                 StudioCard("Contestants (\(engine.players.count)/\(settings.maxPlayers))", icon: "person.3.fill", accent: StudioPalette.cyanGlow) {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text(engine.players.isEmpty ? "Scan QR on phones to join" : "Tap ⋯ for score or control")
+                            Text(engine.players.isEmpty ? "Scan QR or add AI to play solo" : "Tap ⋯ for score, AI, or control")
                                 .font(.caption2)
                                 .foregroundStyle(softText.opacity(0.75))
                             Spacer()
-                            Button {
-                                engine.addLocalTestPlayer()
+                            Menu {
+                                Button("Add AI — Casual") { engine.addAIPlayer(difficulty: .casual) }
+                                Button("Add AI — Club Pro") { engine.addAIPlayer(difficulty: .club) }
+                                Button("Add AI — Champion") { engine.addAIPlayer(difficulty: .champion) }
+                                Divider()
+                                Button("Solo Mode: Fill to 3 Players") {
+                                    engine.fillWithAIPlayers(targetCount: 3, difficulty: .club)
+                                }
+                                .disabled(engine.players.count >= 3)
+                                Divider()
+                                Button("Add Local Human (Test)") { engine.addLocalTestPlayer() }
                             } label: {
-                                Label("Add Test", systemImage: "person.badge.plus")
+                                Label("Add AI", systemImage: "cpu.fill")
                                     .font(.caption2.bold())
                             }
-                            .buttonStyle(StudioGlassButtonStyle(accent: StudioPalette.cyanGlow))
-                            .help("Add a local test contestant")
+                            .menuStyle(.borderlessButton)
+                            .fixedSize()
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(StudioPalette.cyanGlow.opacity(0.16), in: RoundedRectangle(cornerRadius: 7))
+                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(StudioPalette.cyanGlow.opacity(0.45), lineWidth: 1))
+                            .foregroundStyle(StudioPalette.cyanGlow)
+                            .disabled(engine.players.count >= settings.maxPlayers)
+                            .help("Add AI opponents to play solo or fill out a 3-player game")
                         }
 
                         if engine.players.isEmpty {
@@ -680,6 +696,15 @@ public struct HostDashboardView: View {
                         .foregroundStyle(.white)
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
+                    if p.isAI {
+                        Text((p.aiDifficulty ?? .club).shortBadge)
+                            .font(.system(size: 8.5, weight: .black))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(StudioPalette.cyanGlow.opacity(0.24), in: Capsule())
+                            .overlay(Capsule().stroke(StudioPalette.cyanGlow.opacity(0.5), lineWidth: 0.7))
+                            .foregroundStyle(StudioPalette.cyanGlow)
+                    }
                     if isAnswering {
                         Text("LIVE")
                             .font(.system(size: 8.5, weight: .black))
@@ -726,6 +751,15 @@ public struct HostDashboardView: View {
 
             Menu {
                 Button("Give Board Control") { engine.hostGiveBoardControl(toPlayerId: p.id) }
+                if p.isAI {
+                    Menu("AI Difficulty (\((p.aiDifficulty ?? .club).displayName))") {
+                        ForEach(AIPlayerDifficulty.allCases) { diff in
+                            Button(diff == p.aiDifficulty ? "✓ \(diff.displayName)" : diff.displayName) {
+                                engine.setAIPlayerDifficulty(playerId: p.id, difficulty: diff)
+                            }
+                        }
+                    }
+                }
                 Divider()
                 Button("+$200") { engine.hostAdjustScore(playerId: p.id, delta: 200) }
                 Button("+$400") { engine.hostAdjustScore(playerId: p.id, delta: 400) }

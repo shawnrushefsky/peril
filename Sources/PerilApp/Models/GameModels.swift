@@ -282,6 +282,72 @@ public struct GameBoard: Identifiable, Codable, Sendable, Equatable {
 
 // MARK: - Player Models
 
+public enum AIPlayerDifficulty: String, Codable, CaseIterable, Identifiable, Sendable {
+    case casual
+    case club
+    case champion
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .casual: return "Casual"
+        case .club: return "Club Pro"
+        case .champion: return "Champion"
+        }
+    }
+
+    public var shortBadge: String {
+        switch self {
+        case .casual: return "AI · Casual"
+        case .club: return "AI · Club"
+        case .champion: return "AI · Champ"
+        }
+    }
+
+    /// Base probability of knowing a middle-row ($600 / $1200) clue.
+    public var baseKnowledgeRate: Double {
+        switch self {
+        case .casual: return 0.48
+        case .club: return 0.68
+        case .champion: return 0.85
+        }
+    }
+
+    /// Probability of buzzing in with a plausible wrong guess when unsure.
+    public var bluffBuzzRate: Double {
+        switch self {
+        case .casual: return 0.16
+        case .club: return 0.14
+        case .champion: return 0.10
+        }
+    }
+
+    /// Human-like buzzer reaction window (milliseconds) after buzzers open.
+    public var reactionRangeMs: ClosedRange<Int> {
+        switch self {
+        case .casual: return 1350...3100
+        case .club: return 800...2050
+        case .champion: return 420...1280
+        }
+    }
+}
+
+public struct AIPlayerPreset: Sendable, Equatable {
+    public let name: String
+    public let occupation: String
+    public let colorHex: String
+
+    public static let roster: [AIPlayerPreset] = [
+        AIPlayerPreset(name: "Kenji", occupation: "Archivist from Portland, Oregon", colorHex: "#00D2FF"),
+        AIPlayerPreset(name: "Margo", occupation: "Crossword editor from Chicago, Illinois", colorHex: "#FF5A7E"),
+        AIPlayerPreset(name: "Devon", occupation: "History teacher from Austin, Texas", colorHex: "#4EE198"),
+        AIPlayerPreset(name: "Nadia", occupation: "Marine biologist from Monterey, California", colorHex: "#B47BFF"),
+        AIPlayerPreset(name: "Arthur", occupation: "Bookshop owner from Burlington, Vermont", colorHex: "#FF944D"),
+        AIPlayerPreset(name: "Priya", occupation: "Astrophysics grad student from Pasadena, California", colorHex: "#F5B700")
+    ]
+}
+
 public struct Player: Identifiable, Codable, Sendable, Equatable {
     public let id: String
     public var name: String
@@ -293,6 +359,8 @@ public struct Player: Identifiable, Codable, Sendable, Equatable {
     public var signatureDataURL: String?
     public var usedSingleRoundPhrasingWarning: Bool
     public var stats: PlayerStats
+    public var isAI: Bool
+    public var aiDifficulty: AIPlayerDifficulty?
 
     public var effectiveSpokenName: String {
         let trimmed = spokenName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -602,7 +670,9 @@ public struct Player: Identifiable, Codable, Sendable, Equatable {
         isConnected: Bool = true,
         signatureDataURL: String? = nil,
         usedSingleRoundPhrasingWarning: Bool = false,
-        stats: PlayerStats = PlayerStats()
+        stats: PlayerStats = PlayerStats(),
+        isAI: Bool = false,
+        aiDifficulty: AIPlayerDifficulty? = nil
     ) {
         self.id = id
         self.name = name
@@ -616,6 +686,30 @@ public struct Player: Identifiable, Codable, Sendable, Equatable {
         self.signatureDataURL = signatureDataURL
         self.usedSingleRoundPhrasingWarning = usedSingleRoundPhrasingWarning
         self.stats = stats
+        self.isAI = isAI
+        self.aiDifficulty = isAI ? (aiDifficulty ?? .club) : nil
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, spokenName, occupation, colorHex, score, isConnected,
+             signatureDataURL, usedSingleRoundPhrasingWarning, stats, isAI, aiDifficulty
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.name = try c.decode(String.self, forKey: .name)
+        self.spokenName = try c.decodeIfPresent(String.self, forKey: .spokenName)
+        self.occupation = try c.decodeIfPresent(String.self, forKey: .occupation)
+        self.colorHex = try c.decodeIfPresent(String.self, forKey: .colorHex) ?? "#F5B700"
+        self.score = try c.decodeIfPresent(Int.self, forKey: .score) ?? 0
+        self.isConnected = try c.decodeIfPresent(Bool.self, forKey: .isConnected) ?? true
+        self.signatureDataURL = try c.decodeIfPresent(String.self, forKey: .signatureDataURL)
+        self.usedSingleRoundPhrasingWarning = try c.decodeIfPresent(Bool.self, forKey: .usedSingleRoundPhrasingWarning) ?? false
+        self.stats = try c.decodeIfPresent(PlayerStats.self, forKey: .stats) ?? PlayerStats()
+        let aiFlag = try c.decodeIfPresent(Bool.self, forKey: .isAI) ?? false
+        self.isAI = aiFlag
+        self.aiDifficulty = aiFlag ? (try c.decodeIfPresent(AIPlayerDifficulty.self, forKey: .aiDifficulty) ?? .club) : nil
     }
 
     /// Replaces whole-word occurrences of any player's display name with their phonetic `spokenName`

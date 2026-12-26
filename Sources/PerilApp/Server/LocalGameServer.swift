@@ -594,6 +594,16 @@ public final class LocalGameServer: ObservableObject {
                     if let pid = msg.playerId {
                         self.engine.hostGiveBoardControl(toPlayerId: pid)
                     }
+                case "add_ai_player":
+                    let diff = AIPlayerDifficulty(rawValue: (msg.difficulty ?? "club").lowercased()) ?? .club
+                    _ = self.engine.addAIPlayer(difficulty: diff, name: msg.name, occupation: msg.occupation)
+                case "fill_ai_players":
+                    let diff = AIPlayerDifficulty(rawValue: (msg.difficulty ?? "club").lowercased()) ?? .club
+                    _ = self.engine.fillWithAIPlayers(targetCount: 3, difficulty: diff)
+                case "remove_player":
+                    if let pid = msg.playerId {
+                        self.engine.removePlayer(pid)
+                    }
                 case "adjust_score":
                     if let pid = msg.playerId, let d = msg.delta {
                         self.engine.hostAdjustScore(playerId: pid, delta: d)

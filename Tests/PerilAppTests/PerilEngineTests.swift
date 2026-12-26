@@ -2956,4 +2956,115 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertEqual(settings.makeBoardWriterLLMConfig()?.model, "gemini-4-carbon")
         XCTAssertNil(settings.smallModelBoardWarning)
     }
+
+    @MainActor
+    func testAIPlayersSoloPlayWageringAndBackwardCompatibility() async throws {
+        // 1. Legacy Player JSON without isAI / aiDifficulty decodes cleanly as human
+        let legacyJSON = """
+        {"id":"p-legacy","name":"Shawn","colorHex":"#F5B700","score":1200,"isConnected":true,"usedSingleRoundPhrasingWarning":false,"stats":{"correctCount":2,"incorrectCount":0,"buzzWins":2,"earlyBuzzLockouts":0}}
+        """.data(using: .utf8)!
+        let decodedLegacy = try JSONDecoder().decode(Player.self, from: legacyJSON)
+        XCTAssertFalse(decodedLegacy.isAI)
+        XCTAssertNil(decodedLegacy.aiDifficulty)
+
+        // 2. Solo human + fillWithAIPlayers creates a classic 3-player game with unique roster bios
+        let settings = SettingsStore(persistToDisk: false)
+        settings.hostVoiceEnabled = false
+        settings.soundEffectsEnabled = false
+        settings.llmProvider = .gemini
+        settings.geminiAPIKey = ""
+
+        let board = GameBoard(
+            title: "Solo AI Test Board",
+            description: "Tests AI board selection, buzzing, DD, and Final Peril",
+            singleRound: [
+                TriviaCategory(title: "WORLD CAPITALS", clues: [
+                    Clue(value: 200, prompt: "This French capital sits on the Seine.", answer: "Paris"),
+                    Clue(value: 400, prompt: "This Japanese capital is home to Shibuya.", answer: "Tokyo", isDailyDouble: true),
+                    Clue(value: 600, prompt: "This Italian capital contains Vatican City.", answer: "Rome")
+                ])
+            ],
+            doubleRound: [
+                TriviaCategory(title: "SCIENCE", clues: [
+                    Clue(value: 400, prompt: "H2O is the chemical formula for this liquid.", answer: "Water")
+                ])
+            ],
+            finalClue: FinalClue(category: "AUTHORS", prompt: "This author wrote Pride and Prejudice.", answer: "Jane Austen")
+        )
+
+        let engine = GameEngine(settings: settings, initialBoard: board)
+        engine.aiTimingScale = 0.02
+        engine.aiForcedKnowledgeOutcome = true
+
+        let human = try engine.registerOrReconnectPlayer(
+            existingId: nil, name: "Shawn", colorHex: "#F5B700", signatureDataURL: nil
+        ).get()
+        let addedAIs = engine.fillWithAIPlayers(targetCount: 3, difficulty: .club)
+        XCTAssertEqual(addedAIs.count, 2)
+        XCTAssertEqual(engine.players.count, 3)
+        XCTAssertTrue(addedAIs[0].isAI)
+        XCTAssertEqual(addedAIs[0].aiDifficulty, .club)
+        XCTAssertNotEqual(addedAIs[0].name, addedAIs[1].name)
+        XCTAssertTrue(addedAIs[0].hasOccupation)
+
+        // Updating AI difficulty works live
+        engine.setAIPlayerDifficulty(playerId: addedAIs[0].id, difficulty: .champion)
+        XCTAssertEqual(engine.player(id: addedAIs[0].id)?.aiDifficulty, .champion)
+
+        // 3. AI with board control automatically selects a clue, buzzes in, answers, and scores!
+        engine.startGame()
+        engine.skipRoundIntro()
+        engine.hostGiveBoardControl(toPlayerId: addedAIs[0].id)
+
+        // Wait for AI pick (200) -> clue reading -> buzzers open -> AI buzz -> AI answer -> scored!
+        var scored = false
+        for _ in 0..<40 {
+            try await Task.sleep(for: .milliseconds(50))
+            if (engine.player(id: addedAIs[0].id)?.score ?? 0) > 0 || (engine.player(id: addedAIs[1].id)?.score ?? 0) > 0 {
+                scored = true
+                break
+            }
+        }
+        XCTAssertTrue(scored, "AI player should autonomously pick a clue, buzz in, and score")
+        XCTAssertTrue(engine.activeSingleCategories[0].clues[0].isUsed)
+
+        // 4. AI Daily Double: AI wagers automatically and answers
+        engine.hostReturnToBoard()
+        engine.hostGiveBoardControl(toPlayerId: addedAIs[0].id)
+        let scoreBeforeDD = engine.player(id: addedAIs[0].id)?.score ?? 0
+        engine.selectClue(categoryIndex: 0, clueIndex: 1, byPlayerId: addedAIs[0].id)
+        var ddResolved = false
+        for _ in 0..<40 {
+            try await Task.sleep(for: .milliseconds(50))
+            if (engine.player(id: addedAIs[0].id)?.score ?? 0) > scoreBeforeDD {
+                ddResolved = true
+                break
+            }
+        }
+        XCTAssertTrue(ddResolved, "AI player should automatically wager and answer on a Daily Double")
+
+        // 5. Final Peril: AI players automatically lock wagers & submit answers while human stays in control
+        engine.hostAdjustScore(playerId: human.id, delta: 2000)
+        engine.hostAdjustScore(playerId: addedAIs[1].id, delta: 800)
+        engine.beginFinalPeril()
+        try await Task.sleep(for: .milliseconds(250))
+
+        // Both AI players should have locked wagers, waiting only for human's wager
+        XCTAssertEqual(engine.phase, .finalCategoryWager)
+        XCTAssertNotNil(engine.finalContext?.submissions[addedAIs[0].id]?.wager)
+        XCTAssertNotNil(engine.finalContext?.submissions[addedAIs[1].id]?.wager)
+        XCTAssertNil(engine.finalContext?.submissions[human.id]?.wager)
+
+        // Human submits wager -> enters Final Clue -> AI players automatically submit answers
+        engine.submitFinalWager(playerId: human.id, wager: 1000)
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertEqual(engine.phase, .finalClueAnswering)
+        XCTAssertEqual(engine.finalContext?.submissions[addedAIs[0].id]?.responseText, "Who is Jane Austen?")
+        XCTAssertEqual(engine.finalContext?.submissions[addedAIs[1].id]?.responseText, "Who is Jane Austen?")
+
+        // 6. Host Remote includes solo AI opponent controls
+        let remoteHTML = WebAssets.hostRemoteHTML()
+        XCTAssertTrue(remoteHTML.contains("add_ai_player"))
+        XCTAssertTrue(remoteHTML.contains("fill_ai_players"))
+    }
 }

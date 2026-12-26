@@ -1087,6 +1087,14 @@ public struct TVBoardView: View {
                                     .foregroundStyle(.white)
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.72)
+                                if player.isAI {
+                                    Text("AI")
+                                        .font(.system(size: 10 * scale, weight: .black, design: .rounded))
+                                        .foregroundStyle(Color(red: 0.02, green: 0.05, blue: 0.22))
+                                        .padding(.horizontal, 5 * scale)
+                                        .padding(.vertical, 1.5 * scale)
+                                        .background(gold.opacity(0.92), in: Capsule())
+                                }
                                 if isSelector {
                                     Image(systemName: "mic.fill")
                                         .font(.system(size: 14 * scale))
