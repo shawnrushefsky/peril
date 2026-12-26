@@ -422,6 +422,7 @@ public struct ServerEnvelope: Codable, Sendable {
     public let boardGenRunning: Bool?
     public let boardGenStatus: String?
     public let boardGenTranscript: String?
+    public let boardGenModelWarning: String?
     public let spokenName: String?
     public let heardText: String?
     public let reqId: String?
@@ -446,6 +447,7 @@ public struct ServerEnvelope: Codable, Sendable {
         boardGenRunning: Bool? = nil,
         boardGenStatus: String? = nil,
         boardGenTranscript: String? = nil,
+        boardGenModelWarning: String? = nil,
         spokenName: String? = nil,
         heardText: String? = nil,
         reqId: String? = nil,
@@ -469,6 +471,7 @@ public struct ServerEnvelope: Codable, Sendable {
         self.boardGenRunning = boardGenRunning
         self.boardGenStatus = boardGenStatus
         self.boardGenTranscript = boardGenTranscript
+        self.boardGenModelWarning = boardGenModelWarning
         self.spokenName = spokenName
         self.heardText = heardText
         self.reqId = reqId

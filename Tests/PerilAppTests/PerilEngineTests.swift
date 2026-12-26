@@ -2858,4 +2858,32 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertTrue(remoteHTML.contains("load_saved_game"))
         XCTAssertTrue(remoteHTML.contains("delete_saved_game"))
     }
+
+    func testSmallModelBoardGenerationWarningDetection() {
+        // Small models (<14B) should warn against AI board generation
+        XCTAssertEqual(LocalModelRecommender.estimatedParametersB(for: "qwen3.5:4b"), 4.0)
+        XCTAssertEqual(LocalModelRecommender.estimatedParametersB(for: "qwen3.5:9b"), 9.0)
+        XCTAssertEqual(LocalModelRecommender.estimatedParametersB(for: "llama3.2:3b"), 3.0)
+        XCTAssertEqual(LocalModelRecommender.estimatedParametersB(for: "phi4-mini"), 3.8)
+        XCTAssertEqual(LocalModelRecommender.estimatedParametersB(for: "gemma3:latest"), 4.0)
+        XCTAssertEqual(LocalModelRecommender.estimatedParametersB(for: "gemma3:12b"), 12.0)
+
+        XCTAssertNotNil(LocalModelRecommender.boardGenerationWarning(provider: .ollama, modelId: "qwen3.5:4b"))
+        XCTAssertNotNil(LocalModelRecommender.boardGenerationWarning(provider: .lmStudio, modelId: "qwen/qwen3.5-9b"))
+        XCTAssertNotNil(LocalModelRecommender.boardGenerationWarning(provider: .ollama, modelId: "llama3.2"))
+        XCTAssertNotNil(LocalModelRecommender.boardGenerationWarning(provider: .ollama, modelId: "gemma3:12b"))
+
+        // Larger local models (>=14B, MoE totals like 35b-a3b / 8x7b) and cloud flagships should NOT warn
+        XCTAssertEqual(LocalModelRecommender.estimatedParametersB(for: "qwen4:35b-a3b"), 35.0)
+        XCTAssertEqual(LocalModelRecommender.estimatedParametersB(for: "mixtral:8x7b"), 56.0)
+        XCTAssertEqual(LocalModelRecommender.estimatedParametersB(for: "qwen3.5:14b"), 14.0)
+
+        XCTAssertNil(LocalModelRecommender.boardGenerationWarning(provider: .ollama, modelId: "qwen3.5:14b"))
+        XCTAssertNil(LocalModelRecommender.boardGenerationWarning(provider: .ollama, modelId: "qwen3.8:27b"))
+        XCTAssertNil(LocalModelRecommender.boardGenerationWarning(provider: .ollama, modelId: "qwen4:35b-a3b"))
+        XCTAssertNil(LocalModelRecommender.boardGenerationWarning(provider: .openai, modelId: "gpt-6-luna"))
+        XCTAssertNil(LocalModelRecommender.boardGenerationWarning(provider: .gemini, modelId: "gemini-4-neon"))
+
+        XCTAssertTrue(WebAssets.hostRemoteHTML().contains("boardGenModelWarning"))
+    }
 }

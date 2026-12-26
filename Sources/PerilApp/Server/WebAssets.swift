@@ -3549,6 +3549,7 @@ public enum WebAssets {
           let boardGenRunning = false;
           let boardGenStatus = null;
           let boardGenTranscript = null;
+          let boardGenModelWarning = null;
           let boardGenError = null;
           let hostPromptDraft = '';
           let hostGenMode = 'hybrid_curated';
@@ -3739,6 +3740,7 @@ public enum WebAssets {
                   if (typeof msg.boardGenRunning === 'boolean') boardGenRunning = msg.boardGenRunning;
                   if (msg.boardGenStatus !== undefined) boardGenStatus = msg.boardGenStatus;
                   if (msg.boardGenTranscript !== undefined) boardGenTranscript = msg.boardGenTranscript;
+                  boardGenModelWarning = msg.boardGenModelWarning || null;
                   boardGenError = msg.error || null;
                 }
                 if (msg.snapshot) {
@@ -4028,6 +4030,13 @@ public enum WebAssets {
                     <button class="opt-pill ${hostGenDiff === 'Classic' ? 'active' : ''}" data-gdiff="Classic">Classic</button>
                     <button class="opt-pill ${hostGenDiff === 'Tournament' ? 'active' : ''}" data-gdiff="Tournament">Hard</button>
                   </div>
+                  ${(boardGenModelWarning && hostGenMode !== 'bank_only') ? `
+                    <div style="margin-top:8px;padding:9px 11px;border-radius:10px;background:rgba(255,159,28,0.16);border:1px solid rgba(255,159,28,0.55);font-size:12px;color:#FFE2B3;line-height:1.4;">
+                      <div style="font-weight:800;margin-bottom:4px;">⚠️ Small Model Board Warning</div>
+                      <div>${esc(boardGenModelWarning)}</div>
+                      <button class="btn btn-glass btn-sm" style="margin-top:6px;padding:6px 10px;font-size:12px;border-color:rgba(255,159,28,0.55);color:#FFD58A;" data-gmode="bank_only">Switch to Offline Bank</button>
+                    </div>
+                  ` : ''}
                   <div class="grid2" style="margin-top:10px;">
                     <button class="btn btn-glass btn-sm" data-act="deal_offline_board" ${boardGenRunning ? 'disabled' : ''}>🎲 Deal Offline</button>
                     <button class="btn btn-glass btn-sm" id="hostRandomBuildBtn" ${boardGenRunning ? 'disabled' : ''}>✨ Truly Random</button>

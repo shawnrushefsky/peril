@@ -485,6 +485,10 @@ public final class SettingsStore: ObservableObject {
         }
     }
 
+    public var smallModelBoardWarning: String? {
+        LocalModelRecommender.boardGenerationWarning(provider: llmProvider, modelId: activeLLMModel)
+    }
+
     public func makeActiveLLMConfig() -> LLMConfig {
         let baseURL: String?
         switch llmProvider {

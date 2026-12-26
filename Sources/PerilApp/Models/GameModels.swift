@@ -867,6 +867,62 @@ public enum LocalModelRecommender {
         }
     }
 
+    /// Parses the approximate total parameter count (in billions) from a model identifier
+    /// (e.g. `"qwen4:35b-a3b"` -> 35.0, `"mixtral:8x7b"` -> 56.0, `"qwen3.5:4b"` -> 4.0, `"phi4-mini"` -> 3.8).
+    public static func estimatedParametersB(for modelId: String) -> Double? {
+        let lower = modelId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return nil }
+
+        // MoE multiplier form like "8x7b" or "8x22b"
+        if let moeRegex = try? NSRegularExpression(pattern: #"(?:^|[^0-9])(\d+)x(\d+(?:\.\d+)?)b(?:\b|[^a-z])"#),
+           let match = moeRegex.firstMatch(in: lower, range: NSRange(lower.startIndex..., in: lower)),
+           match.numberOfRanges >= 3,
+           let r1 = Range(match.range(at: 1), in: lower),
+           let r2 = Range(match.range(at: 2), in: lower),
+           let count = Double(lower[r1]),
+           let each = Double(lower[r2]) {
+            return count * each
+        }
+
+        // Standard size tag like "35b", "27b", "14b", "9b", "8b", "4b", "1.5b", "0.8b"
+        // (First match captures total params on MoE tags like "qwen4:35b-a3b" -> 35.0)
+        if let regex = try? NSRegularExpression(pattern: #"(?:^|[^0-9a-z])(\d+(?:\.\d+)?)b(?:\b|[^a-z])"#),
+           let match = regex.firstMatch(in: lower, range: NSRange(lower.startIndex..., in: lower)),
+           match.numberOfRanges >= 2,
+           let range = Range(match.range(at: 1), in: lower),
+           let paramsB = Double(lower[range]) {
+            return paramsB
+        }
+
+        // Known untagged local model families
+        if lower == "qwen4" || lower == "qwen4:latest" { return 35.0 }
+        if lower.contains("tinyllama") { return 1.1 }
+        if lower.contains("smollm") { return 1.7 }
+        if lower.contains("phi4-mini") || lower.contains("phi-4-mini") || lower.contains("phi3-mini") || lower.contains("phi-3-mini") || lower == "phi3" || lower == "phi3:latest" { return 3.8 }
+        if lower == "llama3.2" || lower == "llama3.2:latest" { return 3.0 }
+        if lower == "gemma3" || lower == "gemma3:latest" { return 4.0 }
+        if lower == "mistral" || lower == "mistral:latest" || lower == "qwen2.5" || lower == "qwen2.5:latest" || lower == "deepseek-r1" || lower == "deepseek-r1:latest" { return 7.0 }
+        if lower == "llama3" || lower == "llama3:latest" || lower == "llama3.1" || lower == "llama3.1:latest" || lower == "qwen3" || lower == "qwen3:latest" { return 8.0 }
+
+        return nil
+    }
+
+    /// Returns a user-facing warning when the selected model is too small (<14B params) for reliable
+    /// 61-clue board generation, while reassuring users it still works great for live judging & banter.
+    public static func boardGenerationWarning(provider: LLMProviderKind, modelId: String) -> String? {
+        let clean = modelId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        guard let paramsB = estimatedParametersB(for: clean), paramsB < 14.0 else {
+            return nil
+        }
+
+        let sizeLabel = paramsB == floor(paramsB) ? "\(Int(paramsB))B" : String(format: "%.1fB", paramsB)
+        if paramsB <= 9.5 {
+            return "Small model (\(clean), ~\(sizeLabel)): great for fast live judging & banter, but models under 14B often hallucinate facts, leak answers, or repeat clues when generating 61-clue boards. For best boards, use Verified Bank Only, a 14B+ local model, or a cloud LLM."
+        }
+        return "Compact model (\(clean), ~\(sizeLabel)): works well for live judging, though 14B+ local models, cloud LLMs, or Verified Bank Only produce more accurate 61-clue boards."
+    }
+
     /// Estimates memory footprint (GB) of a local model tag from its parameter size & quantization.
     public static func estimatedMemoryGB(for modelId: String) -> Double {
         let lower = modelId.lowercased()

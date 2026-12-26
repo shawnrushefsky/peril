@@ -819,6 +819,22 @@ public struct SettingsView: View {
             .controlSize(.small)
         }
 
+        if let boardWarning = LocalModelRecommender.boardGenerationWarning(provider: provider, modelId: requestedModel) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .font(.caption)
+                    .padding(.top, 1)
+                Text(boardWarning)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+        }
+
         Text(setupHint + " Tip: If a model isn't installed yet, click Download (or Test Active LLM) and Peril will pull it automatically.")
             .font(.caption)
             .foregroundStyle(.secondary)

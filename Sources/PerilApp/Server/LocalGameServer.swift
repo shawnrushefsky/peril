@@ -865,7 +865,8 @@ public final class LocalGameServer: ObservableObject {
             hasConfiguredLLM: settings.hasConfiguredLLM,
             boardGenRunning: hostBoardGenRunning,
             boardGenStatus: hostBoardGenStatus,
-            boardGenTranscript: hostBoardGenTranscript
+            boardGenTranscript: hostBoardGenTranscript,
+            boardGenModelWarning: settings.smallModelBoardWarning
         )
     }
 

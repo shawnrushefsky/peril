@@ -187,6 +187,28 @@ public struct BoardGeneratorSheet: View {
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color.yellow.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
+            } else if mode != .bankOnly, let smallWarning = settings.smallModelBoardWarning {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                        .padding(.top, 1)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(smallWarning)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.95))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("Switch to Verified Bank Only (6,106 curated clues)") {
+                            mode = .bankOnly
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.orange)
+                        .controlSize(.small)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.16), in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.orange.opacity(0.55), lineWidth: 1))
             }
 
             VStack(alignment: .leading, spacing: 8) {
