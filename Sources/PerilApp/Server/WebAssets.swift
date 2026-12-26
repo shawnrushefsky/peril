@@ -3269,11 +3269,20 @@ public enum WebAssets {
                 const p = state.players.find(x => x.id === fs.currentRevealPlayerId);
                 const isRight = sub && sub.judgeResult && (sub.judgeResult.verdict === 'correct' || sub.judgeResult.verdict === 'phrasing_warning');
                 if (sub && p) {
+                  const wagerRevealed = !!sub.isWagerRevealed && sub.wager != null;
+                  const wAmt = sub.wager || 0;
+                  const deltaLabel = wAmt === 0 ? '$0' : `${isRight ? '+' : '-'}${money(wAmt)}`;
+                  const wagerRow = wagerRevealed
+                    ? `<div style="display:flex;gap:24px;justify-content:center;align-items:center;margin-top:8px;"><span style="font-size:28px;font-weight:900;color:${wAmt === 0 ? 'var(--gold)' : (isRight ? '#8CFFC8' : '#FFB3BA')};">${deltaLabel}</span><span style="font-size:28px;font-weight:800;color:var(--gold);">Total: ${money(p.score)}</span></div>`
+                    : `<div style="font-size:24px;font-weight:900;letter-spacing:0.14em;color:var(--gold);margin-top:10px;opacity:0.9;">WAGER: • • • •</div>`;
                   revealBlock = `
                     <div class="final-card" style="border-color:${isRight ? 'var(--green)' : 'var(--red)'};">
-                      <div style="font-size:34px;font-weight:900;">${esc(p.name)}</div>
+                      <div style="display:flex;gap:12px;justify-content:center;align-items:center;">
+                        <span style="font-size:34px;font-weight:900;">${esc(p.name)}</span>
+                        <span style="font-size:15px;font-weight:900;letter-spacing:0.1em;padding:4px 12px;border-radius:999px;background:${isRight ? 'var(--green)' : 'var(--red)'};color:#fff;">${isRight ? 'CORRECT' : 'INCORRECT'}</span>
+                      </div>
                       <div style="font-family:Georgia,serif;font-size:32px;margin:10px 0;color:${isRight ? '#8CFFC8' : '#FFB3BA'};">"${esc(sub.responseText || '(No response)')}"</div>
-                      <div style="font-size:26px;font-weight:800;color:var(--gold);">Wager: ${money(sub.wager || 0)}</div>
+                      ${wagerRow}
                     </div>
                   `;
                 }
@@ -4024,7 +4033,11 @@ public enum WebAssets {
             } else if (phase === 'finalCategoryWager') {
               heroHTML = `<button class="btn btn-gold" data-act="start_final_clue">▶ Start Final Peril Clue Now</button>`;
             } else if (phase === 'finalReveal') {
-              heroHTML = `<button class="btn btn-gold" data-act="reveal_next_final">▶ Reveal Next Contestant</button>`;
+              const curSub = state.finalState && state.finalState.currentRevealPlayerId
+                ? (state.finalState.revealedSubmissions || []).find(s => s.playerId === state.finalState.currentRevealPlayerId)
+                : null;
+              const waitingWager = !!(curSub && curSub.isRevealed && !curSub.isWagerRevealed);
+              heroHTML = `<button class="btn btn-gold" data-act="reveal_next_final">${waitingWager ? '▶ Reveal Wager' : '▶ Reveal Next Contestant'}</button>`;
             } else if (phase === 'gameOver') {
               if (t && !t.isComplete) {
                 heroHTML = `

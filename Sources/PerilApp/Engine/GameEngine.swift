@@ -3282,7 +3282,8 @@ public final class GameEngine: ObservableObject {
             self.hostBannerText = "Pens down! Let's reveal each contestant's Final Peril response."
             self.broadcast()
 
-            // Pre-generate ALL contestants' reveal lines concurrently while the intro plays -> 0ms TTS wait down the line!
+            // Pre-generate ALL contestants' 2-step reveal lines (Answer FIRST, then Wager!) concurrently
+            // while the intro plays -> 0ms TTS wait during the suspenseful reveal!
             if self.settings.hostVoiceEnabled {
                 var revealQueue: [String] = []
                 var anyRight = false
@@ -3295,9 +3296,13 @@ public final class GameEngine: ObservableObject {
                     if isRight { anyRight = true }
                     let wrote = sub?.responseText?.isEmpty == false ? sub!.responseText! : "nothing"
                     let projectedScore = baseScore + (isRight ? wager : -wager)
-                    revealQueue.append(Self.finalRevealSpokenLine(
+                    revealQueue.append(Self.finalRevealAnswerSpokenLine(
                         playerName: pName,
                         wrote: wrote,
+                        isCorrect: isRight
+                    ))
+                    revealQueue.append(Self.finalRevealWagerSpokenLine(
+                        playerName: pName,
                         isCorrect: isRight,
                         wager: wager,
                         previousScore: baseScore,
@@ -3319,27 +3324,102 @@ public final class GameEngine: ObservableObject {
         }
     }
 
-    private static func finalRevealSpokenLine(
+    private static func finalRevealAnswerSpokenLine(
         playerName: String,
         wrote: String,
+        isCorrect: Bool
+    ) -> String {
+        if wrote == "nothing" {
+            return "\(playerName), you didn't get an answer down in time."
+        }
+        if isCorrect {
+            return "\(playerName), let's see what you wrote: \(wrote). That is correct!"
+        } else {
+            return "\(playerName), let's see what you wrote: \(wrote). Sorry, that's not what we were looking for."
+        }
+    }
+
+    private static func finalRevealWagerSpokenLine(
+        playerName: String,
         isCorrect: Bool,
         wager: Int,
         previousScore: Int = 0,
         newScore: Int
     ) -> String {
         if isCorrect {
+            if wager == 0 {
+                return "Let's see your wager... zero dollars, so you stay at \(newScore) dollars."
+            }
             let outOfRed = (previousScore < 0 && newScore >= 0) ? " — out of the red" : ""
-            return "\(playerName), you wrote: \(wrote). That is correct! You wagered \(wager) dollars, bringing your total to \(newScore) dollars\(outOfRed)."
+            return "And how much did you risk? \(wager) dollars! That brings your total to \(newScore) dollars\(outOfRed)."
         } else {
-            return "\(playerName), you wrote: \(wrote). Sorry, that's not it. That costs you \(wager) dollars, bringing your total to \(newScore) dollars."
+            if wager == 0 {
+                return "Let's see your wager... zero dollars! Smart save — you stay right at \(newScore) dollars."
+            }
+            return "And how much does that cost you? \(wager) dollars, dropping your total to \(newScore) dollars."
         }
+    }
+
+    /// True when the current Final Peril contestant's answer is on screen and their wager is next to drop.
+    public var isAwaitingFinalWagerReveal: Bool {
+        guard phase == .finalReveal,
+              let fc = finalContext,
+              fc.currentRevealIndex >= 0,
+              fc.currentRevealIndex < fc.eligiblePlayerIds.count else { return false }
+        let pid = fc.eligiblePlayerIds[fc.currentRevealIndex]
+        guard let sub = fc.submissions[pid] else { return false }
+        return sub.isRevealed && !sub.isWagerRevealed
     }
 
     public func revealNextFinalPlayer() {
         guard phase == .finalReveal, var fc = finalContext else { return }
+
+        // Stage B (Wager Reveal): If the current contestant's answer is shown but their wager is still hidden,
+        // reveal the wager NOW, apply the score delta, and build suspense before moving to the next player!
+        if fc.currentRevealIndex >= 0 && fc.currentRevealIndex < fc.eligiblePlayerIds.count {
+            let currentPid = fc.eligiblePlayerIds[fc.currentRevealIndex]
+            if var currentSub = fc.submissions[currentPid], currentSub.isRevealed && !currentSub.isWagerRevealed {
+                currentSub.isWagerRevealed = true
+                let wager = currentSub.wager ?? 0
+                let isCorrect = currentSub.judgeResult?.verdict == .correct || currentSub.judgeResult?.verdict == .phrasingWarning
+                let scoreBeforeFinal = player(id: currentPid)?.score ?? 0
+                if let pIdx = players.firstIndex(where: { $0.id == currentPid }) {
+                    players[pIdx].score += isCorrect ? wager : -wager
+                }
+                fc.submissions[currentPid] = currentSub
+                finalContext = fc
+
+                let pName = player(id: currentPid)?.name ?? "Player"
+                let newScore = player(id: currentPid)?.score ?? 0
+                let deltaStr = wager == 0 ? "$0" : "\(isCorrect ? "+" : "-")$\(wager)"
+                let totalStr = newScore < 0 ? "-$\(abs(newScore))" : "$\(newScore)"
+                hostBannerText = "\(pName) wagered $\(wager) (\(deltaStr)) — Total: \(totalStr)"
+                playSFX(wager == 0 ? .voiceSelect : (isCorrect ? .correct : .incorrect))
+                broadcast()
+
+                speechFlowTask?.cancel()
+                speechFlowTask = Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let wagerLine = Self.finalRevealWagerSpokenLine(
+                        playerName: pName,
+                        isCorrect: isCorrect,
+                        wager: wager,
+                        previousScore: scoreBeforeFinal,
+                        newScore: newScore
+                    )
+                    await self.speakHost(wagerLine)
+                    // Pause briefly so everyone sees the new podium score, then move to the next contestant!
+                    try? await Task.sleep(for: .milliseconds(900))
+                    guard !Task.isCancelled, self.phase == .finalReveal else { return }
+                    self.revealNextFinalPlayer()
+                }
+                return
+            }
+        }
+
         let nextIndex = fc.currentRevealIndex + 1
 
-        // All contestants have been revealed!
+        // All contestants have had both answer & wager revealed!
         if nextIndex >= fc.eligiblePlayerIds.count {
             // If nobody got it right, reveal the canonical answer now before crowning the champion!
             if !fc.isAnswerRevealed {
@@ -3363,26 +3443,23 @@ public final class GameEngine: ObservableObject {
             return
         }
 
+        // Stage A (Answer Reveal): Reveal ONLY the contestant's response & verdict — hold the wager back!
         fc.currentRevealIndex = nextIndex
         let pid = fc.eligiblePlayerIds[nextIndex]
         var sub = fc.submissions[pid] ?? FinalSubmission(playerId: pid)
         sub.isRevealed = true
-        let wager = sub.wager ?? 0
+        sub.isWagerRevealed = false
         let isCorrect = sub.judgeResult?.verdict == .correct || sub.judgeResult?.verdict == .phrasingWarning
         if isCorrect {
             // Authentic Jeopardy rule: once a contestant reveals the right response, the answer is now known!
             fc.isAnswerRevealed = true
-        }
-        let scoreBeforeFinal = player(id: pid)?.score ?? 0
-        if let pIdx = players.firstIndex(where: { $0.id == pid }) {
-            players[pIdx].score += isCorrect ? wager : -wager
         }
         fc.submissions[pid] = sub
         finalContext = fc
 
         let pName = player(id: pid)?.name ?? "Player"
         let wrote = sub.responseText?.isEmpty == false ? sub.responseText! : "nothing"
-        let outcome = isCorrect ? "Correct! Adding $\(wager)" : "Sorry, that costs $\(wager)"
+        let outcome = isCorrect ? "Correct! Now for the wager..." : "Not quite — let's see the wager..."
         hostBannerText = "\(pName): \"\(wrote)\" — \(outcome)"
         playSFX(isCorrect ? .correct : .incorrect)
         broadcast()
@@ -3390,18 +3467,14 @@ public final class GameEngine: ObservableObject {
         speechFlowTask?.cancel()
         speechFlowTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            let newScore = self.player(id: pid)?.score ?? 0
-            let spokenLine = Self.finalRevealSpokenLine(
+            let answerLine = Self.finalRevealAnswerSpokenLine(
                 playerName: pName,
                 wrote: wrote,
-                isCorrect: isCorrect,
-                wager: wager,
-                previousScore: scoreBeforeFinal,
-                newScore: newScore
+                isCorrect: isCorrect
             )
-            await self.speakHost(spokenLine)
-            // Automatically continue down the line to the next contestant (or final answer/champion)!
-            try? await Task.sleep(for: .milliseconds(850))
+            await self.speakHost(answerLine)
+            // Beat of dramatic suspense before revealing their bet!
+            try? await Task.sleep(for: .milliseconds(750))
             guard !Task.isCancelled, self.phase == .finalReveal else { return }
             self.revealNextFinalPlayer()
         }
@@ -3505,7 +3578,11 @@ public final class GameEngine: ObservableObject {
                 ? fc.eligiblePlayerIds[fc.currentRevealIndex]
                 : nil
             let revealedSubs = fc.eligiblePlayerIds.compactMap { pid -> FinalSubmission? in
-                guard let sub = fc.submissions[pid], sub.isRevealed else { return nil }
+                guard var sub = fc.submissions[pid], sub.isRevealed else { return nil }
+                // Hide the wager from public snapshots until Stage B (wager reveal) to preserve suspense!
+                if !sub.isWagerRevealed {
+                    sub.wager = nil
+                }
                 return sub
             }
             return PublicFinalState(

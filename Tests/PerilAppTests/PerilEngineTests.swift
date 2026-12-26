@@ -814,15 +814,42 @@ final class PerilEngineTests: XCTestCase {
         // Before revealing anyone: answer MUST NOT be spoiled!
         XCTAssertNil(engine.makePublicSnapshot().finalState?.revealedAnswer)
 
-        // Reveal Alice (lowest score, wrong): answer MUST STILL NOT be spoiled before Bob!
+        // Stage A — Reveal Alice's ANSWER first (lowest score, wrong):
+        // wager MUST remain hidden, score MUST remain unchanged ($1000), and canonical answer MUST NOT be spoiled!
         engine.revealNextFinalPlayer()
         XCTAssertEqual(engine.finalContext?.currentRevealIndex, 0)
-        XCTAssertEqual(engine.player(id: p1.id)?.score, 500)
-        XCTAssertNil(engine.makePublicSnapshot().finalState?.revealedAnswer)
+        XCTAssertTrue(engine.isAwaitingFinalWagerReveal)
+        XCTAssertEqual(engine.player(id: p1.id)?.score, 1000, "Score must stay unchanged until wager is revealed")
+        let aliceSnapA = engine.makePublicSnapshot().finalState
+        XCTAssertNil(aliceSnapA?.revealedAnswer)
+        let aliceSubA = aliceSnapA?.revealedSubmissions.first(where: { $0.playerId == p1.id })
+        XCTAssertEqual(aliceSubA?.isRevealed, true)
+        XCTAssertEqual(aliceSubA?.isWagerRevealed, false)
+        XCTAssertNil(aliceSubA?.wager, "Public snapshot must redact wager until Stage B")
 
-        // Reveal Bob (higher score, wrong): still waiting for post-contestant canonical answer beat
+        // Stage B — Reveal Alice's WAGER now ($500): score drops from $1000 to $500!
+        engine.revealNextFinalPlayer()
+        XCTAssertEqual(engine.finalContext?.currentRevealIndex, 0)
+        XCTAssertFalse(engine.isAwaitingFinalWagerReveal)
+        XCTAssertEqual(engine.player(id: p1.id)?.score, 500)
+        let aliceSnapB = engine.makePublicSnapshot().finalState
+        XCTAssertNil(aliceSnapB?.revealedAnswer)
+        let aliceSubB = aliceSnapB?.revealedSubmissions.first(where: { $0.playerId == p1.id })
+        XCTAssertEqual(aliceSubB?.isWagerRevealed, true)
+        XCTAssertEqual(aliceSubB?.wager, 500)
+
+        // Stage A — Reveal Bob's ANSWER first (higher score, wrong): score still $2000 & wager redacted!
         engine.revealNextFinalPlayer()
         XCTAssertEqual(engine.finalContext?.currentRevealIndex, 1)
+        XCTAssertTrue(engine.isAwaitingFinalWagerReveal)
+        XCTAssertEqual(engine.player(id: p2.id)?.score, 2000)
+        XCTAssertNil(engine.makePublicSnapshot().finalState?.revealedSubmissions.first(where: { $0.playerId == p2.id })?.wager)
+        XCTAssertNil(engine.makePublicSnapshot().finalState?.revealedAnswer)
+
+        // Stage B — Reveal Bob's WAGER ($1000): score drops to $1000, still waiting for canonical answer beat
+        engine.revealNextFinalPlayer()
+        XCTAssertEqual(engine.finalContext?.currentRevealIndex, 1)
+        XCTAssertFalse(engine.isAwaitingFinalWagerReveal)
         XCTAssertEqual(engine.player(id: p2.id)?.score, 1000)
         XCTAssertNil(engine.makePublicSnapshot().finalState?.revealedAnswer)
 
@@ -833,6 +860,10 @@ final class PerilEngineTests: XCTestCase {
 
         engine.revealNextFinalPlayer()
         XCTAssertEqual(engine.phase, .gameOver)
+
+        // Web TV & Host Remote include two-stage wager reveal UI
+        XCTAssertTrue(WebAssets.tvBoardHTML().contains("isWagerRevealed"))
+        XCTAssertTrue(WebAssets.hostRemoteHTML().contains("Reveal Wager"))
     }
 
     func testPhotoAndMusicalClueMediaAndTrulyRandomSelection() async throws {
@@ -4301,5 +4332,57 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertEqual(engine.selectedBoard.dialogueHelpers?.openingIntro, "Welcome to Peril! Tonight is all about custom trivia.")
         XCTAssertEqual(engine.selectedBoard.dialogueHelpers?.doubleRoundIntro, "Time to double the stakes.")
         XCTAssertEqual(engine.selectedBoard.dialogueHelpers?.finalPerilTeaser, "Everything comes down to this last wager.")
+    }
+
+    func testThemedOfflineAssembleBoardPrioritizesOnTopicFinalPerilClue() throws {
+        // Build 12 filler categories (60 clues, all rank 3) PLUS 1 leftover off-theme hard clue (rank 3)
+        // AND 1 on-theme clue ("SPACE EXPLORATION", rank 2). Even though the off-theme leftover is higher difficulty,
+        // assembleBoard(theme: "Space Exploration") MUST pick the on-theme Space clue for Final Peril!
+        var buckets: [String: [OpenClueItem]] = [:]
+        for c in 1...12 {
+            buckets["GENERAL TOPIC \(c)"] = (1...5).map { q in
+                OpenClueItem(
+                    category: "GENERAL TOPIC \(c)",
+                    prompt: "General clue number \(c)-\(q) in trivia.",
+                    answer: "GenAnswer\(c)_\(q)",
+                    difficultyRank: 3
+                )
+            }
+        }
+        buckets["OFF-THEME LEFTOVER"] = [
+            OpenClueItem(
+                category: "OFF-THEME LEFTOVER",
+                prompt: "This medieval monarch signed a charter in 1215.",
+                answer: "King John",
+                difficultyRank: 3
+            )
+        ]
+        buckets["SPACE EXPLORATION"] = [
+            OpenClueItem(
+                category: "SPACE EXPLORATION",
+                prompt: "This 1977 NASA space exploration probe became the first human-made object to enter interstellar space.",
+                answer: "Voyager 1",
+                difficultyRank: 2
+            )
+        ]
+
+        let board = try OpenTriviaService.assembleBoard(
+            from: buckets,
+            title: "Space Exploration Deal",
+            description: "Themed board test.",
+            difficulty: "Classic",
+            idPrefix: "test-theme",
+            theme: "Space Exploration"
+        )
+        XCTAssertEqual(board.finalClue.category, "SPACE EXPLORATION")
+        XCTAssertEqual(board.finalClue.answer, "Voyager 1")
+
+        // Backwards-compatible decoding of legacy FinalSubmission JSON without isWagerRevealed
+        let legacySubJSON = """
+        {"playerId":"p1","wager":500,"responseText":"What is Paris?","isRevealed":true}
+        """.data(using: .utf8)!
+        let decodedSub = try JSONDecoder().decode(FinalSubmission.self, from: legacySubJSON)
+        XCTAssertTrue(decodedSub.isRevealed)
+        XCTAssertTrue(decodedSub.isWagerRevealed, "Legacy revealed FinalSubmission should default isWagerRevealed to isRevealed")
     }
 }

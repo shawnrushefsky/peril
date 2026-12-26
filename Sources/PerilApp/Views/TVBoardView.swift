@@ -1016,25 +1016,54 @@ public struct TVBoardView: View {
                         let pName = engine.player(id: pid)?.name ?? "Contestant"
                         let sub = fc.submissions[pid]
                         let isRight = sub?.judgeResult?.verdict == .correct || sub?.judgeResult?.verdict == .phrasingWarning
+                        let wagerRevealed = sub?.isWagerRevealed ?? false
                         let wager = sub?.wager ?? 0
-                        let newScore = engine.player(id: pid)?.score ?? 0
-                        VStack(spacing: 14 * scale) {
-                            Text(pName)
-                                .font(.system(size: 40 * scale, weight: .black))
-                                .foregroundStyle(.white)
+                        let currentScore = engine.player(id: pid)?.score ?? 0
+                        VStack(spacing: 16 * scale) {
+                            HStack(spacing: 12 * scale) {
+                                Text(pName)
+                                    .font(.system(size: 40 * scale, weight: .black))
+                                    .foregroundStyle(.white)
+                                Text(isRight ? "CORRECT" : "INCORRECT")
+                                    .font(.system(size: 18 * scale, weight: .black))
+                                    .tracking(1.5 * scale)
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 14 * scale)
+                                    .padding(.vertical, 6 * scale)
+                                    .background((isRight ? emerald : crimson).opacity(0.9), in: Capsule())
+                            }
                             Text("\"\(sub?.responseText?.isEmpty == false ? sub!.responseText! : "(No response)")\"")
                                 .font(.custom("Georgia-Bold", size: 36 * scale))
                                 .foregroundStyle(isRight ? emerald : crimson)
                                 .multilineTextAlignment(.center)
-                            HStack(spacing: 24 * scale) {
-                                Text("\(isRight ? "+" : "-")$\(wager)")
-                                    .font(.system(size: 30 * scale, weight: .black))
-                                    .foregroundStyle(isRight ? emerald : crimson)
-                                Text("Total: \(newScore < 0 ? "-$" : "$")\(abs(newScore))")
-                                    .font(.system(size: 30 * scale, weight: .bold))
-                                    .foregroundStyle(gold)
+                            if wagerRevealed {
+                                HStack(spacing: 24 * scale) {
+                                    Text(wager == 0 ? "$0" : "\(isRight ? "+" : "-")$\(wager)")
+                                        .font(.system(size: 32 * scale, weight: .black))
+                                        .foregroundStyle(wager == 0 ? gold : (isRight ? emerald : crimson))
+                                    Text("Total: \(currentScore < 0 ? "-$" : "$")\(abs(currentScore))")
+                                        .font(.system(size: 32 * scale, weight: .bold))
+                                        .foregroundStyle(gold)
+                                }
+                                .transition(.scale.combined(with: .opacity))
+                            } else {
+                                HStack(spacing: 14 * scale) {
+                                    Text("WAGER:")
+                                        .font(.system(size: 24 * scale, weight: .black))
+                                        .tracking(2 * scale)
+                                        .foregroundStyle(gold.opacity(0.85))
+                                    Text("• • • •")
+                                        .font(.system(size: 26 * scale, weight: .black))
+                                        .foregroundStyle(gold)
+                                        .padding(.horizontal, 18 * scale)
+                                        .padding(.vertical, 6 * scale)
+                                        .background(gold.opacity(0.16), in: RoundedRectangle(cornerRadius: 10 * scale))
+                                        .overlay(RoundedRectangle(cornerRadius: 10 * scale).stroke(gold.opacity(0.5), lineWidth: 1.5))
+                                }
+                                .transition(.opacity)
                             }
                         }
+                        .animation(.spring(response: 0.38, dampingFraction: 0.8), value: wagerRevealed)
                         .padding(32 * scale)
                         .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 18 * scale))
                         .overlay(RoundedRectangle(cornerRadius: 18 * scale).stroke(isRight ? emerald : crimson, lineWidth: 3))

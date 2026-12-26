@@ -282,7 +282,8 @@ public final class QuestionBankStore: ObservableObject {
             title: title,
             description: "Dealt 100% offline from your pre-translated \(clues.count)-clue Jeopardy bank (zero API calls).",
             difficulty: "Classic",
-            idPrefix: "offline"
+            idPrefix: "offline",
+            theme: theme
         )
 
         let usedPrompts = (board.singleRound + board.doubleRound).flatMap(\.clues).map { $0.prompt.lowercased() } + [board.finalClue.prompt.lowercased()]

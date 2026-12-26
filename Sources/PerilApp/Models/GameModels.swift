@@ -889,19 +889,39 @@ public struct FinalSubmission: Codable, Sendable, Equatable {
     public var responseText: String?
     public var judgeResult: JudgeResult?
     public var isRevealed: Bool
+    /// Two-stage authentic Jeopardy! reveal: first reveal the player's answer (`isRevealed = true`),
+    /// then reveal their wager & apply the score change (`isWagerRevealed = true`) to build suspense!
+    public var isWagerRevealed: Bool
 
     public init(
         playerId: String,
         wager: Int? = nil,
         responseText: String? = nil,
         judgeResult: JudgeResult? = nil,
-        isRevealed: Bool = false
+        isRevealed: Bool = false,
+        isWagerRevealed: Bool = false
     ) {
         self.playerId = playerId
         self.wager = wager
         self.responseText = responseText
         self.judgeResult = judgeResult
         self.isRevealed = isRevealed
+        self.isWagerRevealed = isWagerRevealed
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case playerId, wager, responseText, judgeResult, isRevealed, isWagerRevealed
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.playerId = try c.decode(String.self, forKey: .playerId)
+        self.wager = try c.decodeIfPresent(Int.self, forKey: .wager)
+        self.responseText = try c.decodeIfPresent(String.self, forKey: .responseText)
+        self.judgeResult = try c.decodeIfPresent(JudgeResult.self, forKey: .judgeResult)
+        let revealed = try c.decodeIfPresent(Bool.self, forKey: .isRevealed) ?? false
+        self.isRevealed = revealed
+        self.isWagerRevealed = try c.decodeIfPresent(Bool.self, forKey: .isWagerRevealed) ?? revealed
     }
 }
 

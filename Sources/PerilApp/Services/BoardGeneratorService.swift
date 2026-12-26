@@ -526,16 +526,13 @@ public final class BoardGeneratorService: Sendable {
         var bankCount = singleResult.bankClueCount + doubleResult.bankClueCount
         var aiCount = singleResult.aiClueCount + doubleResult.aiClueCount
 
-        // In themed Hybrid mode, only pull Final Peril from the bank if it genuinely matches the theme;
-        // otherwise author a dedicated on-theme Final Peril so the finale fits the episode!
+        // In themed Hybrid mode (when LLM gap-fill is enabled), ALWAYS author a dedicated on-theme Final Peril
+        // so the show's climax unmistakably matches the episode's topic instead of settling for a loosely matched bank leftover!
         let bestBankFinal: BankClue?
-        if let candidate = remainingHard.first {
-            if allowOriginalGapFill && !themeTokens.isEmpty {
-                let rel = QuestionBankStore.themeRelevanceScore(clue: candidate, tokens: themeTokens)
-                bestBankFinal = rel >= 2.5 ? candidate : nil
-            } else {
-                bestBankFinal = candidate
-            }
+        if allowOriginalGapFill && !trulyRandom {
+            bestBankFinal = nil
+        } else if let candidate = remainingHard.first {
+            bestBankFinal = candidate
         } else {
             bestBankFinal = nil
         }
@@ -551,6 +548,7 @@ public final class BoardGeneratorService: Sendable {
         } else {
             let finalMeta = try await generateFinal(
                 theme: theme,
+                trulyRandom: trulyRandom,
                 difficulty: difficulty,
                 extraInstructions: extraInstructions,
                 avoidCategoryTitles: Array(usedCatTitles),
@@ -922,7 +920,8 @@ public final class BoardGeneratorService: Sendable {
             title: "\(theme) (Verified Bank)",
             description: "100% pre-validated 61-clue board assembled locally from your Question Bank (no LLM required).",
             difficulty: difficulty,
-            idPrefix: "bank-curated"
+            idPrefix: "bank-curated",
+            theme: theme
         )
     }
 
@@ -975,6 +974,7 @@ public final class BoardGeneratorService: Sendable {
 
         let finalMeta = try await generateFinal(
             theme: trulyRandom ? "Eclectic General Trivia" : theme,
+            trulyRandom: trulyRandom,
             difficulty: difficulty,
             extraInstructions: extraInstructions,
             avoidCategoryTitles: allTitles,
@@ -1152,6 +1152,7 @@ public final class BoardGeneratorService: Sendable {
     private func repairAnyAnswerLeaks(
         in categories: [TriviaCategory],
         avoidAnswers: [String],
+        theme: String? = nil,
         config: LLMConfig
     ) async -> [TriviaCategory] {
         struct LeakItem {
@@ -1180,12 +1181,16 @@ public final class BoardGeneratorService: Sendable {
             return "- categoryIndex:\(l.cIdx), clueIndex:\(l.qIdx) | Cat: \"\(l.catTitle)\" | Prompt: \"\(l.clue.prompt)\" | Answer: \"\(l.clue.answer)\" (leaks in \(whereStr))"
         }.joined(separator: "\n")
 
+        let themeConstraint = (theme?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? "\n- STAY ON TOPIC: Keep every repaired category and clue squarely within the episode theme \"\(theme!)\" AND ensure the clue literally matches its own category title."
+            : "\n- Keep every repaired clue squarely matching its own category title."
+
         let systemPrompt = """
         You are the quality editor for "Peril!", a Jeopardy-style trivia show.
         Each clue listed below accidentally gives away its own answer inside the clue prompt or category title.
         Fix each item cleanly:
         - Either rewrite the declarative "prompt" so it contains ZERO words from "answer", OR replace the clue with a fresh factual clue & unique answer that fits the category without appearing in the category title or prompt.
-        - If the category title itself spoils an answer, you may also provide a cleaner, spoiler-free ALL-CAPS "newCategoryTitle" (or null if the existing title is fine after replacing the clue).
+        - If the category title itself spoils an answer, you may also provide a cleaner, spoiler-free ALL-CAPS "newCategoryTitle" (or null if the existing title is fine after replacing the clue).\(themeConstraint)
         - Every prompt MUST remain a declarative Jeopardy statement (never a question ending in "?").
         Return ONLY valid JSON:
         {"fixes": [{"categoryIndex": 0, "clueIndex": 0, "newCategoryTitle": null, "prompt": "...", "answer": "..."}]}
@@ -1227,16 +1232,31 @@ public final class BoardGeneratorService: Sendable {
 
     private func generateFinal(
         theme: String,
+        trulyRandom: Bool = false,
         difficulty: String,
         extraInstructions: String,
         avoidCategoryTitles: [String] = [],
         avoidAnswers: [String] = [],
         config: LLMConfig
     ) async throws -> (title: String?, description: String?, openingIntro: String?, doubleRoundIntro: String?, finalPerilTeaser: String?, finalClue: FinalClue) {
+        let themeRule: String
+        if trulyRandom {
+            themeRule = """
+            - STRICT CATEGORY-TO-CLUE MATCH: Choose a clear, classic Final Peril category distinct from tonight's earlier categories, and make sure the clue's "prompt" and "answer" LITERALLY and UNMISTAKABLY belong to that exact "category" (never a tangential or mismatched topic!).
+            """
+        } else {
+            themeRule = """
+            - STRICT TOPIC & CATEGORY ALIGNMENT (CRITICAL):
+              1. Tonight's episode theme is "\(theme)". BOTH "finalClue.category" AND "finalClue.prompt" / "finalClue.answer" MUST squarely, unmistakably belong to "\(theme)" — NEVER drift off-theme into generic trivia just to pick a category name different from Single/Double Peril! Instead, choose a fresh subtopic, milestone, or angle INSIDE "\(theme)".
+              2. "finalClue.prompt" and "finalClue.answer" MUST literally and directly match "finalClue.category" so contestants wagering on the category name get a 100% fair, directly-on-topic clue.
+            """
+        }
+
         let systemPrompt = """
         Write a memorable Final Peril clue plus a catchy 2-5 word show title, crisp 1-sentence TV-guide episode description (no clue counts or AI clichés), and three optional 1-sentence host dialogue helpers (`openingIntro` welcoming players to the episode without mentioning player counts or naming categories, `doubleRoundIntro` kicking off Double Peril without naming categories, and `finalPerilTeaser` setting the stage for Final Peril).
-        The Final Peril clue MUST clearly fit the episode's theme, be challenging and clever, and have an unmistakable, iconic single answer that was NOT already used earlier in the game.
-        CRITICAL: NEVER include the Final Peril answer (or any distinctive word/surname from it) inside the Final Peril "category" OR inside its "prompt"!
+        \(themeRule)
+        - The Final Peril clue MUST be written as a declarative Jeopardy statement (never a question ending in "?"), be challenging and iconic, and have an unmistakable single answer that was NOT already used earlier in the game.
+        - CRITICAL: NEVER include the Final Peril answer (or any distinctive word/surname from it) inside the Final Peril "category" OR inside its "prompt"!
         Return ONLY valid JSON:
         {
           "title": "Catchy Episode Title",
@@ -1244,23 +1264,31 @@ public final class BoardGeneratorService: Sendable {
           "openingIntro": "Optional 1-sentence opening welcome (roster-neutral, never name categories)",
           "doubleRoundIntro": "Optional 1-sentence Double Peril kickoff without naming categories",
           "finalPerilTeaser": "Optional 1-sentence Final Peril stage setter",
+          "topicAlignmentCheck": "1-sentence verification that finalClue.category fits the episode theme AND finalClue.prompt + answer directly belong to finalClue.category",
           "finalClue": {
             "category": "ALL CAPS CATEGORY",
-            "prompt": "Clue statement...",
+            "prompt": "Declarative clue statement...",
             "answer": "Canonical answer",
             "acceptableAnswers": ["alt1"]
           }
         }
         """
 
-        let avoidLine = avoidCategoryTitles.isEmpty ? "" : "\nTonight's 12 Single & Double Peril Categories (use a fresh Final Peril category distinct from these, and reference a few in the show title/description): \(avoidCategoryTitles.joined(separator: ", "))"
+        let avoidLine: String
+        if avoidCategoryTitles.isEmpty {
+            avoidLine = ""
+        } else if trulyRandom {
+            avoidLine = "\nTonight's 12 Single & Double Peril Categories (pick a fresh Final Peril category distinct from these, and reference a few in the show title/description): \(avoidCategoryTitles.joined(separator: ", "))"
+        } else {
+            avoidLine = "\nTonight's 12 Single & Double Peril Categories (pick a fresh Final Peril subtopic/category title distinct from these while STAYING 100% ON THE THEME \"\(theme)\"): \(avoidCategoryTitles.joined(separator: ", "))"
+        }
         let avoidAnsLine = avoidAnswers.isEmpty ? "" : "\nDo NOT reuse any of these earlier answers: \(avoidAnswers.joined(separator: ", "))"
         let userPrompt = "Theme: \(theme)\nDifficulty: \(difficulty)\n\(extraInstructions)\(avoidLine)\(avoidAnsLine)"
         let jsonStr = try await llmClient.completeJSON(
             systemPrompt: systemPrompt,
             userPrompt: userPrompt,
             config: config,
-            temperature: 0.7,
+            temperature: 0.65,
             maxTokens: 1024
         )
 
@@ -1269,12 +1297,18 @@ public final class BoardGeneratorService: Sendable {
               var fc = parsed.finalClue else {
             throw LLMError.invalidResponse("Failed to parse Final Peril JSON.")
         }
+        fc.category = fc.category.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         fc.prompt = OpenTriviaService.toJeopardyClue(fc.prompt)
-        // Guardrail: if Final Peril accidentally leaked its own answer into its category or prompt, repair once!
+        // Guardrail: if Final Peril accidentally leaked its own answer into its category or prompt, repair once while preserving theme!
         if OpenTriviaService.containsAnswerLeak(answer: fc.answer, in: fc.prompt)
             || OpenTriviaService.containsAnswerLeak(answer: fc.answer, in: fc.category, isCategoryTitle: true) {
             let tempCat = [TriviaCategory(title: fc.category.uppercased(), clues: [Clue(value: 1000, prompt: fc.prompt, answer: fc.answer)])]
-            let repaired = await repairAnyAnswerLeaks(in: tempCat, avoidAnswers: avoidAnswers, config: config)
+            let repaired = await repairAnyAnswerLeaks(
+                in: tempCat,
+                avoidAnswers: avoidAnswers,
+                theme: trulyRandom ? nil : theme,
+                config: config
+            )
             if let fixedCat = repaired.first, let fixedClue = fixedCat.clues.first {
                 fc.category = fixedCat.title
                 fc.prompt = fixedClue.prompt

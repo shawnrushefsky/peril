@@ -661,7 +661,8 @@ public final class OpenTriviaService: Sendable {
         title: String,
         description: String,
         difficulty: String,
-        idPrefix: String
+        idPrefix: String,
+        theme: String? = nil
     ) throws -> GameBoard {
         // Deduplicate both prompts AND canonical answers across all buckets so no two clues on a board ever share an answer!
         var seenPrompts = Set<String>()
@@ -727,7 +728,8 @@ public final class OpenTriviaService: Sendable {
         placeDailyDoubles(in: &singleRound, count: 1)
         placeDailyDoubles(in: &doubleRound, count: 2)
 
-        // Choose Final Peril clue from unused hard items or leftover pool (with a unique answer!)
+        // Choose Final Peril clue from unused items — prioritizing direct theme match FIRST when themed,
+        // and difficulty rank second (with a unique answer not already used in Single or Double Peril)!
         let usedPrompts = Set(
             singleRound.flatMap(\.clues).map { $0.prompt.lowercased() } +
             doubleRound.flatMap(\.clues).map { $0.prompt.lowercased() }
@@ -736,9 +738,31 @@ public final class OpenTriviaService: Sendable {
             singleRound.flatMap(\.clues).map { normalizedAnswerKey($0.answer) } +
             doubleRound.flatMap(\.clues).map { normalizedAnswerKey($0.answer) }
         )
+        let themeTokens = (theme?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? QuestionBankStore.themeTokens(from: theme!)
+            : []
+        func itemThemeScore(_ item: OpenClueItem) -> Double {
+            guard !themeTokens.isEmpty else { return 0 }
+            let dummy = BankClue(
+                id: "",
+                source: "",
+                category: item.category,
+                prompt: item.prompt,
+                answer: item.answer,
+                difficultyRank: item.difficultyRank
+            )
+            return QuestionBankStore.themeRelevanceScore(clue: dummy, tokens: themeTokens)
+        }
         let finalCandidates = (usableCats.flatMap(\.items) + leftoverPool)
             .filter { !usedPrompts.contains($0.prompt.lowercased()) && !usedAnswers.contains(normalizedAnswerKey($0.answer)) }
-            .sorted { $0.difficultyRank > $1.difficultyRank }
+            .sorted { a, b in
+                if !themeTokens.isEmpty {
+                    let aRel = itemThemeScore(a)
+                    let bRel = itemThemeScore(b)
+                    if aRel != bRel { return aRel > bRel }
+                }
+                return a.difficultyRank > b.difficultyRank
+            }
 
         let finalItem = finalCandidates.first ?? OpenClueItem(
             category: "WORLD GEOGRAPHY",

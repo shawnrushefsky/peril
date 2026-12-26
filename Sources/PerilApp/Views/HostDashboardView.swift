@@ -1320,7 +1320,9 @@ public struct HostDashboardView: View {
                         .keyboardShortcut(.space, modifiers: [])
                 }
                 if engine.phase == .finalReveal {
-                    Button("Reveal Next Player") { engine.revealNextFinalPlayer() }
+                    Button(engine.isAwaitingFinalWagerReveal ? "Reveal Wager" : "Reveal Next Player") {
+                        engine.revealNextFinalPlayer()
+                    }
                         .buttonStyle(StudioGoldButtonStyle())
                         .keyboardShortcut(.space, modifiers: [])
                 }

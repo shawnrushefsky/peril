@@ -786,7 +786,10 @@ public struct DesktopPlayView: View {
             Button {
                 engine.revealNextFinalPlayer()
             } label: {
-                Label("Reveal Next Contestant  [Space]", systemImage: "sparkles")
+                Label(
+                    engine.isAwaitingFinalWagerReveal ? "Reveal Wager  [Space]" : "Reveal Next Contestant  [Space]",
+                    systemImage: "sparkles"
+                )
             }
             .buttonStyle(StudioGoldButtonStyle())
         }
