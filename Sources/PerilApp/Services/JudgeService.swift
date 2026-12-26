@@ -274,7 +274,8 @@ public final class JudgeService: Sendable {
         return """
         \(hostProfile.effectivePersonaInstructions)
 
-        Task: Write a crisp, charming opening self-introduction (1-2 short sentences, 14-28 words max) introducing yourself by name (\(hostProfile.name)), welcoming players to Peril (tonight's board: "\(boardTitle)"), and cueing tonight's categories.
+        Task: Write a crisp, charming opening self-introduction (1-2 short sentences, 14-28 words max) introducing yourself by name (\(hostProfile.name)), welcoming players to Peril (tonight's board: "\(boardTitle)"), and handing off to the category reveal (e.g. "Let's take a look at tonight's categories.").
+        CRITICAL: NEVER name, list, guess, or invent any specific category titles or trivia topics in this intro — the real board categories will be revealed and read aloud immediately after you finish speaking.
         \(rosterRule)
         Always keep the poise of a classic Jeopardy host while staying unmistakably in character. Avoid generic AI filler ("delve", "tapestry", "buckle up", "fantastic", "journey").
         Return ONLY valid JSON: {"line": "..."}
@@ -303,7 +304,7 @@ public final class JudgeService: Sendable {
             .sorted()
             .joined(separator: ",")
         let rollCallFlag = contestantsAlreadyIntroduced ? "1" : "0"
-        let cacheKey = "intro_v2|\(config.provider.rawValue)|\(config.model)|\(hostProfile.cacheSignature)|\(boardTitle.lowercased())|roster:\(rosterKey)|rc:\(rollCallFlag)"
+        let cacheKey = "intro_v3|\(config.provider.rawValue)|\(config.model)|\(hostProfile.cacheSignature)|\(boardTitle.lowercased())|roster:\(rosterKey)|rc:\(rollCallFlag)"
         if let cached = cache.lookupHostLine(rawKey: cacheKey) {
             return cached
         }
@@ -318,7 +319,7 @@ public final class JudgeService: Sendable {
         let work: @Sendable () async -> String = { [llmClient, cache] in
             if let jsonStr = try? await llmClient.completeJSON(
                 systemPrompt: systemPrompt,
-                userPrompt: "Introduce yourself and kick off Single Peril.",
+                userPrompt: "Introduce yourself and kick off Single Peril without naming any categories.",
                 config: config,
                 temperature: 0.65,
                 maxTokens: 160

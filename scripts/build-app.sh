@@ -43,10 +43,24 @@ fi
 if [[ -f "$ROOT_DIR/Sources/PerilApp/Resources/app_icon_180.png" ]]; then
   cp "$ROOT_DIR/Sources/PerilApp/Resources/app_icon_180.png" "$RESOURCES_DIR/app_icon_180.png"
 fi
-for b in "$ROOT_DIR"/.build/release/*.bundle; do
-  if [[ -d "$b" ]]; then
-    cp -R "$b" "$RESOURCES_DIR/"
-  fi
+BUNDLE_SEARCH_DIRS=()
+if [[ -n "${PERIL_RESOURCE_BIN_DIR:-}" ]]; then
+  BUNDLE_SEARCH_DIRS+=("$PERIL_RESOURCE_BIN_DIR")
+fi
+BUNDLE_SEARCH_DIRS+=(
+  "$ROOT_DIR/.build/release"
+  "$ROOT_DIR/.build/arm64-apple-macosx/release"
+  "$ROOT_DIR/.build/x86_64-apple-macosx/release"
+)
+for bdir in "${BUNDLE_SEARCH_DIRS[@]}"; do
+  for b in "$bdir"/*.bundle; do
+    if [[ -d "$b" ]]; then
+      bname="$(basename "$b")"
+      if [[ ! -d "$RESOURCES_DIR/$bname" ]]; then
+        cp -R "$b" "$RESOURCES_DIR/"
+      fi
+    fi
+  done
 done
 
 # Embed Sparkle.framework (preserving symlinks via `ditto`) and ensure @executable_path/../Frameworks rpath

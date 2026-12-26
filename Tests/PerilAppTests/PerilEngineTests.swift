@@ -2343,6 +2343,7 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertTrue(multiPrompt.contains("2 contestants"))
         XCTAssertTrue(multiPrompt.contains("Alice and Bob"))
         XCTAssertTrue(multiPrompt.contains("NEVER say 'lone contestant'"))
+        XCTAssertTrue(multiPrompt.contains("NEVER name, list, guess, or invent any specific category titles"))
 
         let soloPrompt = JudgeService.buildHostIntroPrompt(hostProfile: HostProfile(), boardTitle: "Opening Night", playerNames: ["Alice"])
         XCTAssertTrue(soloPrompt.contains("1 solo contestant: Alice"))

@@ -86,22 +86,24 @@ if [[ "$SKIP_BUILD" == true ]]; then
   fi
 elif [[ "$UNIVERSAL" == true ]]; then
   echo "==> Building Universal 2 (arm64 + x86_64) release binary..."
-  swift build -c release --disable-keychain --arch arm64 --arch x86_64 ${SWIFT_BUILD_FLAGS:-}
-  UNI_BIN=""
-  for candidate in \
-    "$ROOT_DIR/.build/out/Products/Release/Peril" \
-    "$ROOT_DIR/.build/apple/Products/Release/Peril"
-  do
-    if [[ -f "$candidate" ]]; then
-      UNI_BIN="$candidate"
-      break
-    fi
-  done
-  if [[ -z "$UNI_BIN" || ! -f "$UNI_BIN" ]]; then
-    echo "Error: Universal binary not found under .build/{out,apple}/Products/Release/Peril" >&2
+  swift build -c release --disable-keychain --arch arm64 ${SWIFT_BUILD_FLAGS:-}
+  ARM64_BIN_DIR="$(swift build -c release --disable-keychain --arch arm64 --show-bin-path ${SWIFT_BUILD_FLAGS:-})"
+  ARM64_BIN="$ARM64_BIN_DIR/Peril"
+
+  swift build -c release --disable-keychain --arch x86_64 ${SWIFT_BUILD_FLAGS:-}
+  X86_BIN_DIR="$(swift build -c release --disable-keychain --arch x86_64 --show-bin-path ${SWIFT_BUILD_FLAGS:-})"
+  X86_BIN="$X86_BIN_DIR/Peril"
+
+  if [[ ! -f "$ARM64_BIN" || ! -f "$X86_BIN" ]]; then
+    echo "Error: Missing architecture slice(s): arm64=$ARM64_BIN x86_64=$X86_BIN" >&2
     exit 1
   fi
-  PERIL_BIN_PATH="$UNI_BIN" "$ROOT_DIR/scripts/build-app.sh"
+  mkdir -p "$DIST_DIR"
+  UNI_BIN="$DIST_DIR/Peril-universal"
+  lipo -create "$ARM64_BIN" "$X86_BIN" -output "$UNI_BIN"
+  lipo -info "$UNI_BIN"
+  PERIL_BIN_PATH="$UNI_BIN" PERIL_RESOURCE_BIN_DIR="$ARM64_BIN_DIR" "$ROOT_DIR/scripts/build-app.sh"
+  rm -f "$UNI_BIN"
 else
   echo "==> Building native release app bundle..."
   "$ROOT_DIR/scripts/build-app.sh"
