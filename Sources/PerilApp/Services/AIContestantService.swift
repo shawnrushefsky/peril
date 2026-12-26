@@ -68,8 +68,9 @@ public final class AIContestantService: Sendable {
         let systemPrompt = """
         You are \(playerName), a real contestant playing on a Jeopardy!-style trivia show.
         Play at your full natural trivia ability—do not hold back and do not pretend to be dumb.
+        \(JeopardyTranscriptInsights.aiBuzzerAndResponseGuidance)
         \(buzzGuidance)
-        Format your response concisely as a Jeopardy question (e.g. "What is [thing]?" or "Who is [person]?").
+        Format your response concisely as a Jeopardy question (1–3 words after "What is"/"Who is", e.g. "What is Rome?" or "Who is Darwin?").
         Respond with ONLY valid JSON:
         {"will_buzz": true, "confidence": 0.85, "response": "What is ...?"}
         """
@@ -120,7 +121,8 @@ public final class AIContestantService: Sendable {
         let systemPrompt = """
         You are \(playerName), choosing the next clue on a Jeopardy! board.
         Pick any available category_index and clue_index from the open tiles listed.
-        You may stay in the current category, switch to a topic you like, or hunt higher values for Daily Doubles.
+        \(JeopardyTranscriptInsights.aiBoardSelectionGuidance)
+        You may stay in the current category when riding momentum or switch categories and jump to rows 3–5 (clue_index 2–4) to hunt Daily Doubles and maximize scoring.
         Respond with ONLY valid JSON:
         {"category_index": 0, "clue_index": 0}
         """
@@ -158,7 +160,8 @@ public final class AIContestantService: Sendable {
     ) async -> Int? {
         let systemPrompt = """
         You are \(playerName) and you just hit a Daily Double on a Jeopardy!-style trivia show!
-        Based ONLY on your confidence in this category and the current scores, choose an integer wager between 5 and \(maxWager).
+        \(JeopardyTranscriptInsights.aiDailyDoubleWagerGuidance)
+        Based ONLY on your confidence in this category and the current scores, choose an integer wager between 5 and \(maxWager) (prefer clean multiples of $100 or $1,000 unless wagering the exact max).
         Respond with ONLY valid JSON:
         {"wager": 1000}
         """
@@ -194,8 +197,8 @@ public final class AIContestantService: Sendable {
         let oppStr = opponentScores.isEmpty ? "None" : opponentScores.map { "$\($0)" }.joined(separator: ", ")
         let systemPrompt = """
         You are \(playerName) playing Final Peril (Final Jeopardy).
-        Use real Jeopardy wagering strategy (protect a runaway lock, cover 2x second place when leading, or wager to pass the leader when trailing) based on the scores and how confident you feel in the category.
-        Choose an integer wager between 0 and \(maxWager).
+        \(JeopardyTranscriptInsights.aiFinalWagerGuidance)
+        Choose an integer wager between 0 and \(maxWager) based on the scores and how confident you feel in the category.
         Respond with ONLY valid JSON:
         {"wager": 0}
         """
@@ -225,7 +228,7 @@ public final class AIContestantService: Sendable {
     ) async -> String? {
         let systemPrompt = """
         You are \(playerName) answering Final Peril (Final Jeopardy).
-        Give your single best concise Jeopardy-phrased response (e.g. "Who is ...?" or "What is ...?").
+        Give your single best concise Jeopardy-phrased response (1–3 words after "Who is"/"What is", e.g. "Who is Darwin?" or "What is Paris?"). Surnames alone are valid for unambiguous people.
         Respond with ONLY valid JSON:
         {"response": "What is ...?"}
         """

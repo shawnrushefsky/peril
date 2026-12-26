@@ -1318,24 +1318,62 @@ public struct HostProfile: Codable, Sendable, Equatable {
     public var background: String
     public var personality: String
     public var introEnabled: Bool
+    /// Optional smart-model synthesized host prompt combining the user's personality inputs
+    /// with empirical Jeopardy! transcript broadcast insights.
+    public var compiledPersonaPrompt: String?
+    /// Optional smart-model synthesized vocal delivery direction for audio-native TTS models.
+    public var compiledVoiceDirection: String?
 
     public init(
         name: String = HostPersonaPreset.classic.defaultName,
         preset: HostPersonaPreset = .classic,
         background: String = HostPersonaPreset.classic.defaultBackground,
         personality: String = HostPersonaPreset.classic.defaultPersonality,
-        introEnabled: Bool = true
+        introEnabled: Bool = true,
+        compiledPersonaPrompt: String? = nil,
+        compiledVoiceDirection: String? = nil
     ) {
         self.name = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? preset.defaultName : name.trimmingCharacters(in: .whitespacesAndNewlines)
         self.preset = preset
         self.background = background.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? preset.defaultBackground : background.trimmingCharacters(in: .whitespacesAndNewlines)
         self.personality = personality.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? preset.defaultPersonality : personality.trimmingCharacters(in: .whitespacesAndNewlines)
         self.introEnabled = introEnabled
+        let cleanCompiled = compiledPersonaPrompt?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.compiledPersonaPrompt = (cleanCompiled?.isEmpty == false) ? cleanCompiled : nil
+        let cleanVoice = compiledVoiceDirection?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.compiledVoiceDirection = (cleanVoice?.isEmpty == false) ? cleanVoice : nil
     }
 
-    /// Stable cache fingerprint so cached judge rulings & intros never leak between different host personas!
-    public var cacheSignature: String {
+    /// Stable fingerprint of the raw user-editable host inputs (used to detect when a compiled
+    /// smart-model prompt is fresh vs. stale after the user edits name, preset, background, or personality).
+    public var personaSourceSignature: String {
         "\(preset.rawValue)|\(name.lowercased())|\(background.lowercased())|\(personality.lowercased())"
+    }
+
+    /// Stable cache fingerprint so cached judge rulings & intros never leak between different host personas
+    /// or before/after compiling a smart-model personality prompt.
+    public var cacheSignature: String {
+        if let compiled = compiledPersonaPrompt {
+            return "\(personaSourceSignature)|compiled:\(compiled.count):\(compiled.prefix(32).lowercased())"
+        }
+        return personaSourceSignature
+    }
+
+    /// Ready-to-inject persona prompt for live judging, host intros, and reveals: uses the smart-model
+    /// synthesized prompt when available, otherwise falls back to the research-backed broadcast template.
+    public var effectivePersonaInstructions: String {
+        if let compiled = compiledPersonaPrompt, !compiled.isEmpty {
+            return compiled
+        }
+        return HostPromptSynthesizerService.deterministicCompiledPersona(for: self).systemPrompt
+    }
+
+    /// Vocal delivery direction for expressive TTS engines (e.g., OpenAI Audio `styleInstructions`).
+    public var effectiveVoiceDirection: String {
+        if let dir = compiledVoiceDirection, !dir.isEmpty {
+            return dir
+        }
+        return HostPromptSynthesizerService.deterministicCompiledPersona(for: self).voiceDirection
     }
 
     /// Handcrafted instant offline/fallback introduction tailored to the host's name and persona.

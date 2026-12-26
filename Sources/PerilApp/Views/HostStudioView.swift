@@ -16,6 +16,8 @@ public struct HostStudioView: View {
     @State private var searchText = ""
     @State private var auditioningVoiceId: String? = nil
     @State private var isAuditioningIntro = false
+    @State private var isSynthesizingPrompt = false
+    @State private var showCompiledPromptPreview = false
     @State private var statusBanner: String? = nil
     @State private var customAuditionLine = ""
     @State private var showAdvancedVoiceTuning = false
@@ -23,6 +25,7 @@ public struct HostStudioView: View {
 
     private let elevenLabs = ElevenLabsService()
     private let judgeService = JudgeService()
+    private let promptSynthesizer = HostPromptSynthesizerService()
     private let elevenLabsKeysURL = URL(string: "https://elevenlabs.io/app/developers/api-keys")!
     private let openAIKeysURL = URL(string: "https://platform.openai.com/api-keys")!
 
@@ -710,6 +713,9 @@ public struct HostStudioView: View {
                     }
                 }
 
+                // Smart-Model Broadcast Prompt Compiler (User Prompt + Jeopardy! Transcript Research)
+                smartHostPromptCard
+
                 Divider()
 
                 // Quick Sample Audition Bar
@@ -954,21 +960,154 @@ public struct HostStudioView: View {
     private func auditionCurrentHostIntro() {
         stopAudition()
         isAuditioningIntro = true
-        let profile = settings.activeHostProfile
+        let smartCfg = settings.makeSmartPromptSynthesisLLMConfig()
+        let needsCompile = !settings.isHostPromptCompiledForCurrentProfile && smartCfg != nil
+        let rawProfile = settings.rawHostProfile
+        let smartLabel = settings.smartPromptSynthesizerDisplayLabel
         let llmCfg = settings.makeActiveLLMConfig()
         let boardTitle = engine.selectedBoard.title
         let voiceId = activeVoiceId
         let voiceName = activeVoiceDisplayName
-        statusBanner = "Writing \(profile.name)'s in-character intro..."
+        statusBanner = needsCompile
+            ? "Combining \(rawProfile.name)'s prompt with Jeopardy! transcript craft via \(smartLabel)..."
+            : "Writing \(rawProfile.name)'s in-character intro..."
 
         Task {
+            if needsCompile, let smartCfg {
+                if let compiled = try? await promptSynthesizer.synthesize(
+                    profile: rawProfile,
+                    smartLLMConfig: smartCfg,
+                    sourceModelLabel: smartLabel
+                ) {
+                    await MainActor.run {
+                        if settings.rawHostProfile.personaSourceSignature == rawProfile.personaSourceSignature {
+                            settings.applyCompiledHostPersona(compiled, for: rawProfile)
+                        }
+                    }
+                }
+            }
+            let activeProfile = await MainActor.run { settings.activeHostProfile }
+            await MainActor.run { statusBanner = "Writing \(activeProfile.name)'s in-character intro..." }
             let line = await judgeService.generateHostIntro(
-                hostProfile: profile,
+                hostProfile: activeProfile,
                 boardTitle: boardTitle,
                 llmConfig: llmCfg.isConfigured ? llmCfg : nil
             )
             await speakWithSpecificVoice(voiceId: voiceId, voiceName: voiceName, text: line)
             await MainActor.run { isAuditioningIntro = false }
+        }
+    }
+
+    private var smartHostPromptCard: some View {
+        let isCompiled = settings.isHostPromptCompiledForCurrentProfile
+        let hasSmartModel = settings.makeSmartPromptSynthesisLLMConfig() != nil
+        let badgeText: String = isCompiled
+            ? "COMPILED"
+            : (hasSmartModel ? "NEEDS COMPILE" : "BUILT-IN TEMPLATE")
+        let badgeColor: Color = isCompiled ? .green : (hasSmartModel ? .orange : .secondary)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Label("Broadcast Prompt Compiler", systemImage: "sparkles")
+                    .font(.caption.bold())
+                Text(badgeText)
+                    .font(.system(size: 9, weight: .black))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(badgeColor.opacity(0.18), in: Capsule())
+                    .foregroundStyle(badgeColor)
+                Spacer()
+                if isCompiled {
+                    Button("Reset") {
+                        settings.clearCompiledHostPersona()
+                        statusBanner = "Cleared compiled host prompt; using built-in broadcast template until recompiled."
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+                Button {
+                    synthesizeHostPromptWithSmartModel()
+                } label: {
+                    if isSynthesizingPrompt {
+                        HStack(spacing: 4) {
+                            ProgressView().controlSize(.mini)
+                            Text("Compiling...")
+                        }
+                    } else {
+                        Label(isCompiled ? "Recompile" : "Compile with Smart Model", systemImage: "wand.and.stars")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+                .disabled(!hasSmartModel || isSynthesizingPrompt)
+            }
+
+            Text(isCompiled
+                 ? "Fused your host prompt with Jeopardy! transcript craft (brisk ~6-word rulings, earned banter, no-spoiler misses) using \(settings.compiledHostPersonaModel)."
+                 : (hasSmartModel
+                    ? "Combines your host notes above with researched Jeopardy! broadcast craft using \(settings.smartPromptSynthesizerDisplayLabel). Also compiles automatically when a game starts."
+                    : "Configure an AI model in Settings to let a smart model synthesize your custom host prompt with Jeopardy! transcript craft. Currently using the built-in broadcast template."))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            DisclosureGroup("View Active Broadcast Prompt", isExpanded: $showCompiledPromptPreview) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(settings.activeHostProfile.effectivePersonaInstructions)
+                        .font(.caption2)
+                        .foregroundStyle(.primary.opacity(0.92))
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Voice Direction: \(settings.activeHostProfile.effectiveVoiceDirection)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 8))
+            }
+            .font(.caption2.bold())
+        }
+        .padding(10)
+        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(isCompiled ? Color.green.opacity(0.32) : Color.secondary.opacity(0.20), lineWidth: 1)
+        )
+    }
+
+    private func synthesizeHostPromptWithSmartModel() {
+        guard !isSynthesizingPrompt, let smartCfg = settings.makeSmartPromptSynthesisLLMConfig() else { return }
+        let rawProfile = settings.rawHostProfile
+        let smartLabel = settings.smartPromptSynthesizerDisplayLabel
+        isSynthesizingPrompt = true
+        statusBanner = "Synthesizing \(rawProfile.name)'s broadcast host prompt with \(smartLabel)..."
+
+        Task {
+            do {
+                let compiled = try await promptSynthesizer.synthesize(
+                    profile: rawProfile,
+                    smartLLMConfig: smartCfg,
+                    sourceModelLabel: smartLabel
+                )
+                await MainActor.run {
+                    isSynthesizingPrompt = false
+                    if settings.rawHostProfile.personaSourceSignature == rawProfile.personaSourceSignature {
+                        settings.applyCompiledHostPersona(compiled, for: rawProfile)
+                        showCompiledPromptPreview = true
+                        statusBanner = "Compiled \(rawProfile.name)'s broadcast host prompt with \(compiled.sourceModel)."
+                    } else {
+                        statusBanner = "Host notes changed during compilation—click Compile again to update."
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    isSynthesizingPrompt = false
+                    statusBanner = "Prompt synthesis failed: \(error.localizedDescription)"
+                }
+            }
         }
     }
 

@@ -272,10 +272,9 @@ public final class JudgeService: Sendable {
         }
 
         return """
-        You are \(hostProfile.name), host of "Peril!", a classic Jeopardy-style television quiz show.
-        Background: \(hostProfile.background)
-        Personality: \(hostProfile.personality)
-        Write a crisp, charming opening self-introduction (1-2 short sentences, 14-28 words max) introducing yourself by name (\(hostProfile.name)), welcoming players to Peril (tonight's board: "\(boardTitle)"), and cueing tonight's categories.
+        \(hostProfile.effectivePersonaInstructions)
+
+        Task: Write a crisp, charming opening self-introduction (1-2 short sentences, 14-28 words max) introducing yourself by name (\(hostProfile.name)), welcoming players to Peril (tonight's board: "\(boardTitle)"), and cueing tonight's categories.
         \(rosterRule)
         Always keep the poise of a classic Jeopardy host while staying unmistakably in character. Avoid generic AI filler ("delve", "tapestry", "buckle up", "fantastic", "journey").
         Return ONLY valid JSON: {"line": "..."}
@@ -368,10 +367,9 @@ public final class JudgeService: Sendable {
             : " Keep it brisk and spoken-word natural (5-18 words, 1 short sentence)."
 
         let systemPrompt = """
-        You are \(hostProfile.name), host of "Peril!", a classic Jeopardy-style quiz show.
-        Background: \(hostProfile.background)
-        Personality: \(hostProfile.personality)
-        Nobody rang in on this clue. Reveal the canonical answer ("\(expectedAnswer)") cleanly and briskly (e.g. "We were looking for \(expectedAnswer).").
+        \(hostProfile.effectivePersonaInstructions)
+
+        Task: Nobody rang in on this clue. Reveal the canonical answer ("\(expectedAnswer)") cleanly and briskly (e.g. "We were looking for \(expectedAnswer).").
         ONLY attach a brief extra trivia tidbit if there is a genuinely surprising, little-known, or memorable nugget about the answer — do NOT pad routine clues with obvious textbook filler. Most of the time, simply give the answer cleanly and move on.\(rhymeNote)
         Never use AI clichés ("delve", "tapestry", "fascinating", "journey", "indeed").
         Return ONLY valid JSON: {"line": "..."}
@@ -770,9 +768,7 @@ public final class JudgeService: Sendable {
         }
 
         return """
-        You are \(hostProfile.name), host & judge of "Peril!" (a classic Jeopardy-style quiz show).
-        Host background: \(hostProfile.background)
-        Host personality: \(hostProfile.personality)
+        \(hostProfile.effectivePersonaInstructions)
 
         Judging rules:
         - Tolerate minor speech-to-text slips/homophones; accept unambiguous surnames, standard synonyms, equivalent titles.

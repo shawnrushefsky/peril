@@ -3255,4 +3255,132 @@ final class PerilEngineTests: XCTestCase {
         hosting.layoutSubtreeIfNeeded()
         XCTAssertEqual(engine.phase, .buzzersOpen)
     }
+
+    @MainActor
+    func testSmartHostPromptSynthesisAndTranscriptGuidedAIPrompts() async throws {
+        // 1. Smart model selection: even with a fast local Ollama live judge, host prompt synthesis
+        //    automatically selects the smartest configured cloud model (e.g. Anthropic Claude Sonnet).
+        let settings = SettingsStore(persistToDisk: false)
+        settings.hostVoiceEnabled = false
+        settings.soundEffectsEnabled = false
+        settings.llmProvider = .ollama
+        settings.ollamaModel = "qwen4:35b-a3b"
+        settings.anthropicAPIKey = "sk-ant-test-key"
+        settings.boardWriterMode = .smartAuto
+        settings.hostPersonaPreset = .custom
+        settings.hostName = "Professor Sterling"
+        settings.hostBackground = "Former Oxford historian turned late-night quizmaster."
+        settings.hostPersonality = "Dry British wit, crisp tempo, occasional arched-eyebrow quips about history."
+
+        let smartCfg = try XCTUnwrap(settings.makeSmartPromptSynthesisLLMConfig())
+        XCTAssertEqual(smartCfg.provider, .anthropic, "Prompt synthesizer should pick the smart cloud model over local judge")
+        XCTAssertEqual(smartCfg.model, LLMProviderKind.anthropic.defaultBoardWriterModel)
+        XCTAssertFalse(settings.isHostPromptCompiledForCurrentProfile)
+        XCTAssertNil(settings.activeHostProfile.compiledPersonaPrompt)
+
+        // 2. Synthesizer fuses user's host notes WITH empirical Jeopardy! transcript insights
+        actor SynthesisRecorder {
+            var last: (system: String, user: String, model: String)?
+            func record(system: String, user: String, model: String) { last = (system, user, model) }
+        }
+        let synthesisRecorder = SynthesisRecorder()
+        let mockSynthesizer = HostPromptSynthesizerService { systemPrompt, userPrompt, config, _, _ in
+            await synthesisRecorder.record(system: systemPrompt, user: userPrompt, model: config.model)
+            return """
+            {
+              "compiled_prompt": "You are Professor Sterling, Oxford-trained host of Peril! Deliver brisk 2–6 word rulings with dry British poise, save micro-banter for genuine historical ironies or match streaks, and cut cleanly with zero hints when rebounds remain.",
+              "voice_direction": "Crisp Oxford baritone, understated dry wit, brisk primetime broadcast timing."
+            }
+            """
+        }
+
+        let engine = GameEngine(
+            settings: settings,
+            initialBoard: BundledBoards.openingNightBoard(),
+            hostPromptSynthesizer: mockSynthesizer
+        )
+        engine.ensureCompiledHostPersonaIfNeeded()
+        for _ in 0..<30 {
+            if settings.isHostPromptCompiledForCurrentProfile { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        XCTAssertTrue(settings.isHostPromptCompiledForCurrentProfile)
+        let rawSynthCall = await synthesisRecorder.last
+        let synthCall = try XCTUnwrap(rawSynthCall)
+        XCTAssertEqual(synthCall.model, LLMProviderKind.anthropic.defaultBoardWriterModel)
+        XCTAssertTrue(synthCall.system.contains("38,828 clues"), "Meta-prompt must include empirical Jeopardy! transcript research")
+        XCTAssertTrue(synthCall.system.contains("median 6.5 words"))
+        XCTAssertTrue(synthCall.user.contains("Professor Sterling"))
+        XCTAssertTrue(synthCall.user.contains("Dry British wit"))
+
+        // 3. Compiled prompt flows into HostProfile, JudgeService prompts, and OpenAI TTS styleInstructions
+        let activeProfile = settings.activeHostProfile
+        XCTAssertTrue(activeProfile.compiledPersonaPrompt?.contains("Oxford-trained host") == true)
+        XCTAssertTrue(activeProfile.effectivePersonaInstructions.contains("Oxford-trained host"))
+        XCTAssertTrue(activeProfile.effectiveVoiceDirection.contains("Crisp Oxford baritone"))
+
+        let judgeService = JudgeService()
+        let judgeSys = judgeService.buildJudgeSystemPrompt(
+            hostProfile: activeProfile,
+            phrasingRule: "Question phrasing required.",
+            matchContext: JudgeMatchContext(),
+            includeTranscriptField: false
+        )
+        XCTAssertTrue(judgeSys.contains("Oxford-trained host"))
+        let introSys = JudgeService.buildHostIntroPrompt(hostProfile: activeProfile, boardTitle: "Opening Night", playerNames: ["Alice", "Bob"])
+        XCTAssertTrue(introSys.contains("Oxford-trained host"))
+
+        settings.ttsProvider = .openAI
+        settings.openAIAPIKey = "sk-openai-test"
+        XCTAssertTrue(settings.makeActiveTTSConfig().styleInstructions.contains("Crisp Oxford baritone"))
+
+        // 4. Editing user's host prompt invalidates the stale compiled persona automatically
+        let oldCacheSig = activeProfile.cacheSignature
+        settings.hostPersonality = "Deadpan Canadian museum curator who loves puns."
+        XCTAssertFalse(settings.isHostPromptCompiledForCurrentProfile, "Editing user personality must mark compiled prompt stale")
+        XCTAssertNil(settings.activeHostProfile.compiledPersonaPrompt)
+        XCTAssertNotEqual(settings.activeHostProfile.cacheSignature, oldCacheSig)
+        XCTAssertTrue(settings.activeHostProfile.effectivePersonaInstructions.contains("Deadpan Canadian museum curator"))
+
+        // 5. Upgraded AI Contestant prompts include empirical Jeopardy! board/wagering/buzzer insights
+        actor PromptRecorder {
+            var items: [String] = []
+            func append(_ s: String) { items.append(s) }
+        }
+        let promptRecorder = PromptRecorder()
+        let mockAI = AIContestantService { systemPrompt, _, _, _, _ in
+            await promptRecorder.append(systemPrompt)
+            if systemPrompt.contains("category_index") {
+                return #"{"category_index": 0, "clue_index": 3}"#
+            } else if systemPrompt.contains("Final Peril") && systemPrompt.contains("wager") {
+                return #"{"wager": 5001}"#
+            } else if systemPrompt.contains("Daily Double") {
+                return #"{"wager": 2000}"#
+            } else {
+                return #"{"will_buzz": true, "confidence": 0.9, "response": "What is Rome?"}"#
+            }
+        }
+        let dummyCfg = LLMConfig(provider: .anthropic, apiKey: "sk-ant-test", model: "claude-sonnet-5-6")
+        let pick = await mockAI.chooseBoardClue(
+            playerName: "Bot",
+            openSlots: [AIOpenBoardSlot(categoryIndex: 0, clueIndex: 3, categoryTitle: "HISTORY", value: 800)],
+            lastCategoryIndex: nil,
+            round: .single,
+            playerScore: 1000,
+            topOpponentScore: 1400,
+            llmConfig: dummyCfg
+        )
+        XCTAssertEqual(pick?.clueIndex, 3)
+        _ = await mockAI.thinkAboutClue(playerName: "Bot", category: "HISTORY", cluePrompt: "This capital sits on the Tiber.", clueValue: 800, round: .single, llmConfig: dummyCfg)
+        _ = await mockAI.chooseDailyDoubleWager(playerName: "Bot", category: "HISTORY", playerScore: 3000, topOpponentScore: 2600, maxWager: 3000, round: .single, llmConfig: dummyCfg)
+        _ = await mockAI.chooseFinalWager(playerName: "Bot", category: "HISTORY", playerScore: 12000, opponentScores: [8500], maxWager: 12000, llmConfig: dummyCfg)
+
+        let prompts = await promptRecorder.items
+        XCTAssertEqual(prompts.count, 4)
+        XCTAssertTrue(prompts[0].contains("92% of Single-round Daily Doubles"), "Board selection prompt should include DD row heatmap")
+        XCTAssertTrue(prompts[1].contains("78% of real correct responses are 1–2 words"), "Clue thinking prompt should include concise response & buzzer guidance")
+        XCTAssertTrue(prompts[2].contains("98.6% of real Daily Double wagers"), "DD wager prompt should include empirical clean-multiple norms")
+        XCTAssertTrue(prompts[3].contains("2 × second place + 1 - your score"), "Final wager prompt should include exact $1 cover math")
+    }
 }

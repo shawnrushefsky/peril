@@ -51,6 +51,7 @@ public final class GameEngine: ObservableObject {
     public let sttService: STTService
     public let voiceCommandParser: VoiceCommandParser
     public let aiContestantService: AIContestantService
+    public let hostPromptSynthesizer: HostPromptSynthesizerService
 
     /// Broadcast hook wired by LocalGameServer to push live state & SFX to all WebSocket clients.
     public var onBroadcastState: ((PublicGameSnapshot, String?, String?) -> Void)?
@@ -64,6 +65,7 @@ public final class GameEngine: ObservableObject {
     private var livePreviewSTTTask: Task<Void, Never>?
     private var lobbyWarmUpTask: Task<Void, Never>?
     private var preShowWarmUpTask: Task<Void, Never>?
+    private var hostPromptSynthesisTask: Task<Void, Never>?
     private var aiActionTask: Task<Void, Never>?
     private var aiFinalTask: Task<Void, Never>?
     private var aiThoughtTasksByPlayerId: [String: Task<AIClueThought?, Never>] = [:]
@@ -95,6 +97,7 @@ public final class GameEngine: ObservableObject {
         sttService: STTService = STTService(),
         voiceCommandParser: VoiceCommandParser = VoiceCommandParser(),
         aiContestantService: AIContestantService = AIContestantService(),
+        hostPromptSynthesizer: HostPromptSynthesizerService = HostPromptSynthesizerService(),
         savedSessionURL: URL? = nil,
         savedGamesDirectory: URL? = nil
     ) {
@@ -107,6 +110,7 @@ public final class GameEngine: ObservableObject {
         self.sttService = sttService
         self.voiceCommandParser = voiceCommandParser
         self.aiContestantService = aiContestantService
+        self.hostPromptSynthesizer = hostPromptSynthesizer
         let resolvedSessionURL = savedSessionURL
             ?? (settings.persistToDisk ? settings.appSupportDirectory.appendingPathComponent("saved_session.json") : nil)
         let resolvedSavesDir = savedGamesDirectory
@@ -538,9 +542,41 @@ public final class GameEngine: ObservableObject {
         return "\(config.provider.rawValue)|\(config.customBaseURL ?? "")|\(config.model)"
     }
 
+    /// Automatically combines the user's custom host prompt with empirical Jeopardy! transcript
+    /// insights via the configured smart model (`makeSmartPromptSynthesisLLMConfig`) whenever the
+    /// user's host configuration has changed and hasn't been compiled yet.
+    public func ensureCompiledHostPersonaIfNeeded() {
+        guard !settings.isHostPromptCompiledForCurrentProfile else { return }
+        guard let smartCfg = settings.makeSmartPromptSynthesisLLMConfig(), smartCfg.isConfigured else { return }
+
+        let rawProfile = settings.rawHostProfile
+        let smartLabel = settings.smartPromptSynthesizerDisplayLabel
+
+        hostPromptSynthesisTask?.cancel()
+        hostPromptSynthesisTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let compiled = try await self.hostPromptSynthesizer.synthesize(
+                    profile: rawProfile,
+                    smartLLMConfig: smartCfg,
+                    sourceModelLabel: smartLabel
+                )
+                guard !Task.isCancelled else { return }
+                if self.settings.rawHostProfile.personaSourceSignature == rawProfile.personaSourceSignature {
+                    self.settings.applyCompiledHostPersona(compiled, for: rawProfile)
+                    self.log("Synthesized broadcast host prompt for \(rawProfile.name) using \(compiled.sourceModel).")
+                }
+            } catch {
+                // Non-fatal: deterministic broadcast template remains active seamlessly
+            }
+        }
+    }
+
     /// Quietly warms local LLM weights into GPU memory and pre-generates the opening host monologue,
     /// Single Peril category intros, and common player rulings while contestants scan the lobby QR code.
     public func warmUpStudioInBackground() {
+        ensureCompiledHostPersonaIfNeeded()
+
         let llmCfg = currentLLMConfig()
         let ttsCfg = currentTTSConfig()
         let isLocalLLM = (llmCfg?.provider.isLocal == true && llmCfg?.isConfigured == true)
@@ -772,6 +808,7 @@ public final class GameEngine: ObservableObject {
         phase = .roundIntro
         roundIntroCategoryIndex = -1
         introSpotlightPlayerId = nil
+        ensureCompiledHostPersonaIfNeeded()
         let categories = currentCategories
         let selectorName = player(id: selectingPlayerId)?.name ?? "Player 1"
         let hostProfile = settings.activeHostProfile

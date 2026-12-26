@@ -53,6 +53,10 @@ private struct PersistedSettings: Codable {
     var hostBackground: String?
     var hostPersonality: String?
     var hostIntroEnabled: Bool?
+    var compiledHostPersonaPrompt: String?
+    var compiledHostVoiceDirection: String?
+    var compiledHostPersonaSignature: String?
+    var compiledHostPersonaModel: String?
     var fastJudgingEnabled: Bool?
 
     var questionStrictness: String?
@@ -136,6 +140,10 @@ public final class SettingsStore: ObservableObject {
     @Published public var hostBackground: String { didSet { save() } }
     @Published public var hostPersonality: String { didSet { save() } }
     @Published public var hostIntroEnabled: Bool { didSet { save() } }
+    @Published public var compiledHostPersonaPrompt: String { didSet { save() } }
+    @Published public var compiledHostVoiceDirection: String { didSet { save() } }
+    @Published public var compiledHostPersonaSignature: String { didSet { save() } }
+    @Published public var compiledHostPersonaModel: String { didSet { save() } }
     @Published public var fastJudgingEnabled: Bool { didSet { save() } }
 
     // MARK: - Game Rules & Audio Settings
@@ -287,6 +295,10 @@ public final class SettingsStore: ObservableObject {
         self.hostBackground = str(disk?.hostBackground, "peril.hostBackground", loadedPreset.defaultBackground)
         self.hostPersonality = str(disk?.hostPersonality, "peril.hostPersonality", loadedPreset.defaultPersonality)
         self.hostIntroEnabled = flag(disk?.hostIntroEnabled, "peril.hostIntroEnabled", true)
+        self.compiledHostPersonaPrompt = str(disk?.compiledHostPersonaPrompt, "peril.compiledHostPersonaPrompt", "")
+        self.compiledHostVoiceDirection = str(disk?.compiledHostVoiceDirection, "peril.compiledHostVoiceDirection", "")
+        self.compiledHostPersonaSignature = str(disk?.compiledHostPersonaSignature, "peril.compiledHostPersonaSignature", "")
+        self.compiledHostPersonaModel = str(disk?.compiledHostPersonaModel, "peril.compiledHostPersonaModel", "")
         self.fastJudgingEnabled = flag(disk?.fastJudgingEnabled, "peril.fastJudgingEnabled", true)
 
         self.questionStrictness = QuestionStrictness(rawValue: str(disk?.questionStrictness, "peril.questionStrictness", "")) ?? .authentic
@@ -417,6 +429,10 @@ public final class SettingsStore: ObservableObject {
             hostBackground: hostBackground,
             hostPersonality: hostPersonality,
             hostIntroEnabled: hostIntroEnabled,
+            compiledHostPersonaPrompt: compiledHostPersonaPrompt,
+            compiledHostVoiceDirection: compiledHostVoiceDirection,
+            compiledHostPersonaSignature: compiledHostPersonaSignature,
+            compiledHostPersonaModel: compiledHostPersonaModel,
             fastJudgingEnabled: fastJudgingEnabled,
             questionStrictness: questionStrictness.rawValue,
             buzzerLockoutMs: buzzerLockoutMs,
@@ -700,13 +716,77 @@ public final class SettingsStore: ObservableObject {
         return nil
     }
 
-    public var activeHostProfile: HostProfile {
+    /// Raw host profile reflecting the user's current inputs without attaching compiled synthesis text.
+    public var rawHostProfile: HostProfile {
         HostProfile(
             name: hostName,
             preset: hostPersonaPreset,
             background: hostBackground,
             personality: hostPersonality,
             introEnabled: hostIntroEnabled
+        )
+    }
+
+    /// True when a smart-model synthesized host prompt exists and matches the user's current host inputs.
+    public var isHostPromptCompiledForCurrentProfile: Bool {
+        let trimmed = compiledHostPersonaPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && compiledHostPersonaSignature == rawHostProfile.personaSourceSignature
+    }
+
+    /// Resolves the smartest available LLM for synthesizing host personality prompts from the user's
+    /// notes + Jeopardy! transcript insights (prefers the smart Board Writer model, falling back to active LLM).
+    public func makeSmartPromptSynthesisLLMConfig() -> LLMConfig? {
+        if let smart = makeBoardWriterLLMConfig(), smart.isConfigured {
+            return smart
+        }
+        if hasConfiguredLLM {
+            let active = makeActiveLLMConfig()
+            if active.isConfigured { return active }
+        }
+        return nil
+    }
+
+    public var smartPromptSynthesizerDisplayLabel: String {
+        guard let cfg = makeSmartPromptSynthesisLLMConfig() else {
+            return "No Smart Model Configured"
+        }
+        let providerLabel: String = {
+            if cfg.provider == .openai && openAIAuthMode == .chatGPTOAuth {
+                return "ChatGPT"
+            }
+            if cfg.provider == .custom && cfg.useBasetenCLI {
+                return "Baseten CLI"
+            }
+            return cfg.provider.shortLabel
+        }()
+        return "\(providerLabel) (\(cfg.model))"
+    }
+
+    public func applyCompiledHostPersona(_ compiled: CompiledHostPersona, for profile: HostProfile) {
+        compiledHostPersonaPrompt = compiled.systemPrompt
+        compiledHostVoiceDirection = compiled.voiceDirection
+        compiledHostPersonaSignature = profile.personaSourceSignature
+        compiledHostPersonaModel = compiled.sourceModel
+    }
+
+    public func clearCompiledHostPersona() {
+        compiledHostPersonaPrompt = ""
+        compiledHostVoiceDirection = ""
+        compiledHostPersonaSignature = ""
+        compiledHostPersonaModel = ""
+    }
+
+    public var activeHostProfile: HostProfile {
+        let raw = rawHostProfile
+        let isFresh = isHostPromptCompiledForCurrentProfile
+        return HostProfile(
+            name: raw.name,
+            preset: raw.preset,
+            background: raw.background,
+            personality: raw.personality,
+            introEnabled: raw.introEnabled,
+            compiledPersonaPrompt: isFresh ? compiledHostPersonaPrompt : nil,
+            compiledVoiceDirection: isFresh ? compiledHostVoiceDirection : nil
         )
     }
 
@@ -753,7 +833,7 @@ public final class SettingsStore: ObservableObject {
                 style: 0.0,
                 speed: voiceSpeed,
                 baseURL: "",
-                styleInstructions: hostPersonality,
+                styleInstructions: activeHostProfile.effectiveVoiceDirection,
                 cacheDirectory: audioCacheDirectory
             )
         case .kokoro:
