@@ -2868,6 +2868,55 @@ public enum WebAssets {
           .tv-dot { width: 12px; height: 12px; border-radius: 50%; background: #FF4757; box-shadow: 0 0 10px #FF4757; animation: tvPulse 0.8s ease-in-out infinite alternate; display: inline-block; }
           @keyframes tvSpin { to { transform: rotate(360deg); } }
           @keyframes tvPulse { from { opacity: 0.4; transform: scale(0.85); } to { opacity: 1; transform: scale(1.2); } }
+          .stage { perspective: 1200px; overflow: hidden; }
+          .clue-fx-tile_zoom { transform-origin: var(--tile-x, 50%) var(--tile-y, 50%); animation: clueTileZoom 0.44s cubic-bezier(0.20, 0.88, 0.26, 1.0) both; }
+          .clue-fx-flip_3d_horizontal { transform-origin: var(--tile-x, 50%) var(--tile-y, 50%); animation: clueFlip3DH 0.48s cubic-bezier(0.20, 0.88, 0.26, 1.0) both; }
+          .clue-fx-flip_3d_vertical { transform-origin: var(--tile-x, 50%) var(--tile-y, 50%); animation: clueFlip3DV 0.48s cubic-bezier(0.20, 0.88, 0.26, 1.0) both; }
+          .clue-fx-iris_spotlight { animation: clueIris 0.46s cubic-bezier(0.20, 0.88, 0.26, 1.0) both; }
+          .clue-fx-curtain_split { animation: clueCurtain 0.46s cubic-bezier(0.20, 0.88, 0.26, 1.0) both; }
+          .clue-fx-diagonal_sweep { animation: clueDiagonal 0.46s cubic-bezier(0.20, 0.88, 0.26, 1.0) both; }
+          .clue-fx-venetian_blinds { animation: clueVenetian 0.46s cubic-bezier(0.20, 0.88, 0.26, 1.0) both; }
+          .clue-fx-swirl_zoom { transform-origin: var(--tile-x, 50%) var(--tile-y, 50%); animation: clueSwirl 0.52s cubic-bezier(0.20, 0.88, 0.26, 1.0) both; }
+          .clue-fx-daily_double_blast { transform-origin: var(--tile-x, 50%) var(--tile-y, 50%); animation: clueDDBlast 0.60s cubic-bezier(0.18, 0.90, 0.24, 1.0) both; }
+          @keyframes clueTileZoom {
+            0% { transform: scale(0.16); opacity: 0.3; box-shadow: 0 0 40px var(--gold); }
+            100% { transform: scale(1); opacity: 1; }
+          }
+          @keyframes clueFlip3DH {
+            0% { transform: scale(0.22) rotateY(-92deg); opacity: 0.2; }
+            100% { transform: scale(1) rotateY(0deg); opacity: 1; }
+          }
+          @keyframes clueFlip3DV {
+            0% { transform: scale(0.24) rotateX(88deg); opacity: 0.2; }
+            100% { transform: scale(1) rotateX(0deg); opacity: 1; }
+          }
+          @keyframes clueIris {
+            0% { clip-path: circle(5% at var(--tile-x, 50%) var(--tile-y, 50%)); }
+            100% { clip-path: circle(150% at var(--tile-x, 50%) var(--tile-y, 50%)); }
+          }
+          @keyframes clueCurtain {
+            0% { clip-path: inset(0 50% 0 50% round 18px); }
+            100% { clip-path: inset(0 0 0 0 round 18px); }
+          }
+          @keyframes clueDiagonal {
+            0% { clip-path: polygon(0 0, 0 0, 0 0); }
+            50% { clip-path: polygon(0 0, 100% 0, 0 100%); }
+            100% { clip-path: polygon(0 0, 200% 0, 200% 200%, 0 200%); }
+          }
+          @keyframes clueVenetian {
+            0% { transform: scaleY(0.08); opacity: 0.25; filter: brightness(1.4); }
+            60% { transform: scaleY(1.02); opacity: 1; }
+            100% { transform: scaleY(1); opacity: 1; filter: brightness(1); }
+          }
+          @keyframes clueSwirl {
+            0% { transform: scale(0.14) rotate(-270deg); opacity: 0.25; }
+            100% { transform: scale(1) rotate(0deg); opacity: 1; }
+          }
+          @keyframes clueDDBlast {
+            0% { transform: scale(0.12) rotate(-360deg) rotateX(32deg); opacity: 0.25; filter: brightness(1.8); }
+            70% { filter: brightness(1.25); }
+            100% { transform: scale(1) rotate(0deg) rotateX(0deg); opacity: 1; filter: brightness(1); }
+          }
           .answer-reveal { margin-top: 18px; color: var(--gold); font-size: 36px; font-weight: 900; text-shadow: 2px 2px 0 rgba(0,0,0,0.8); }
           .final-card { margin-top: 24px; padding: 26px 40px; background: rgba(0,0,0,0.48); border-radius: 18px; border: 3px solid var(--gold); }
           .lobby-wrap {
@@ -2929,6 +2978,7 @@ public enum WebAssets {
           let clockOffsetMs = 0;
           let timerStartMs = null;
           let timerEndMs = null;
+          let lastClueRevealKey = '';
 
           const audioEl = document.getElementById('hostAudioEl');
           const clueAudioEl = document.getElementById('clueMediaAudioEl');
@@ -3117,6 +3167,17 @@ public enum WebAssets {
             document.getElementById('edgeLights').className = 'edge-lights' + (state.phase === 'buzzersOpen' && !state.isPaused ? ' open' : '');
 
             const stage = document.getElementById('stage');
+            const tileAnchorStyle = (ac) => {
+              const cols = Math.max(1, (state.categories || []).length || 6);
+              const col = Math.min(Math.max(0, ac.categoryIndex ?? 2), cols - 1);
+              const row = Math.min(Math.max(0, ac.clueIndex ?? 2), 4);
+              const xPct = (((col + 0.5) / cols) * 100).toFixed(1);
+              const yPct = ((0.21 + 0.79 * ((row + 0.5) / 5)) * 100).toFixed(1);
+              return `--tile-x:${xPct}%;--tile-y:${yPct}%;`;
+            };
+            if (state.phase === 'board' || state.phase === 'lobby' || state.phase === 'roundIntro' || state.phase === 'gameOver') {
+              lastClueRevealKey = '';
+            }
             if (state.isPaused) {
               stage.innerHTML = `
                 <div class="clue-stage" style="text-align:center;">
@@ -3184,8 +3245,11 @@ public enum WebAssets {
             } else if (state.phase === 'dailyDoubleIntro' || state.phase === 'dailyDoubleWager') {
               const ac = state.activeClue || {};
               const ddPlayer = state.players.find(p => p.id === ac.dailyDoublePlayerId);
+              const ddKey = `dd-${ac.categoryIndex ?? 0}-${ac.clueIndex ?? 0}-${ac.value ?? 0}`;
+              const fxClass = (ddKey !== lastClueRevealKey) ? ` clue-fx-${ac.transitionStyle || 'daily_double_blast'}` : '';
+              lastClueRevealKey = ddKey;
               stage.innerHTML = `
-                <div class="clue-stage" style="background:radial-gradient(circle,#1C2BFF 0%,#060A7A 80%);">
+                <div class="clue-stage${fxClass}" style="${tileAnchorStyle(ac)}background:radial-gradient(circle,#1C2BFF 0%,#060A7A 80%);">
                   <div style="font-size:78px;font-weight:900;color:var(--gold);letter-spacing:4px;text-shadow:0 6px 28px rgba(0,0,0,0.8);">DAILY DOUBLE!</div>
                   <div style="font-size:34px;font-weight:800;margin-top:16px;">${esc(ac.categoryTitle)}</div>
                   <div style="font-size:24px;margin-top:20px;color:#DCE4FF;">${esc(ddPlayer ? ddPlayer.name : '')} — Speak or lock in your wager (up to ${money(state.maxDailyDoubleWager || 1000)})</div>
@@ -3211,8 +3275,13 @@ public enum WebAssets {
               const revealHeader = fs.revealedAnswer
                 ? `<div class="answer-reveal">Correct Response: What is ${esc(fs.revealedAnswer)}?</div>`
                 : `<div class="clue-prompt" style="font-size:clamp(22px,2.4vw,34px);opacity:0.9;">${esc(fs.prompt || 'PENS DOWN — REVEALING RESPONSES...')}</div>`;
+              const clueKey = `clue-${ac.categoryIndex ?? 0}-${ac.clueIndex ?? 0}-${ac.value ?? 0}`;
+              const fromDD = lastClueRevealKey.startsWith('dd-');
+              const styleName = fromDD ? 'flip_3d_horizontal' : (ac.transitionStyle || 'tile_zoom');
+              const fxClass = (clueKey !== lastClueRevealKey) ? ` clue-fx-${styleName}` : '';
+              lastClueRevealKey = clueKey;
               stage.innerHTML = `
-                <div class="clue-stage">
+                <div class="clue-stage${fxClass}" style="${fromDD ? '--tile-x:50%;--tile-y:50%;' : tileAnchorStyle(ac)}">
                   <div class="clue-meta">FINAL PERIL — ${esc(fs.category)}</div>
                   ${state.phase === 'finalReveal'
                     ? `${revealHeader}${revealBlock}`
@@ -3232,8 +3301,13 @@ public enum WebAssets {
                     return `<div style="background:rgba(0,0,0,0.45);border:2px solid ${esc(p.colorHex || '#FFCC00')};border-radius:14px;padding:12px 20px;min-width:190px;"><div style="font-size:20px;font-weight:900;">#${idx + 1} ${esc(p.name)}</div><div style="font-size:26px;font-weight:900;color:var(--gold);margin:4px 0;">${money(tCum(p))}</div><div style="font-size:13px;opacity:0.85;">${esc(gs)}</div></div>`;
                   }).join('')}</div>`
                 : '';
+              const clueKey = `clue-${ac.categoryIndex ?? 0}-${ac.clueIndex ?? 0}-${ac.value ?? 0}`;
+              const fromDD = lastClueRevealKey.startsWith('dd-');
+              const styleName = fromDD ? 'flip_3d_horizontal' : (ac.transitionStyle || 'tile_zoom');
+              const fxClass = (clueKey !== lastClueRevealKey) ? ` clue-fx-${styleName}` : '';
+              lastClueRevealKey = clueKey;
               stage.innerHTML = `
-                <div class="clue-stage">
+                <div class="clue-stage${fxClass}" style="${fromDD ? '--tile-x:50%;--tile-y:50%;' : tileAnchorStyle(ac)}">
                   <div class="clue-meta">${esc(metaTitle)}</div>
                   <div style="font-size:74px;font-weight:900;color:var(--gold);">${esc(champ ? champ.name : 'Game Over')}</div>
                   <div style="font-size:48px;font-weight:900;margin-top:14px;">${champ ? money(champScore) : ''}</div>
@@ -3266,8 +3340,13 @@ public enum WebAssets {
                      </div>
                    </div>`
                 : `${audioBadge}<div class="clue-prompt">${esc(ac.prompt)}</div>`;
+              const clueKey = `clue-${ac.categoryIndex ?? 0}-${ac.clueIndex ?? 0}-${ac.value ?? 0}`;
+              const fromDD = lastClueRevealKey.startsWith('dd-');
+              const styleName = fromDD ? 'flip_3d_horizontal' : (ac.transitionStyle || 'tile_zoom');
+              const fxClass = (clueKey !== lastClueRevealKey) ? ` clue-fx-${styleName}` : '';
+              lastClueRevealKey = clueKey;
               stage.innerHTML = `
-                <div class="clue-stage">
+                <div class="clue-stage${fxClass}" style="${fromDD ? '--tile-x:50%;--tile-y:50%;' : tileAnchorStyle(ac)}">
                   <div class="clue-meta">${esc(ac.categoryTitle)} — ${money(ac.effectiveWager || 0)}</div>
                   ${mainClueBody}
                   ${answeringBadge}

@@ -86,6 +86,7 @@ public final class GameEngine: ObservableObject {
     private var streakByPlayerId: [String: Int] = [:]
     private var boardVoiceRetryCount: Int = 0
     private var wagerVoiceRetryCount: Int = 0
+    private var lastClueTransitionStyle: ClueTransitionStyle?
 
     public init(
         settings: SettingsStore,
@@ -1878,6 +1879,13 @@ public final class GameEngine: ObservableObject {
 
         let catTitle = currentCategories[categoryIndex].title
         let pickerId = selectingPlayerId ?? byPlayerId ?? players.first?.id
+        let transition = ClueTransitionStyle.pickNext(
+            isDailyDouble: clue.isDailyDouble,
+            excluding: lastClueTransitionStyle
+        )
+        if !clue.isDailyDouble {
+            lastClueTransitionStyle = transition
+        }
 
         if clue.isDailyDouble {
             let ctx = ActiveClueContext(
@@ -1887,7 +1895,8 @@ public final class GameEngine: ObservableObject {
                 clue: clue,
                 effectiveWager: clue.value,
                 isDailyDouble: true,
-                dailyDoublePlayerId: pickerId
+                dailyDoublePlayerId: pickerId,
+                transitionStyle: transition
             )
             activeClue = ctx
             phase = .dailyDoubleIntro
@@ -1922,7 +1931,8 @@ public final class GameEngine: ObservableObject {
                 categoryTitle: catTitle,
                 clue: clue,
                 effectiveWager: clue.value,
-                isDailyDouble: false
+                isDailyDouble: false,
+                transitionStyle: transition
             )
             activeClue = ctx
             beginReadingActiveClue()
@@ -3348,12 +3358,15 @@ public final class GameEngine: ObservableObject {
         let publicClue: PublicActiveClue? = activeClue.map { ctx in
             let revealAnswer = (phase == .clueResult) ? ctx.clue.answer : nil
             return PublicActiveClue(
+                categoryIndex: ctx.categoryIndex,
+                clueIndex: ctx.clueIndex,
                 categoryTitle: ctx.categoryTitle,
                 value: ctx.clue.value,
                 effectiveWager: ctx.effectiveWager,
                 prompt: (phase == .dailyDoubleIntro || phase == .dailyDoubleWager) ? "" : ctx.clue.prompt,
                 isDailyDouble: ctx.isDailyDouble,
                 dailyDoublePlayerId: ctx.dailyDoublePlayerId,
+                transitionStyle: ctx.resolvedTransitionStyle,
                 activeBuzzerPlayerId: ctx.activeBuzzerPlayerId,
                 buzzedAtMs: ctx.buzzedAtMs,
                 attemptedPlayerIds: ctx.attemptedPlayerIds,

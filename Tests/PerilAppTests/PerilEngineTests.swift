@@ -3383,4 +3383,77 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertTrue(prompts[2].contains("98.6% of real Daily Double wagers"), "DD wager prompt should include empirical clean-multiple norms")
         XCTAssertTrue(prompts[3].contains("2 × second place + 1 - your score"), "Final wager prompt should include exact $1 cover math")
     }
+
+    @MainActor
+    func testClueSelectionTransitionsRotateWithoutRepeatsAndRenderCleanly() throws {
+        // 1. Daily Doubles always select `.dailyDoubleBlast`, while regular clues never repeat back-to-back
+        XCTAssertEqual(ClueTransitionStyle.pickNext(isDailyDouble: true, excluding: nil), .dailyDoubleBlast)
+        XCTAssertEqual(ClueTransitionStyle.pickNext(isDailyDouble: true, excluding: .dailyDoubleBlast), .dailyDoubleBlast)
+
+        var previous: ClueTransitionStyle? = nil
+        var seenRegular = Set<ClueTransitionStyle>()
+        for _ in 0..<40 {
+            let next = ClueTransitionStyle.pickNext(isDailyDouble: false, excluding: previous)
+            XCTAssertNotEqual(next, .dailyDoubleBlast)
+            if let prev = previous {
+                XCTAssertNotEqual(next, prev, "Consecutive regular clue transitions must not repeat")
+            }
+            seenRegular.insert(next)
+            previous = next
+        }
+        XCTAssertGreaterThanOrEqual(seenRegular.count, 5, "Should rotate across a rich variety of Jeopardy! transitions")
+
+        // 2. Tile anchor maps exact 6x5 board slots cleanly
+        let topLeft = ClueTransitionStyle.tileAnchor(categoryIndex: 0, clueIndex: 0, columnCount: 6)
+        let bottomRight = ClueTransitionStyle.tileAnchor(categoryIndex: 5, clueIndex: 4, columnCount: 6)
+        XCTAssertLessThan(topLeft.x, 0.15)
+        XCTAssertGreaterThan(bottomRight.x, 0.85)
+        XCTAssertLessThan(topLeft.y, bottomRight.y)
+
+        // 3. GameEngine assigns transitionStyle & exposes it in PublicGameSnapshot across clue picks
+        let settings = SettingsStore(persistToDisk: false)
+        settings.hostVoiceEnabled = false
+        settings.soundEffectsEnabled = false
+        let engine = GameEngine(settings: settings, initialBoard: BundledBoards.openingNightBoard())
+        let p1 = try engine.registerOrReconnectPlayer(existingId: nil, name: "Shawn", colorHex: "#F5B700", signatureDataURL: nil).get()
+        engine.startGame()
+        engine.skipRoundIntro()
+
+        var previousEngineStyle: ClueTransitionStyle? = nil
+        for row in 0..<3 {
+            engine.selectClue(categoryIndex: 0, clueIndex: row, byPlayerId: p1.id)
+            let snap = engine.makePublicSnapshot()
+            let active = try XCTUnwrap(snap.activeClue)
+            XCTAssertEqual(active.categoryIndex, 0)
+            XCTAssertEqual(active.clueIndex, row)
+            if active.isDailyDouble {
+                XCTAssertEqual(active.transitionStyle, .dailyDoubleBlast)
+            } else {
+                if let prev = previousEngineStyle {
+                    XCTAssertNotEqual(active.transitionStyle, prev)
+                }
+                previousEngineStyle = active.transitionStyle
+            }
+            engine.hostReturnToBoard()
+        }
+
+        // 4. Every transition style renders cleanly through ClueTransitionRevealModifier at mid-transition (0.35) and completion (1.0)
+        for style in ClueTransitionStyle.allCases {
+            for progress in [0.0, 0.35, 1.0] {
+                let sample = Color.blue
+                    .frame(width: 640, height: 360)
+                    .modifier(ClueTransitionRevealModifier(style: style, tileAnchor: topLeft, progress: progress))
+                let host = NSHostingView(rootView: sample)
+                host.frame = NSRect(x: 0, y: 0, width: 640, height: 360)
+                host.layoutSubtreeIfNeeded()
+                XCTAssertEqual(host.frame.size, NSSize(width: 640, height: 360))
+            }
+        }
+
+        // 5. Web /tv HTML includes matching CSS keyframes for every ClueTransitionStyle
+        let tvHTML = WebAssets.tvBoardHTML()
+        for style in ClueTransitionStyle.allCases {
+            XCTAssertTrue(tvHTML.contains("clue-fx-\(style.rawValue)"), "Missing CSS transition class for \(style.rawValue)")
+        }
+    }
 }

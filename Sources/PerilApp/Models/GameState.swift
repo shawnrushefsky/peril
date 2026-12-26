@@ -20,6 +20,62 @@ public enum GamePhase: String, Codable, Sendable, Equatable {
     case gameOver
 }
 
+/// Classic Jeopardy!-style broadcast transitions played when a clue tile is selected from the board.
+public enum ClueTransitionStyle: String, CaseIterable, Codable, Sendable, Equatable, Identifiable {
+    /// Selected dollar tile zooms smoothly outward from its exact grid slot to fill the TV stage.
+    case tileZoom = "tile_zoom"
+    /// Selected tile flips horizontally in 3D while expanding to the full clue monitor.
+    case flip3DHorizontal = "flip_3d_horizontal"
+    /// Vertical 3D stage card tumble into the full clue monitor.
+    case flip3DVertical = "flip_3d_vertical"
+    /// Expanding circular spotlight iris growing outward from the selected tile's position.
+    case irisSpotlight = "iris_spotlight"
+    /// Center studio barn-door curtain split opening horizontally to reveal the clue.
+    case curtainSplit = "curtain_split"
+    /// Angled 45-degree broadcast sweep across the board with a gold leading edge.
+    case diagonalSweep = "diagonal_sweep"
+    /// Classic retro broadcast slatted horizontal venetian blinds opening in unison.
+    case venetianBlinds = "venetian_blinds"
+    /// Classic TV game-show 360-degree spin-zoom from the selected tile's slot.
+    case swirlZoom = "swirl_zoom"
+    /// Signature high-energy Daily Double spin-zoom & gold starburst reveal.
+    case dailyDoubleBlast = "daily_double_blast"
+
+    public var id: String { rawValue }
+
+    /// Regular non-Daily-Double transitions rotated across clue picks.
+    public static let regularClueStyles: [ClueTransitionStyle] = [
+        .tileZoom,
+        .flip3DHorizontal,
+        .irisSpotlight,
+        .curtainSplit,
+        .diagonalSweep,
+        .venetianBlinds,
+        .flip3DVertical,
+        .swirlZoom
+    ]
+
+    /// Selects a lively next transition style for a clue pick while avoiding back-to-back repeats
+    /// (with classic Jeopardy zoom/flip/iris weighted slightly higher for authentic broadcast feel).
+    public static func pickNext(isDailyDouble: Bool, excluding previous: ClueTransitionStyle?) -> ClueTransitionStyle {
+        if isDailyDouble {
+            return .dailyDoubleBlast
+        }
+        let weightedPool: [ClueTransitionStyle] = [
+            .tileZoom, .tileZoom,
+            .flip3DHorizontal, .flip3DHorizontal,
+            .irisSpotlight, .irisSpotlight,
+            .curtainSplit,
+            .diagonalSweep,
+            .venetianBlinds,
+            .flip3DVertical,
+            .swirlZoom
+        ]
+        let candidates = weightedPool.filter { $0 != previous }
+        return candidates.randomElement() ?? .tileZoom
+    }
+}
+
 public struct ActiveClueContext: Codable, Sendable, Equatable {
     public var categoryIndex: Int
     public var clueIndex: Int
@@ -28,6 +84,7 @@ public struct ActiveClueContext: Codable, Sendable, Equatable {
     public var effectiveWager: Int
     public var isDailyDouble: Bool
     public var dailyDoublePlayerId: String?
+    public var transitionStyle: ClueTransitionStyle?
     public var attemptedPlayerIds: [String]
     public var promptedSpecificityPlayerIds: [String]
     public var cutoffRetryCountByPlayerId: [String: Int] = [:]
@@ -46,6 +103,10 @@ public struct ActiveClueContext: Codable, Sendable, Equatable {
     public var resolvedMediaFilename: String?
     public var isPlayingClueAudio: Bool = false
 
+    public var resolvedTransitionStyle: ClueTransitionStyle {
+        transitionStyle ?? (isDailyDouble ? .dailyDoubleBlast : .tileZoom)
+    }
+
     public init(
         categoryIndex: Int,
         clueIndex: Int,
@@ -53,7 +114,8 @@ public struct ActiveClueContext: Codable, Sendable, Equatable {
         clue: Clue,
         effectiveWager: Int,
         isDailyDouble: Bool = false,
-        dailyDoublePlayerId: String? = nil
+        dailyDoublePlayerId: String? = nil,
+        transitionStyle: ClueTransitionStyle? = nil
     ) {
         self.categoryIndex = categoryIndex
         self.clueIndex = clueIndex
@@ -62,6 +124,7 @@ public struct ActiveClueContext: Codable, Sendable, Equatable {
         self.effectiveWager = effectiveWager
         self.isDailyDouble = isDailyDouble
         self.dailyDoublePlayerId = dailyDoublePlayerId
+        self.transitionStyle = transitionStyle ?? (isDailyDouble ? .dailyDoubleBlast : .tileZoom)
         self.attemptedPlayerIds = []
         self.promptedSpecificityPlayerIds = []
     }
@@ -180,12 +243,15 @@ public struct PublicBoardClue: Codable, Sendable, Equatable {
 }
 
 public struct PublicActiveClue: Codable, Sendable, Equatable {
+    public let categoryIndex: Int
+    public let clueIndex: Int
     public let categoryTitle: String
     public let value: Int
     public let effectiveWager: Int
     public let prompt: String
     public let isDailyDouble: Bool
     public let dailyDoublePlayerId: String?
+    public let transitionStyle: ClueTransitionStyle
     public let activeBuzzerPlayerId: String?
     public let buzzedAtMs: Int?
     public let attemptedPlayerIds: [String]

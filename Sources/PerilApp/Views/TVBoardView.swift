@@ -11,6 +11,12 @@ public struct TVBoardView: View {
     private let onSelectClue: ((Int, Int) -> Void)?
 
     @State private var isHoveringStage: Bool = false
+    @State private var clueRevealProgress: Double = 1.0
+    @State private var activeTransitionStyle: ClueTransitionStyle = .tileZoom
+    @State private var activeTransitionAnchor: UnitPoint = .center
+    @State private var isAnimatingClueEntrance: Bool = false
+    @State private var transitioningFromDailyDouble: Bool = false
+    @State private var clueTransitionCleanupTask: Task<Void, Never>?
 
     private let stageDeep = Color(red: 0.015, green: 0.025, blue: 0.14)
     private let boardBlueTop = Color(red: 0.04, green: 0.08, blue: 0.95)
@@ -130,8 +136,70 @@ public struct TVBoardView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(stageDeep)
-        .animation(.easeInOut(duration: 0.22), value: engine.phase)
+        .animation(.easeInOut(duration: 0.20), value: engine.isPaused)
         .animation(.spring(response: 0.3, dampingFraction: 0.78), value: engine.highlightedClueIndex)
+        .onChange(of: activeClueRevealKey) { oldKey, newKey in
+            handleClueRevealKeyChange(oldKey: oldKey, newKey: newKey)
+        }
+        .onDisappear {
+            clueTransitionCleanupTask?.cancel()
+        }
+    }
+
+    private var activeClueRevealKey: String {
+        guard let ctx = engine.activeClue else { return "" }
+        switch engine.phase {
+        case .dailyDoubleIntro, .dailyDoubleWager:
+            return "dd-\(ctx.categoryIndex)-\(ctx.clueIndex)-\(ctx.clue.id)"
+        case .clueReading, .reboundPause, .buzzersOpen, .playerAnswering, .judging, .clueResult:
+            return "clue-\(ctx.categoryIndex)-\(ctx.clueIndex)-\(ctx.clue.id)"
+        default:
+            return ""
+        }
+    }
+
+    private func handleClueRevealKeyChange(oldKey: String, newKey: String) {
+        clueTransitionCleanupTask?.cancel()
+        guard !newKey.isEmpty, let ctx = engine.activeClue else {
+            isAnimatingClueEntrance = false
+            transitioningFromDailyDouble = false
+            clueRevealProgress = 1.0
+            return
+        }
+
+        let fromDD = oldKey.hasPrefix("dd-") && newKey.hasPrefix("clue-")
+        let style: ClueTransitionStyle = fromDD ? .flip3DHorizontal : ctx.resolvedTransitionStyle
+        let anchor: UnitPoint = fromDD
+            ? .center
+            : ClueTransitionStyle.tileAnchor(
+                categoryIndex: ctx.categoryIndex,
+                clueIndex: ctx.clueIndex,
+                columnCount: max(1, engine.currentCategories.count)
+            )
+
+        transitioningFromDailyDouble = fromDD
+        activeTransitionStyle = style
+        activeTransitionAnchor = anchor
+        isAnimatingClueEntrance = true
+
+        // Reset to 0 without animation, then smoothly drive our Jeopardy! broadcast transition to 1.0
+        var resetTx = Transaction()
+        resetTx.disablesAnimations = true
+        withTransaction(resetTx) {
+            clueRevealProgress = 0.0
+        }
+
+        let duration = style.animationDuration
+        withAnimation(.timingCurve(0.20, 0.88, 0.26, 1.0, duration: duration)) {
+            clueRevealProgress = 1.0
+        }
+
+        clueTransitionCleanupTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(Int((duration + 0.05) * 1000)))
+            guard !Task.isCancelled else { return }
+            isAnimatingClueEntrance = false
+            transitioningFromDailyDouble = false
+        }
     }
 
     // MARK: - Top Studio Bar
@@ -194,9 +262,40 @@ public struct TVBoardView: View {
         case .board:
             boardGridStage(width: width, height: height)
         case .dailyDoubleIntro, .dailyDoubleWager:
-            dailyDoubleStage(scale: scale)
+            ZStack {
+                if isAnimatingClueEntrance {
+                    boardGridStage(width: width, height: height)
+                        .allowsHitTesting(false)
+                }
+                dailyDoubleStage(scale: scale)
+                    .modifier(
+                        ClueTransitionRevealModifier(
+                            style: activeTransitionStyle,
+                            tileAnchor: activeTransitionAnchor,
+                            progress: clueRevealProgress
+                        )
+                    )
+            }
         case .clueReading, .reboundPause, .buzzersOpen, .playerAnswering, .judging, .clueResult:
-            clueCardStage(scale: scale)
+            ZStack {
+                if isAnimatingClueEntrance {
+                    if transitioningFromDailyDouble {
+                        dailyDoubleStage(scale: scale)
+                            .allowsHitTesting(false)
+                    } else {
+                        boardGridStage(width: width, height: height)
+                            .allowsHitTesting(false)
+                    }
+                }
+                clueCardStage(scale: scale)
+                    .modifier(
+                        ClueTransitionRevealModifier(
+                            style: activeTransitionStyle,
+                            tileAnchor: activeTransitionAnchor,
+                            progress: clueRevealProgress
+                        )
+                    )
+            }
         case .finalCategoryWager, .finalClueAnswering, .finalReveal:
             finalPerilStage(scale: scale)
         case .gameOver:
