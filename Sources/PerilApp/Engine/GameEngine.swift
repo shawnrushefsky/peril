@@ -395,6 +395,24 @@ public final class GameEngine: ObservableObject {
         _ = registerOrReconnectPlayer(existingId: nil, name: chosen, colorHex: nil, signatureDataURL: nil)
     }
 
+    /// True when at least one contestant is registered and every contestant is an AI player (0 humans).
+    public var isAllAIGame: Bool {
+        !players.isEmpty && players.allSatisfy(\.isAI)
+    }
+
+    /// Replaces the current lobby roster with `count` AI contestants (rotating across configured models)
+    /// for an All-AI exhibition match.
+    @discardableResult
+    public func setUpAllAIExhibition(count: Int = 3, difficulty: AIPlayerDifficulty = .club) -> [Player] {
+        guard phase == .lobby else { return [] }
+        players = []
+        selectingPlayerId = nil
+        let added = fillWithAIPlayers(targetCount: count, difficulty: difficulty)
+        log("Set up All-AI exhibition match with \(added.count) AI contestants.")
+        broadcast()
+        return added
+    }
+
     public var canAddAIPlayerNow: Bool {
         guard players.count < settings.maxPlayers else { return false }
         switch phase {
@@ -3018,9 +3036,11 @@ public final class GameEngine: ObservableObject {
                 self.hostAudio.prefetch(texts: [clueSpeech], config: self.currentTTSConfig(), maxConcurrent: 1, replaceExisting: false)
             }
             await self.speakHost("It is time for Final Peril! Tonight's category is: \(fc.category). Players, please lock in your wagers.")
+            guard !Task.isCancelled, self.phase == .finalCategoryWager else { return }
+            // Wait until the host finishes announcing the category before AI contestants lock wagers
+            // (prevents all-AI matches from cutting off the category announcement mid-sentence!).
+            self.scheduleAIFinalWagersIfNeeded()
         }
-
-        scheduleAIFinalWagersIfNeeded()
     }
 
     public func submitFinalWager(playerId: String, wager: Int) {
@@ -3882,6 +3902,14 @@ public final class GameEngine: ObservableObject {
                     }
                 }
             }
+            // In an All-AI exhibition match, if every remaining AI contestant finished evaluating the clue
+            // and ALL of them decided to pass (triple stumper!), avoid 6 seconds of dead silence.
+            guard !Task.isCancelled, !self.isPaused,
+                  self.phase == .buzzersOpen,
+                  self.isAllAIGame else { return }
+            try? await Task.sleep(for: .milliseconds(self.aiScaledMs(1400)))
+            guard !Task.isCancelled, !self.isPaused, self.phase == .buzzersOpen else { return }
+            self.finishClueNoWinner()
         }
     }
 

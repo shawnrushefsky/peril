@@ -213,6 +213,18 @@ public struct DesktopPlayView: View {
                 Text(formatMoney(player.score))
                     .font(.system(size: 13, weight: .black, design: .monospaced))
                     .foregroundStyle(player.score < 0 ? crimson : gold)
+            } else if engine.isAllAIGame {
+                HStack(spacing: 6) {
+                    Image(systemName: "cpu.fill")
+                        .font(.caption.bold())
+                        .foregroundStyle(StudioPalette.cyanGlow)
+                    Text("ALL-AI MATCH")
+                        .font(.system(size: 12, weight: .black, design: .rounded))
+                        .foregroundStyle(StudioPalette.cyanGlow)
+                }
+                Text("\(engine.players.count) AI Contestant\(engine.players.count == 1 ? "" : "s")")
+                    .font(.caption2.bold())
+                    .foregroundStyle(softText.opacity(0.85))
             } else {
                 Button {
                     registerDefaultDesktopPlayer()
@@ -230,31 +242,49 @@ public struct DesktopPlayView: View {
 
     private var lobbyDockControls: some View {
         HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("YOUR NAME")
-                    .font(.system(size: 9, weight: .black))
-                    .foregroundStyle(softText.opacity(0.75))
-                TextField("Your name", text: $playerNameInput)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 125)
-                    .onSubmit { applyDesktopProfile() }
-            }
+            if engine.isAllAIGame {
+                HStack(spacing: 8) {
+                    Image(systemName: "sparkles.tv.fill")
+                        .foregroundStyle(StudioPalette.cyanGlow)
+                    Text("Spectating All-AI Exhibition — add or swap models, or join in anytime.")
+                        .font(.callout.bold())
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                }
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text("JOB / HOMETOWN (OPTIONAL)")
-                    .font(.system(size: 9, weight: .black))
-                    .foregroundStyle(softText.opacity(0.75))
-                TextField("e.g. Designer from Austin, TX", text: $playerOccupationInput)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 185)
-                    .onSubmit { applyDesktopProfile() }
-            }
+                Button("Join as Human") {
+                    registerDefaultDesktopPlayer()
+                }
+                .buttonStyle(StudioGlassButtonStyle())
+                .controlSize(.small)
+                .disabled(engine.players.count >= settings.maxPlayers)
+            } else {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("YOUR NAME")
+                        .font(.system(size: 9, weight: .black))
+                        .foregroundStyle(softText.opacity(0.75))
+                    TextField("Your name", text: $playerNameInput)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 125)
+                        .onSubmit { applyDesktopProfile() }
+                }
 
-            Button("Update") {
-                applyDesktopProfile()
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("JOB / HOMETOWN (OPTIONAL)")
+                        .font(.system(size: 9, weight: .black))
+                        .foregroundStyle(softText.opacity(0.75))
+                    TextField("e.g. Designer from Austin, TX", text: $playerOccupationInput)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 185)
+                        .onSubmit { applyDesktopProfile() }
+                }
+
+                Button("Update") {
+                    applyDesktopProfile()
+                }
+                .buttonStyle(StudioGlassButtonStyle())
+                .controlSize(.small)
             }
-            .buttonStyle(StudioGlassButtonStyle())
-            .controlSize(.small)
 
             // AI Opponents menu (works solo OR alongside multiple human players joined via QR!)
             Menu {
@@ -278,8 +308,14 @@ public struct DesktopPlayView: View {
                 if engine.players.count < 3 {
                     Divider()
                     Button("Fill Open Podiums to 3 Players") {
-                        if resolvedPlayerId == nil { registerDefaultDesktopPlayer() }
                         engine.fillWithAIPlayers(targetCount: 3, difficulty: .club)
+                    }
+                }
+                if engine.phase == .lobby && !engine.isAllAIGame {
+                    Divider()
+                    Button("Switch to All-AI Exhibition (3 AIs)") {
+                        desktopPlayerId = nil
+                        engine.setUpAllAIExhibition(count: 3, difficulty: .club)
                     }
                 }
                 let currentAIs = engine.players.filter(\.isAI)
@@ -316,14 +352,18 @@ public struct DesktopPlayView: View {
             Spacer(minLength: 4)
 
             Button {
-                applyDesktopProfile()
-                if engine.players.count == 1 {
-                    engine.fillWithAIPlayers(targetCount: 3, difficulty: .club)
+                if !engine.isAllAIGame {
+                    applyDesktopProfile()
+                    if engine.players.count == 1 {
+                        engine.fillWithAIPlayers(targetCount: 3, difficulty: .club)
+                    }
                 }
                 onStartGame()
             } label: {
                 Label(
-                    tournamentGames > 1 ? "Start \(tournamentGames)-Game Match" : "Start Game",
+                    engine.isAllAIGame
+                        ? (tournamentGames > 1 ? "Watch \(tournamentGames)-Game AI Match" : "Watch All-AI Match")
+                        : (tournamentGames > 1 ? "Start \(tournamentGames)-Game Match" : "Start Game"),
                     systemImage: "play.fill"
                 )
                 .font(.system(size: 14, weight: .black, design: .rounded))
@@ -466,50 +506,75 @@ public struct DesktopPlayView: View {
         let locked = isLockedOutNow
 
         return HStack(spacing: 14) {
-            Button {
-                triggerDesktopBuzz()
-            } label: {
+            if engine.isAllAIGame {
                 HStack(spacing: 10) {
-                    Image(systemName: locked ? "lock.fill" : (open ? "bolt.fill" : "hand.raised.fill"))
-                        .font(.system(size: 18, weight: .black))
+                    Image(systemName: open ? "bolt.fill" : "cpu.fill")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(open ? gold : StudioPalette.cyanGlow)
                     Text(
-                        locked
-                            ? "LOCKED OUT (250ms)"
-                            : (alreadyTried
-                                ? "ALREADY ATTEMPTED"
-                                : (open ? "BUZZ IN!   [SPACE]" : "WAIT FOR HOST…   [SPACE]"))
+                        open
+                            ? "All-AI Exhibition — Buzzers open! Waiting for AI models to ring in…"
+                            : (engine.phase == .reboundPause
+                                ? "All-AI Exhibition — Rebound opening shortly…"
+                                : "All-AI Exhibition — Host reading clue while AI models think…")
                     )
-                    .font(.system(size: 16, weight: .black, design: .rounded))
-                    .tracking(1.0)
+                    .font(.callout.bold())
+                    .foregroundStyle(.white)
+                    Spacer()
                 }
-                .frame(maxWidth: .infinity, minHeight: 48)
-                .foregroundStyle(locked ? .white : (open ? Color(red: 0.04, green: 0.06, blue: 0.18) : .white.opacity(0.88)))
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(
+                if engine.phase == .clueReading || engine.phase == .reboundPause {
+                    Button("Open Now") {
+                        engine.hostForceOpenBuzzers()
+                    }
+                    .buttonStyle(StudioGlassButtonStyle())
+                    .controlSize(.small)
+                }
+            } else {
+                Button {
+                    triggerDesktopBuzz()
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: locked ? "lock.fill" : (open ? "bolt.fill" : "hand.raised.fill"))
+                            .font(.system(size: 18, weight: .black))
+                        Text(
                             locked
-                                ? AnyShapeStyle(crimson)
-                                : (open
-                                    ? AnyShapeStyle(StudioPalette.goldGradient)
-                                    : AnyShapeStyle(Color.white.opacity(0.10)))
+                                ? "LOCKED OUT (250ms)"
+                                : (alreadyTried
+                                    ? "ALREADY ATTEMPTED"
+                                    : (open ? "BUZZ IN!   [SPACE]" : "WAIT FOR HOST…   [SPACE]"))
                         )
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(open ? Color.white.opacity(0.85) : Color.white.opacity(0.22), lineWidth: open ? 2 : 1)
-                )
-                .shadow(color: open ? gold.opacity(0.55) : .clear, radius: 14)
-            }
-            .buttonStyle(.plain)
-            .disabled(resolvedPlayerId == nil || alreadyTried || engine.isPaused)
-
-            if engine.phase == .clueReading || engine.phase == .reboundPause {
-                Button("Open Now") {
-                    engine.hostForceOpenBuzzers()
+                        .font(.system(size: 16, weight: .black, design: .rounded))
+                        .tracking(1.0)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .foregroundStyle(locked ? .white : (open ? Color(red: 0.04, green: 0.06, blue: 0.18) : .white.opacity(0.88)))
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(
+                                locked
+                                    ? AnyShapeStyle(crimson)
+                                    : (open
+                                        ? AnyShapeStyle(StudioPalette.goldGradient)
+                                        : AnyShapeStyle(Color.white.opacity(0.10)))
+                            )
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(open ? Color.white.opacity(0.85) : Color.white.opacity(0.22), lineWidth: open ? 2 : 1)
+                    )
+                    .shadow(color: open ? gold.opacity(0.55) : .clear, radius: 14)
                 }
-                .buttonStyle(StudioGlassButtonStyle())
-                .controlSize(.small)
-                .help("Skip remaining host read and open buzzers immediately")
+                .buttonStyle(.plain)
+                .disabled(resolvedPlayerId == nil || alreadyTried || engine.isPaused)
+
+                if engine.phase == .clueReading || engine.phase == .reboundPause {
+                    Button("Open Now") {
+                        engine.hostForceOpenBuzzers()
+                    }
+                    .buttonStyle(StudioGlassButtonStyle())
+                    .controlSize(.small)
+                    .help("Skip remaining host read and open buzzers immediately")
+                }
             }
         }
     }

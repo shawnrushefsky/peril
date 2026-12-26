@@ -306,17 +306,17 @@ public struct HostDashboardView: View {
             .fixedSize()
             .help("Host delivery speed (changes live mid-game with zero extra TTS credits)")
 
-            // Native Desktop Play Mode toggle (play right on this Mac with Spacebar + Mac mic, no TV/phones needed!)
+            // Native Desktop Play / Watch Mode toggle (play right on this Mac OR watch an All-AI match!)
             Button {
-                if !isDesktopPlayMode {
+                if !isDesktopPlayMode && !engine.isAllAIGame {
                     ensureDesktopPlayerExists(fillAIsIfSolo: false)
                 }
                 isDesktopPlayMode.toggle()
             } label: {
                 HStack(spacing: 5) {
-                    Image(systemName: isDesktopPlayMode ? "slider.horizontal.3" : "laptopcomputer")
+                    Image(systemName: isDesktopPlayMode ? "slider.horizontal.3" : (engine.isAllAIGame ? "tv.fill" : "laptopcomputer"))
                         .font(.system(size: 11, weight: .bold))
-                    Text(isDesktopPlayMode ? "Host Console" : "Play on Mac")
+                    Text(isDesktopPlayMode ? "Host Console" : (engine.isAllAIGame ? "Watch on Mac" : "Play on Mac"))
                         .font(.system(size: 11.5, weight: .bold))
                 }
                 .foregroundStyle(isDesktopPlayMode ? gold : StudioPalette.cyanGlow)
@@ -683,6 +683,13 @@ public struct HostDashboardView: View {
                                 if engine.players.count < 3 {
                                     Button("Fill Open Podiums to 3 Players") {
                                         engine.fillWithAIPlayers(targetCount: 3, difficulty: .club)
+                                    }
+                                }
+                                if engine.phase == .lobby {
+                                    Divider()
+                                    Button("All-AI Exhibition (3 AI Models)") {
+                                        desktopPlayerId = nil
+                                        engine.setUpAllAIExhibition(count: 3, difficulty: .club)
                                     }
                                 }
                                 Divider()
@@ -1113,15 +1120,26 @@ public struct HostDashboardView: View {
 
                     HStack(spacing: 8) {
                         Button {
-                            ensureDesktopPlayerExists(fillAIsIfSolo: true)
-                            isDesktopPlayMode = true
-                            startCurrentBoard(openTVWindow: false)
+                            if engine.isAllAIGame {
+                                desktopPlayerId = nil
+                                isDesktopPlayMode = true
+                                startCurrentBoard(openTVWindow: false)
+                            } else {
+                                ensureDesktopPlayerExists(fillAIsIfSolo: true)
+                                isDesktopPlayMode = true
+                                startCurrentBoard(openTVWindow: false)
+                            }
                         } label: {
-                            Label("Play Solo on Mac", systemImage: "laptopcomputer")
+                            Label(
+                                engine.isAllAIGame ? "Watch All-AI on Mac" : "Play Solo on Mac",
+                                systemImage: engine.isAllAIGame ? "cpu.fill" : "laptopcomputer"
+                            )
                                 .font(.system(size: 14, weight: .bold, design: .rounded))
                         }
                         .buttonStyle(StudioGlassButtonStyle(accent: StudioPalette.cyanGlow))
-                        .help("Start immediately on this Mac with AI opponents, Spacebar buzzer, and built-in mic (no TV or phones needed)")
+                        .help(engine.isAllAIGame
+                            ? "Watch your AI contestants battle it out full-screen on this Mac (zero human players needed)"
+                            : "Start immediately on this Mac with AI opponents, Spacebar buzzer, and built-in mic (no TV or phones needed)")
 
                         Button {
                             startCurrentBoard(openTVWindow: true)

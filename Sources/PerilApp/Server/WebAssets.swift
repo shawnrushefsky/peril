@@ -4100,13 +4100,14 @@ public enum WebAssets {
               : '';
             const addAIHTML = `
               <div style="margin-top:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.12);">
-                <div class="subtle" style="margin-bottom:6px;">Add AI Opponents — Solo or Group (${currentCount}/${maxP} podiums)</div>
+                <div class="subtle" style="margin-bottom:6px;">Add AI Opponents — Solo, Group, or All-AI (${currentCount}/${maxP} podiums)</div>
                 ${aiModelSelectHTML}
                 <div style="display:flex;flex-wrap:wrap;gap:6px;">
                   <button class="mini-btn" data-add-ai="casual" ${canAddAI ? '' : 'disabled style="opacity:0.4;"'}>+ Relaxed</button>
                   <button class="mini-btn" data-add-ai="club" ${canAddAI ? '' : 'disabled style="opacity:0.4;"'}>+ Balanced</button>
                   <button class="mini-btn" data-add-ai="champion" ${canAddAI ? '' : 'disabled style="opacity:0.4;"'}>+ Quick</button>
                   ${currentCount < 3 ? `<button class="mini-btn active" data-fill-ai="club" ${canAddAI ? '' : 'disabled style="opacity:0.4;"'}>Fill to 3</button>` : ''}
+                  ${phase === 'lobby' ? `<button class="mini-btn" data-all-ai="club">All-AI (3)</button>` : ''}
                 </div>
               </div>
             `;
@@ -4400,6 +4401,9 @@ public enum WebAssets {
             });
             root.querySelectorAll('[data-fill-ai]').forEach(btn => {
               btn.onclick = () => act('fill_ai_players', { difficulty: btn.dataset.fillAi });
+            });
+            root.querySelectorAll('[data-all-ai]').forEach(btn => {
+              btn.onclick = () => act('all_ai_exhibition', { difficulty: btn.dataset.allAi });
             });
             root.querySelectorAll('[data-rmplayer]').forEach(btn => {
               btn.onclick = () => act('remove_player', { playerId: btn.dataset.rmplayer });

@@ -3538,7 +3538,142 @@ final class PerilEngineTests: XCTestCase {
 
         // Host Remote HTML exposes group-friendly AI controls + model selector
         let remoteHTML = WebAssets.hostRemoteHTML()
-        XCTAssertTrue(remoteHTML.contains("Solo or Group"))
+        XCTAssertTrue(remoteHTML.contains("Solo, Group, or All-AI"))
         XCTAssertTrue(remoteHTML.contains("aiModelSelect"))
+        XCTAssertTrue(remoteHTML.contains("all_ai_exhibition"))
+    }
+
+    @MainActor
+    func testAllAIExhibitionRunsAutonomouslyIncludingTripleStumpersAndFinalPeril() async throws {
+        let settings = SettingsStore(persistToDisk: false)
+        settings.hostVoiceEnabled = false
+        settings.soundEffectsEnabled = false
+        settings.buzzWindowSeconds = 6
+        settings.finalPerilSeconds = 10
+        settings.llmProvider = .ollama
+        settings.ollamaModel = "qwen4:35b-a3b"
+        settings.anthropicAPIKey = "sk-ant-test"
+
+        // Mock AI service:
+        // - Board pick: picks (0, 0)
+        // - Regular clue: all AIs pass on clue (0, 1) to test brisk all-AI triple-stumper resolution;
+        //   Kenji answers (0, 0) correctly!
+        // - Final Peril: all AIs wager cleanly and answer!
+        actor MockState {
+            var passAll = false
+            func setPassAll(_ v: Bool) { passAll = v }
+        }
+        let mockState = MockState()
+        let mockAIService = AIContestantService { systemPrompt, userPrompt, _, _, _ in
+            if systemPrompt.contains("category_index") {
+                return #"{"category_index": 0, "clue_index": 0}"#
+            }
+            if systemPrompt.contains("Final Peril") && systemPrompt.contains("wager") {
+                return #"{"wager": 500}"#
+            }
+            if systemPrompt.contains("Final Peril") {
+                return #"{"response": "What is Reykjavik?"}"#
+            }
+            let shouldPass = await mockState.passAll
+            if shouldPass {
+                return #"{"will_buzz": false, "confidence": 0.15, "response": ""}"#
+            }
+            if systemPrompt.contains("Kenji") {
+                return #"{"will_buzz": true, "confidence": 0.94, "response": "What is Mercury?"}"#
+            }
+            return #"{"will_buzz": false, "confidence": 0.25, "response": ""}"#
+        }
+
+        let clue0 = Clue(value: 200, prompt: "Closest planet to the Sun.", answer: "Mercury")
+        let clue1 = Clue(value: 400, prompt: "Obscure triple-stumper clue.", answer: "Unobtainium")
+        let dummyCat = TriviaCategory(title: "SPACE", clues: [
+            clue0, clue1,
+            Clue(value: 600, prompt: "P3", answer: "A3"),
+            Clue(value: 800, prompt: "P4", answer: "A4"),
+            Clue(value: 1000, prompt: "P5", answer: "A5")
+        ])
+        let board = GameBoard(
+            title: "All-AI Exhibition Board",
+            description: "Bot battle test",
+            singleRound: [dummyCat],
+            doubleRound: [dummyCat],
+            finalClue: FinalClue(category: "CAPITALS", prompt: "Northernmost national capital.", answer: "Reykjavik")
+        )
+
+        let engine = GameEngine(settings: settings, initialBoard: board, aiContestantService: mockAIService)
+        engine.aiTimingScale = 0.02
+
+        // 1. One-call All-AI Exhibition setup (zero human players!)
+        let bots = engine.setUpAllAIExhibition(count: 3, difficulty: .club)
+        XCTAssertEqual(bots.count, 3)
+        XCTAssertTrue(engine.isAllAIGame)
+        XCTAssertEqual(engine.players.filter { !$0.isAI }.count, 0)
+
+        // 2. DesktopPlayView renders cleanly in All-AI Spectator mode without injecting a human
+        let boardStore = BoardStore(settings: settings)
+        var desktopPid: String? = nil
+        let binding = Binding<String?>(get: { desktopPid }, set: { desktopPid = $0 })
+        let view = DesktopPlayView(
+            engine: engine,
+            settings: settings,
+            boardStore: boardStore,
+            desktopPlayerId: binding,
+            onStartGame: {},
+            onOpenBoardBuilder: {},
+            onOpenSaveSheet: {},
+            onSwitchToHostConsole: {}
+        )
+        let hostView = NSHostingView(rootView: view)
+        hostView.frame = NSRect(x: 0, y: 0, width: 1280, height: 800)
+        hostView.layoutSubtreeIfNeeded()
+        XCTAssertNil(desktopPid, "All-AI spectator view must NOT inject a human player")
+        XCTAssertTrue(engine.isAllAIGame)
+
+        // 3. Autonomous board pick -> buzz -> answer -> score (zero human input!)
+        engine.startGame()
+        engine.skipRoundIntro()
+        XCTAssertEqual(engine.selectingPlayerId, bots[0].id)
+
+        var scored = false
+        for _ in 0..<60 {
+            try await Task.sleep(for: .milliseconds(40))
+            if (engine.player(id: bots[0].id)?.score ?? 0) == 200 {
+                scored = true
+                break
+            }
+        }
+        XCTAssertTrue(scored, "All-AI match should autonomously pick a clue, buzz in, and score")
+
+        // 4. All-AI triple stumper resolves briskly without waiting 6 seconds
+        await mockState.setPassAll(true)
+        engine.hostReturnToBoard()
+        engine.selectClue(categoryIndex: 0, clueIndex: 1)
+        let startedStumper = Date()
+        var resolvedStumper = false
+        for _ in 0..<50 {
+            try await Task.sleep(for: .milliseconds(40))
+            if engine.phase == .clueResult || engine.phase == .board {
+                resolvedStumper = true
+                break
+            }
+        }
+        XCTAssertTrue(resolvedStumper, "All-AI triple stumper should auto-resolve once all AIs pass")
+        XCTAssertLessThan(Date().timeIntervalSince(startedStumper), 3.0, "Should resolve well before the 6s human buzz timer")
+
+        // 5. All-AI Final Peril runs autonomously from wager -> clue -> reveal -> gameOver
+        for bot in bots {
+            engine.hostAdjustScore(playerId: bot.id, delta: 1000)
+        }
+        engine.beginFinalPeril()
+        var reachedGameOver = false
+        for _ in 0..<120 {
+            try await Task.sleep(for: .milliseconds(50))
+            if engine.phase == .gameOver {
+                reachedGameOver = true
+                break
+            }
+        }
+        XCTAssertTrue(reachedGameOver, "All-AI Final Peril must progress autonomously all the way to .gameOver")
+        XCTAssertTrue(engine.isAllAIGame)
     }
 }

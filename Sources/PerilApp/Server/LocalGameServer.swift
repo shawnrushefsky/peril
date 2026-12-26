@@ -607,6 +607,9 @@ public final class LocalGameServer: ObservableObject {
                 case "fill_ai_players":
                     let diff = AIPlayerDifficulty(rawValue: (msg.difficulty ?? "club").lowercased()) ?? .club
                     _ = self.engine.fillWithAIPlayers(targetCount: 3, difficulty: diff)
+                case "all_ai_exhibition":
+                    let diff = AIPlayerDifficulty(rawValue: (msg.difficulty ?? "club").lowercased()) ?? .club
+                    _ = self.engine.setUpAllAIExhibition(count: 3, difficulty: diff)
                 case "remove_player":
                     if let pid = msg.playerId {
                         self.engine.removePlayer(pid)
