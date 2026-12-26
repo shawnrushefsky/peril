@@ -5,6 +5,10 @@ import SwiftUI
 /// Uses explicit viewport-driven GeometryReader sizing so it fills 1080p / 4K / windowed displays cleanly.
 public struct TVBoardView: View {
     @ObservedObject public var engine: GameEngine
+    private let tvManager: TVWindowManager?
+    private let audioOutput: AudioOutputManager?
+
+    @State private var isHoveringStage: Bool = false
 
     private let stageDeep = Color(red: 0.015, green: 0.025, blue: 0.14)
     private let boardBlueTop = Color(red: 0.04, green: 0.08, blue: 0.95)
@@ -13,8 +17,14 @@ public struct TVBoardView: View {
     private let emerald = Color(red: 0.09, green: 0.84, blue: 0.49)
     private let crimson = Color(red: 1.0, green: 0.28, blue: 0.34)
 
-    public init(engine: GameEngine) {
+    public init(
+        engine: GameEngine,
+        tvManager: TVWindowManager? = nil,
+        audioOutput: AudioOutputManager? = nil
+    ) {
         self.engine = engine
+        self.tvManager = tvManager
+        self.audioOutput = audioOutput
     }
 
     public var body: some View {
@@ -85,8 +95,32 @@ public struct TVBoardView: View {
                     .frame(width: w, height: h)
                     .transition(.opacity)
                 }
+
+                // Auto-hiding hover AirPlay / Display / Audio bar so the host can control AirPlay
+                // directly from the TV Stage window at any point mid-game without hunting for windows!
+                if let tvManager {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            TVStageAirPlayHoverBar(
+                                engine: engine,
+                                tvManager: tvManager,
+                                audioOutput: audioOutput
+                            )
+                            .opacity(isHoveringStage ? 1.0 : 0.0)
+                            .allowsHitTesting(isHoveringStage)
+                            .animation(.easeInOut(duration: 0.18), value: isHoveringStage)
+                        }
+                        Spacer()
+                    }
+                    .padding(.top, max(12, 14 * scale))
+                    .padding(.trailing, max(16, 18 * scale))
+                }
             }
             .frame(width: w, height: h)
+            .onHover { hovering in
+                isHoveringStage = hovering
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(stageDeep)
@@ -1144,6 +1178,183 @@ public struct TVBoardView: View {
         let b64 = String(dataURL[dataURL.index(after: comma)...])
         guard let data = Data(base64Encoded: b64) else { return nil }
         return NSImage(data: data)
+    }
+}
+
+/// Floating, auto-hiding AirPlay Display & Audio control bar on the TV Stage window.
+/// Hidden during normal gameplay so the TV stays 100% pure broadcast, and fades in on hover.
+private struct TVStageAirPlayHoverBar: View {
+    @ObservedObject var engine: GameEngine
+    @ObservedObject var tvManager: TVWindowManager
+    var audioOutput: AudioOutputManager?
+
+    private let gold = Color(red: 1.0, green: 0.80, blue: 0.0)
+    private let emerald = Color(red: 0.09, green: 0.84, blue: 0.49)
+
+    var body: some View {
+        HStack(spacing: 8) {
+            // AirPlay / Display Picker
+            Menu {
+                Section("Send TV Full-Screen To") {
+                    ForEach(tvManager.availableScreens) { screen in
+                        let isActiveHere = tvManager.isTVWindowOpen && tvManager.activeDisplayID == screen.displayID && tvManager.isFullScreenActive
+                        Button {
+                            tvManager.openTVWindow(
+                                engine: engine,
+                                onScreenIndex: screen.id,
+                                onDisplayID: screen.displayID,
+                                enterFullScreen: true
+                            )
+                            if !screen.isMain,
+                               let audioOutput,
+                               let matchingAudio = audioOutput.matchingAudioDevice(forScreenName: screen.shortName),
+                               matchingAudio.id != audioOutput.defaultOutputDeviceID {
+                                _ = audioOutput.selectOutputDevice(matchingAudio.id)
+                            }
+                        } label: {
+                            Label(
+                                isActiveHere ? "✓ \(screen.name)" : screen.name,
+                                systemImage: screen.isMain ? "laptopcomputer" : "airplayvideo"
+                            )
+                        }
+                    }
+                }
+
+                Divider()
+
+                Button {
+                    tvManager.openWindowedOnMainScreen(engine: engine)
+                } label: {
+                    Label("Windowed on Mac", systemImage: "macwindow")
+                }
+
+                Button {
+                    TVWindowManager.openDisplaysSettings()
+                } label: {
+                    Label("Connect Apple TV / AirPlay Display…", systemImage: "airplayvideo")
+                }
+
+                Button {
+                    tvManager.refreshScreens()
+                    audioOutput?.refreshDevices()
+                } label: {
+                    Label("Refresh Displays", systemImage: "arrow.clockwise")
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "airplayvideo")
+                    Text(tvManager.activeScreenName ?? "AirPlay TV")
+                        .lineLimit(1)
+                }
+                .font(.system(size: 12, weight: .bold, design: .rounded))
+                .foregroundStyle(gold)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.white.opacity(0.10), in: Capsule())
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+
+            // AirPlay / Audio Output Picker
+            if let audioOutput {
+                TVStageAudioMenu(audioOutput: audioOutput)
+            }
+
+            if engine.canPause {
+                Button {
+                    engine.togglePause()
+                } label: {
+                    Image(systemName: engine.isPaused ? "play.fill" : "pause.fill")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(engine.isPaused ? emerald : .white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(Color.white.opacity(0.10), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help(engine.isPaused ? "Resume Game" : "Pause Game")
+            }
+
+            Button {
+                tvManager.focusHostConsole()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "slider.horizontal.3")
+                    Text("Host")
+                }
+                .font(.system(size: 12, weight: .bold, design: .rounded))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.white.opacity(0.10), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .help("Bring the Host Console window to front")
+
+            Button {
+                tvManager.closeTVWindow()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .black))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .padding(7)
+                    .background(Color.red.opacity(0.35), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Close TV Window (Esc)")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(.ultraThinMaterial, in: Capsule())
+        .background(Color.black.opacity(0.55), in: Capsule())
+        .overlay(Capsule().stroke(gold.opacity(0.5), lineWidth: 1.2))
+        .shadow(color: .black.opacity(0.55), radius: 12, y: 4)
+    }
+}
+
+private struct TVStageAudioMenu: View {
+    @ObservedObject var audioOutput: AudioOutputManager
+    private let emerald = Color(red: 0.09, green: 0.84, blue: 0.49)
+
+    var body: some View {
+        Menu {
+            Section("Audio Output") {
+                ForEach(audioOutput.outputDevices) { device in
+                    let isCurrent = device.id == audioOutput.defaultOutputDeviceID
+                    Button {
+                        _ = audioOutput.selectOutputDevice(device.id)
+                    } label: {
+                        Label(
+                            isCurrent ? "✓ \(device.name)" : device.name,
+                            systemImage: device.symbolName
+                        )
+                    }
+                }
+            }
+            Divider()
+            Button {
+                AudioOutputManager.openSoundSettings()
+            } label: {
+                Label("Connect AirPlay Speaker (Sound Settings)…", systemImage: "airplayaudio")
+            }
+            Button {
+                audioOutput.refreshDevices()
+            } label: {
+                Label("Refresh Audio Devices", systemImage: "arrow.clockwise")
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: audioOutput.currentOutputDevice?.symbolName ?? "airplayaudio")
+                Text(audioOutput.isRoutingToAirPlay ? "AirPlay Audio" : "Audio")
+            }
+            .font(.system(size: 12, weight: .bold, design: .rounded))
+            .foregroundStyle(audioOutput.isRoutingExternally ? emerald : .white)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color.white.opacity(0.10), in: Capsule())
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
     }
 }
 

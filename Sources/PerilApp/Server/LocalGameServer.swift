@@ -26,6 +26,8 @@ public final class LocalGameServer: ObservableObject {
     private let engine: GameEngine
     private let settings: SettingsStore
     private let boardStore: BoardStore?
+    private weak var tvManager: TVWindowManager?
+    private weak var audioOutput: AudioOutputManager?
     private let boardGenerator = BoardGeneratorService()
     private let networkQueue = DispatchQueue(label: "com.peril.server", qos: .userInitiated)
 
@@ -72,10 +74,18 @@ public final class LocalGameServer: ObservableObject {
 
     private let connectionStore = ConnectionStore()
 
-    public init(engine: GameEngine, settings: SettingsStore, boardStore: BoardStore? = nil) {
+    public init(
+        engine: GameEngine,
+        settings: SettingsStore,
+        boardStore: BoardStore? = nil,
+        tvManager: TVWindowManager? = nil,
+        audioOutput: AudioOutputManager? = nil
+    ) {
         self.engine = engine
         self.settings = settings
         self.boardStore = boardStore
+        self.tvManager = tvManager
+        self.audioOutput = audioOutput
 
         engine.onBroadcastState = { [weak self] snapshot, sfx, audioURL in
             self?.broadcastSnapshot(snapshot, sfx: sfx, audioURL: audioURL)
@@ -479,6 +489,7 @@ public final class LocalGameServer: ObservableObject {
                 let env = ServerEnvelope(type: "host_authed", snapshot: self.engine.makePublicSnapshot())
                 if let json = Self.encodeJSON(env) { conn.sendWebSocketText(json) }
                 self.sendHostBoardsState(to: conn)
+                self.sendHostAirPlayState(to: conn)
 
             case "host_action":
                 guard conn.isHostClient else {
@@ -581,6 +592,41 @@ public final class LocalGameServer: ObservableObject {
                     }
                 case "toggle_lobby_music":
                     self.engine.toggleLobbyMusic()
+                case "airplay_refresh":
+                    self.tvManager?.refreshScreens()
+                    self.audioOutput?.refreshDevices()
+                    self.broadcastHostAirPlayState()
+                case "airplay_set_display":
+                    if let tv = self.tvManager {
+                        if msg.windowed == true {
+                            tv.openWindowedOnMainScreen(engine: self.engine)
+                        } else if let did = msg.displayId, did != 0 {
+                            let matchedScreen = tv.availableScreens.first(where: { $0.displayID == did })
+                            tv.openTVWindow(
+                                engine: self.engine,
+                                onScreenIndex: matchedScreen?.id,
+                                onDisplayID: did,
+                                enterFullScreen: true
+                            )
+                            if let screen = matchedScreen, !screen.isMain,
+                               let audio = self.audioOutput,
+                               let matchingAudio = audio.matchingAudioDevice(forScreenName: screen.shortName),
+                               matchingAudio.id != audio.defaultOutputDeviceID {
+                                _ = audio.selectOutputDevice(matchingAudio.id)
+                            }
+                        } else {
+                            tv.openTVWindow(engine: self.engine)
+                        }
+                        self.broadcastHostAirPlayState()
+                    }
+                case "airplay_close_tv":
+                    self.tvManager?.closeTVWindow()
+                    self.broadcastHostAirPlayState()
+                case "airplay_set_audio":
+                    if let audio = self.audioOutput, let devId = msg.audioDeviceId {
+                        _ = audio.selectOutputDevice(devId)
+                        self.broadcastHostAirPlayState()
+                    }
                 case "peek_answer":
                     let ans = self.engine.hostSecretAnswerText() ?? "No active clue."
                     let env = ServerEnvelope(type: "host_answer", secretAnswer: ans)
@@ -819,6 +865,48 @@ public final class LocalGameServer: ObservableObject {
 
     private func broadcastHostBoardsState(error: String? = nil) {
         guard let json = Self.encodeJSON(makeHostBoardsEnvelope(error: error)) else { return }
+        for conn in allActiveSessions() where conn.isHostClient {
+            conn.sendWebSocketText(json)
+        }
+    }
+
+    private func makeHostAirPlayEnvelope() -> ServerEnvelope {
+        let displays: [HostDisplayInfo] = (tvManager?.availableScreens ?? []).map { s in
+            HostDisplayInfo(
+                displayId: s.displayID,
+                name: s.name,
+                shortName: s.shortName,
+                isMain: s.isMain,
+                isActive: (tvManager?.isTVWindowOpen == true && tvManager?.activeDisplayID == s.displayID)
+            )
+        }
+        let outputs: [HostAudioDeviceInfo] = (audioOutput?.outputDevices ?? []).map { d in
+            HostAudioDeviceInfo(
+                deviceId: d.id,
+                name: d.name,
+                isAirPlay: d.isAirPlay,
+                isHDMI: d.isHDMI,
+                isCurrent: d.id == audioOutput?.defaultOutputDeviceID
+            )
+        }
+        return ServerEnvelope(
+            type: "host_airplay",
+            tvWindowOpen: tvManager?.isTVWindowOpen ?? false,
+            tvDisplays: displays,
+            audioOutputs: outputs
+        )
+    }
+
+    private func sendHostAirPlayState(to conn: any GameClientSession) {
+        guard tvManager != nil || audioOutput != nil else { return }
+        if let json = Self.encodeJSON(makeHostAirPlayEnvelope()) {
+            conn.sendWebSocketText(json)
+        }
+    }
+
+    public func broadcastHostAirPlayState() {
+        guard tvManager != nil || audioOutput != nil else { return }
+        guard let json = Self.encodeJSON(makeHostAirPlayEnvelope()) else { return }
         for conn in allActiveSessions() where conn.isHostClient {
             conn.sendWebSocketText(json)
         }

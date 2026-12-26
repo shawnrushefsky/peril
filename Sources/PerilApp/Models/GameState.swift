@@ -348,6 +348,25 @@ public struct ClientMessage: Codable, Sendable {
     public let audioMimeType: String?
     public let reqId: String?
     public let path: String?
+    public let displayId: UInt32?
+    public let audioDeviceId: UInt32?
+    public let windowed: Bool?
+}
+
+public struct HostDisplayInfo: Codable, Sendable, Equatable {
+    public let displayId: UInt32
+    public let name: String
+    public let shortName: String
+    public let isMain: Bool
+    public let isActive: Bool
+}
+
+public struct HostAudioDeviceInfo: Codable, Sendable, Equatable {
+    public let deviceId: UInt32
+    public let name: String
+    public let isAirPlay: Bool
+    public let isHDMI: Bool
+    public let isCurrent: Bool
 }
 
 // MARK: - Server -> Client WebSocket Envelope
@@ -372,6 +391,9 @@ public struct ServerEnvelope: Codable, Sendable {
     public let reqId: String?
     public let mimeType: String?
     public let dataBase64: String?
+    public let tvWindowOpen: Bool?
+    public let tvDisplays: [HostDisplayInfo]?
+    public let audioOutputs: [HostAudioDeviceInfo]?
 
     public init(
         type: String,
@@ -392,7 +414,10 @@ public struct ServerEnvelope: Codable, Sendable {
         heardText: String? = nil,
         reqId: String? = nil,
         mimeType: String? = nil,
-        dataBase64: String? = nil
+        dataBase64: String? = nil,
+        tvWindowOpen: Bool? = nil,
+        tvDisplays: [HostDisplayInfo]? = nil,
+        audioOutputs: [HostAudioDeviceInfo]? = nil
     ) {
         self.type = type
         self.snapshot = snapshot
@@ -413,5 +438,8 @@ public struct ServerEnvelope: Codable, Sendable {
         self.reqId = reqId
         self.mimeType = mimeType
         self.dataBase64 = dataBase64
+        self.tvWindowOpen = tvWindowOpen
+        self.tvDisplays = tvDisplays
+        self.audioOutputs = audioOutputs
     }
 }

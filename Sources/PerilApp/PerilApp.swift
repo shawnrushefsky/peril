@@ -16,13 +16,24 @@ final class AppCoordinator: ObservableObject {
         let boardStore = BoardStore(settings: settings)
         let initialBoard = boardStore.boards.first ?? BundledBoards.openingNightBoard()
         let engine = GameEngine(settings: settings, initialBoard: initialBoard)
-        let server = LocalGameServer(engine: engine, settings: settings, boardStore: boardStore)
         let tvManager = TVWindowManager()
         let audioOutput = AudioOutputManager()
+        tvManager.audioOutput = audioOutput
+        let server = LocalGameServer(
+            engine: engine,
+            settings: settings,
+            boardStore: boardStore,
+            tvManager: tvManager,
+            audioOutput: audioOutput
+        )
         let updater = AppUpdaterService()
 
-        audioOutput.onDefaultOutputChanged = { [weak engine] in
+        audioOutput.onDefaultOutputChanged = { [weak engine, weak server] in
             engine?.sfx.handleAudioOutputDeviceChanged()
+            server?.broadcastHostAirPlayState()
+        }
+        tvManager.onStateChanged = { [weak server] in
+            server?.broadcastHostAirPlayState()
         }
 
         self.settings = settings
@@ -98,6 +109,59 @@ struct PerilApp: App {
                     coordinator.engine.resetToLobby(keepPlayers: true)
                 }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
+            }
+
+            CommandMenu("AirPlay & TV") {
+                Button(coordinator.tvManager.isTVWindowOpen ? "Focus TV Stage Window" : "Open TV Stage Window") {
+                    coordinator.tvManager.openTVWindow(engine: coordinator.engine)
+                }
+                Button("Windowed TV on Mac") {
+                    coordinator.tvManager.openWindowedOnMainScreen(engine: coordinator.engine)
+                }
+                if coordinator.tvManager.isTVWindowOpen {
+                    Button("Close TV Window") {
+                        coordinator.tvManager.closeTVWindow()
+                    }
+                }
+                Divider()
+                Section("Send TV Full-Screen To") {
+                    ForEach(coordinator.tvManager.availableScreens) { screen in
+                        let isActiveHere = coordinator.tvManager.isTVWindowOpen && coordinator.tvManager.activeDisplayID == screen.displayID
+                        Button(isActiveHere ? "✓ \(screen.name)" : screen.name) {
+                            coordinator.tvManager.openTVWindow(
+                                engine: coordinator.engine,
+                                onScreenIndex: screen.id,
+                                onDisplayID: screen.displayID,
+                                enterFullScreen: true
+                            )
+                            if !screen.isMain,
+                               let matchingAudio = coordinator.audioOutput.matchingAudioDevice(forScreenName: screen.shortName),
+                               matchingAudio.id != coordinator.audioOutput.defaultOutputDeviceID {
+                                _ = coordinator.audioOutput.selectOutputDevice(matchingAudio.id)
+                            }
+                        }
+                    }
+                }
+                Divider()
+                Section("Audio Output (AirPlay / HDMI / Speakers)") {
+                    ForEach(coordinator.audioOutput.outputDevices) { device in
+                        let isCurrent = device.id == coordinator.audioOutput.defaultOutputDeviceID
+                        Button(isCurrent ? "✓ \(device.name)" : device.name) {
+                            _ = coordinator.audioOutput.selectOutputDevice(device.id)
+                        }
+                    }
+                }
+                Divider()
+                Button("Connect Apple TV / AirPlay Display…") {
+                    TVWindowManager.openDisplaysSettings()
+                }
+                Button("Connect AirPlay Speaker (Sound Settings)…") {
+                    AudioOutputManager.openSoundSettings()
+                }
+                Button("Refresh Displays & Audio Devices") {
+                    coordinator.tvManager.refreshScreens()
+                    coordinator.audioOutput.refreshDevices()
+                }
             }
         }
     }

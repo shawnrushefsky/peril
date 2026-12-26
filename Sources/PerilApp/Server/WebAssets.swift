@@ -3540,6 +3540,9 @@ public enum WebAssets {
           let showCreditPicker = false;
           let showBoardStudioInGame = false;
           let confirmEndGame = false;
+          let tvWindowOpen = false;
+          let tvDisplays = [];
+          let audioOutputs = [];
           let boardsList = [];
           let selectedBoardId = null;
           let hasConfiguredLLM = true;
@@ -3720,6 +3723,11 @@ public enum WebAssets {
                 }
                 if (msg.type === 'host_answer') {
                   peekedAnswer = msg.secretAnswer || null;
+                }
+                if (msg.type === 'host_airplay') {
+                  if (typeof msg.tvWindowOpen === 'boolean') tvWindowOpen = msg.tvWindowOpen;
+                  if (Array.isArray(msg.tvDisplays)) tvDisplays = msg.tvDisplays;
+                  if (Array.isArray(msg.audioOutputs)) audioOutputs = msg.audioOutputs;
                 }
                 if (msg.type === 'host_boards') {
                   if (Array.isArray(msg.boards)) boardsList = msg.boards;
@@ -4060,6 +4068,30 @@ public enum WebAssets {
                       ${speeds.map(sp => `<button class="speed-btn ${Math.abs(curSpeed - sp) < 0.03 ? 'active' : ''}" data-spd="${sp}">${sp.toFixed(1)}×</button>`).join('')}
                     </div>
                   </div>
+                  ${(tvDisplays.length > 0 || audioOutputs.length > 0) ? `
+                  <div class="card">
+                    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+                      <div class="sec-title" style="margin:0;">📺 AirPlay Display &amp; Audio</div>
+                      <button class="btn btn-glass btn-sm" style="width:auto;padding:5px 10px;font-size:11px;" data-act="airplay_refresh">↻ Refresh</button>
+                    </div>
+                    ${tvDisplays.length > 0 ? `
+                      <div class="subtle" style="margin-bottom:6px;font-weight:800;">TV Stage Display (${tvWindowOpen ? 'Active' : 'Closed'}):</div>
+                      <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:10px;">
+                        ${tvDisplays.map(d => `<button class="btn ${d.isActive ? 'btn-green' : 'btn-glass'} btn-sm" data-airplay-disp="${d.displayId}">${d.isActive ? '✓ ' : '📺 '}${esc(d.name)}</button>`).join('')}
+                        <div class="grid2">
+                          <button class="btn btn-glass btn-sm" id="airplayWindowedBtn">🪟 Mac Window</button>
+                          <button class="btn btn-red btn-sm" data-act="airplay_close_tv" ${tvWindowOpen ? '' : 'disabled'}>✕ Close TV</button>
+                        </div>
+                      </div>
+                    ` : ''}
+                    ${audioOutputs.length > 0 ? `
+                      <div class="subtle" style="margin-bottom:6px;font-weight:800;">Audio Output:</div>
+                      <div style="display:flex;flex-direction:column;gap:6px;">
+                        ${audioOutputs.map(a => `<button class="btn ${a.isCurrent ? 'btn-green' : 'btn-glass'} btn-sm" data-airplay-audio="${a.deviceId}">${a.isCurrent ? '✓ ' : (a.isAirPlay ? '📡 ' : '🔊 ')}${esc(a.name)}</button>`).join('')}
+                      </div>
+                    ` : ''}
+                  </div>
+                  ` : ''}
                 </div>
                 <div class="host-col">
                   <div class="card">
@@ -4174,6 +4206,16 @@ public enum WebAssets {
             });
             root.querySelectorAll('[data-spd]').forEach(btn => {
               btn.onclick = () => act('set_speed', { speed: Number(btn.dataset.spd) });
+            });
+            root.querySelectorAll('[data-airplay-disp]').forEach(btn => {
+              btn.onclick = () => act('airplay_set_display', { displayId: Number(btn.dataset.airplayDisp) });
+            });
+            const airplayWindowedBtn = document.getElementById('airplayWindowedBtn');
+            if (airplayWindowedBtn) {
+              airplayWindowedBtn.onclick = () => act('airplay_set_display', { windowed: true });
+            }
+            root.querySelectorAll('[data-airplay-audio]').forEach(btn => {
+              btn.onclick = () => act('airplay_set_audio', { audioDeviceId: Number(btn.dataset.airplayAudio) });
             });
             root.querySelectorAll('[data-ctrl]').forEach(btn => {
               btn.onclick = () => act('give_control', { playerId: btn.dataset.ctrl });

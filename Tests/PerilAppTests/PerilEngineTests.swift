@@ -2694,5 +2694,12 @@ final class PerilEngineTests: XCTestCase {
             XCTAssertTrue(html.contains("webrtc_direct"))
             XCTAssertTrue(html.contains("fetch_asset"))
         }
+
+        // 5. Host Remote includes live AirPlay display & audio controls
+        let remoteHTML = WebAssets.hostRemoteHTML()
+        XCTAssertTrue(remoteHTML.contains("host_airplay"))
+        XCTAssertTrue(remoteHTML.contains("airplay_set_display"))
+        XCTAssertTrue(remoteHTML.contains("airplay_set_audio"))
+        XCTAssertTrue(remoteHTML.contains("airplay_refresh"))
     }
 }

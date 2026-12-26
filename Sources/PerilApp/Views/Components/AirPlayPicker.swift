@@ -313,6 +313,10 @@ public final class TVWindowManager: ObservableObject {
     @Published public private(set) var availableScreens: [ScreenDescriptor] = []
     @Published public private(set) var activeDisplayID: CGDirectDisplayID?
     @Published public private(set) var activeScreenName: String?
+    @Published public private(set) var isFullScreenActive: Bool = false
+
+    public weak var audioOutput: AudioOutputManager?
+    public var onStateChanged: (() -> Void)?
 
     private var tvWindow: NSWindow?
     private var currentEngine: GameEngine?
@@ -387,16 +391,47 @@ public final class TVWindowManager: ObservableObject {
                 frame: screen.frame
             )
         }
+        onStateChanged?()
+    }
+
+    /// Brings the Mac Host Console window to front (handy from the TV Stage hover bar).
+    public func focusHostConsole() {
+        for w in NSApp.windows where w !== tvWindow && w.canBecomeMain && w.isVisible {
+            w.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    public func openWindowedOnMainScreen(engine: GameEngine) {
+        openTVWindow(engine: engine, onScreenIndex: 0, onDisplayID: nil, enterFullScreen: false, forceWindowed: true)
     }
 
     public func openTVWindow(
         engine: GameEngine,
         onScreenIndex screenIndex: Int? = nil,
         onDisplayID displayID: CGDirectDisplayID? = nil,
-        enterFullScreen: Bool = false
+        enterFullScreen: Bool = false,
+        forceWindowed: Bool = false
     ) {
         refreshScreens()
         currentEngine = engine
+
+        // If TV is already open and caller didn't ask to change display/mode (e.g. clicking "Start Game & Open TV"),
+        // keep the user's current AirPlay display placement intact instead of tearing down and recreating the window!
+        if let existing = tvWindow,
+           screenIndex == nil,
+           displayID == nil,
+           !enterFullScreen,
+           !forceWindowed {
+            if isFullScreenActive {
+                existing.orderFrontRegardless()
+            } else {
+                existing.makeKeyAndOrderFront(nil)
+            }
+            return
+        }
 
         let screens = NSScreen.screens
         guard !screens.isEmpty else { return }
@@ -407,7 +442,7 @@ public final class TVWindowManager: ObservableObject {
             targetScreen = matched
         } else if let idx = screenIndex, screens.indices.contains(idx) {
             targetScreen = screens[idx]
-        } else if screens.count > 1 {
+        } else if screens.count > 1 && !forceWindowed {
             // Automatically prefer external / AirPlay display when connected!
             targetScreen = screens[1]
         } else {
@@ -415,7 +450,7 @@ public final class TVWindowManager: ObservableObject {
         }
 
         let isExternalScreen = (screens.count > 1 && targetScreen != screens.first)
-        let useBorderlessFullScreen = isExternalScreen || enterFullScreen
+        let useBorderlessFullScreen = !forceWindowed && (isExternalScreen || enterFullScreen)
 
         // Recreate cleanly if moving between MacBook preview and AirPlay TV
         if let existing = tvWindow {
@@ -449,7 +484,9 @@ public final class TVWindowManager: ObservableObject {
             styleMask = [.titled, .closable, .miniaturizable, .resizable]
         }
 
-        let hostingController = NSHostingController(rootView: TVBoardView(engine: engine))
+        let hostingController = NSHostingController(
+            rootView: TVBoardView(engine: engine, tvManager: self, audioOutput: audioOutput)
+        )
         // CRITICAL: Prevent NSHostingController from collapsing or overriding the window frame!
         hostingController.sizingOptions = []
 
@@ -494,9 +531,11 @@ public final class TVWindowManager: ObservableObject {
             Task { @MainActor in
                 if self?.tvWindow === window {
                     self?.isTVWindowOpen = false
+                    self?.isFullScreenActive = false
                     self?.tvWindow = nil
                     self?.activeDisplayID = nil
                     self?.activeScreenName = nil
+                    self?.onStateChanged?()
                 }
             }
         }
@@ -504,6 +543,7 @@ public final class TVWindowManager: ObservableObject {
         tvWindow = window
         activeDisplayID = Self.displayID(for: targetScreen)
         activeScreenName = targetScreen.localizedName
+        isFullScreenActive = useBorderlessFullScreen
 
         if isExternalScreen {
             window.orderFrontRegardless()
@@ -512,6 +552,7 @@ public final class TVWindowManager: ObservableObject {
         }
         window.display()
         isTVWindowOpen = true
+        onStateChanged?()
 
         // Re-assert frame after the first SwiftUI layout pass / AirPlay display Space settle
         if useBorderlessFullScreen {
@@ -537,7 +578,9 @@ public final class TVWindowManager: ObservableObject {
         tvWindow?.close()
         tvWindow = nil
         isTVWindowOpen = false
+        isFullScreenActive = false
         activeDisplayID = nil
         activeScreenName = nil
+        onStateChanged?()
     }
 }

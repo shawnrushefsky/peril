@@ -137,11 +137,11 @@ public struct HostDashboardView: View {
     // MARK: - Top Broadcast Control Bar
 
     private var studioToolbar: some View {
-        HStack(spacing: 12) {
-            HStack(spacing: 9) {
+        HStack(spacing: 8) {
+            HStack(spacing: 7) {
                 Text("PERIL!")
-                    .font(.system(size: 23, weight: .black, design: .rounded))
-                    .tracking(2.2)
+                    .font(.system(size: 21, weight: .black, design: .rounded))
+                    .tracking(2.0)
                     .foregroundStyle(StudioPalette.goldGradient)
                     .shadow(color: gold.opacity(0.45), radius: 8)
 
@@ -152,20 +152,6 @@ public struct HostDashboardView: View {
                 )
             }
 
-            // Live LAN Server Status Pill
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(server.isRunning ? emerald : crimson)
-                    .frame(width: 7, height: 7)
-                Text(server.lanIP)
-                    .font(.system(size: 12, weight: .bold, design: .monospaced))
-                    .foregroundStyle(softText)
-            }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 5)
-            .background(Color.black.opacity(0.32), in: Capsule())
-            .overlay(Capsule().stroke(gold.opacity(0.30), lineWidth: 1))
-
             // Quick Host Persona Pill -> opens Host Casting Studio!
             Button {
                 showHostStudio = true
@@ -173,10 +159,11 @@ public struct HostDashboardView: View {
                 HStack(spacing: 5) {
                     Text(personaEmoji(settings.hostPersonaPreset))
                     Text(settings.hostName.isEmpty ? "Host" : settings.hostName)
-                        .font(.system(size: 12, weight: .bold))
+                        .font(.system(size: 11.5, weight: .bold))
                         .foregroundStyle(.white)
+                        .lineLimit(1)
                 }
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 9)
                 .padding(.vertical, 5)
                 .background(Color.white.opacity(0.08), in: Capsule())
                 .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 1))
@@ -233,11 +220,17 @@ public struct HostDashboardView: View {
                     Label(tvManager.isTVWindowOpen ? "Focus TV Window" : "Open TV Stage Window", systemImage: "tv")
                 }
 
+                Button {
+                    tvManager.openWindowedOnMainScreen(engine: engine)
+                } label: {
+                    Label("Windowed TV on Mac", systemImage: "macwindow")
+                }
+
                 Divider()
 
-                Section("Displays") {
+                Section("Send TV Full-Screen To") {
                     ForEach(tvManager.availableScreens) { screen in
-                        let isActiveHere = tvManager.isTVWindowOpen && tvManager.activeDisplayID == screen.displayID
+                        let isActiveHere = tvManager.isTVWindowOpen && tvManager.activeDisplayID == screen.displayID && tvManager.isFullScreenActive
                         Button {
                             tvManager.openTVWindow(
                                 engine: engine,
@@ -265,13 +258,12 @@ public struct HostDashboardView: View {
                     }
                 }
 
-                if !tvManager.hasExternalScreen {
-                    Divider()
-                    Button {
-                        TVWindowManager.openDisplaysSettings()
-                    } label: {
-                        Label("Connect Apple TV / AirPlay Display…", systemImage: "airplayvideo")
-                    }
+                Divider()
+
+                Button {
+                    TVWindowManager.openDisplaysSettings()
+                } label: {
+                    Label("Connect Apple TV / AirPlay Display…", systemImage: "airplayvideo")
                 }
 
                 Button {
@@ -306,11 +298,11 @@ public struct HostDashboardView: View {
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "airplayvideo")
-                    Text(tvManager.isTVWindowOpen ? "TV Active" : "Launch TV")
+                    Text(tvManager.isTVWindowOpen ? "AirPlay TV" : "Launch TV")
                 }
                 .font(.system(size: 12, weight: .black, design: .rounded))
                 .foregroundStyle(tvManager.isTVWindowOpen ? emerald : gold)
-                .padding(.horizontal, 11)
+                .padding(.horizontal, 10)
                 .padding(.vertical, 6)
                 .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -324,7 +316,7 @@ public struct HostDashboardView: View {
             .menuStyle(.borderlessButton)
             .tint(tvManager.isTVWindowOpen ? emerald : gold)
             .fixedSize()
-            .help("Send the TV board to an Apple TV (via Control Center → Screen Mirroring → Use as Separate Display) or open a local TV window")
+            .help("Send the TV board to an Apple TV (via AirPlay Extended Display), pop back to a Mac window, or close the TV window")
 
             // Quick Lobby Music Toggle
             Button {
@@ -1029,30 +1021,7 @@ public struct HostDashboardView: View {
                 Spacer()
 
                 if engine.phase == .roundIntro {
-                    if engine.isPaused {
-                StudioCard("Game Paused", icon: "pause.circle.fill", accent: gold) {
-                    HStack(spacing: 14) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("All clocks, audio, and phone buzzers are frozen.")
-                                .font(.subheadline.bold())
-                                .foregroundStyle(.white)
-                            Text("The TV display is shielded so nobody can peek at an active clue while paused.")
-                                .font(.caption)
-                                .foregroundStyle(softText.opacity(0.82))
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer()
-                        Button {
-                            engine.resumeGame()
-                        } label: {
-                            Label("Resume Game", systemImage: "play.fill")
-                        }
-                        .buttonStyle(StudioGoldButtonStyle())
-                    }
-                }
-            }
-
-            if engine.isWarmingUpShow {
+                    if engine.isWarmingUpShow {
                         Button("Go Live Now") { engine.skipStudioWarmUp() }
                             .buttonStyle(StudioGoldButtonStyle())
                     } else {
