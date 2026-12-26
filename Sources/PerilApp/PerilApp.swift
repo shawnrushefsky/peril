@@ -105,6 +105,29 @@ struct PerilApp: App {
                 .keyboardShortcut("p", modifiers: [.command])
                 .disabled(!coordinator.engine.canPause)
 
+                Divider()
+
+                Button("Save Game") {
+                    _ = coordinator.engine.saveGameToSlot()
+                }
+                .keyboardShortcut("s", modifiers: [.command])
+                .disabled(!coordinator.engine.canSaveGame)
+
+                Button("Save & Exit to Lobby") {
+                    _ = coordinator.engine.saveAndReturnToLobby()
+                }
+                .disabled(!coordinator.engine.canSaveGame)
+
+                Button("Save & Quit Peril") {
+                    _ = coordinator.engine.saveGameToSlot()
+                    coordinator.tvManager.closeTVWindow()
+                    NSApp.terminate(nil)
+                }
+                .keyboardShortcut("q", modifiers: [.command, .option])
+                .disabled(!coordinator.engine.canSaveGame)
+
+                Divider()
+
                 Button("End Game & Return to Lobby") {
                     coordinator.engine.resetToLobby(keepPlayers: true)
                 }

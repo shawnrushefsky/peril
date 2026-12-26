@@ -31,6 +31,7 @@ public final class GameEngine: ObservableObject {
     @Published public private(set) var warmUpProgress: Double = 0.0
     @Published public private(set) var isPaused: Bool = false
     @Published public private(set) var resumableSession: SavedGameSession?
+    @Published public private(set) var savedGameSlots: [SavedGameSlot] = []
     @Published public private(set) var eventLog: [String] = []
 
     // Network URLs populated by LocalGameServer
@@ -66,6 +67,7 @@ public final class GameEngine: ObservableObject {
     private var prePauseBannerText: String?
     private var pausedDuringFinalClueRead: Bool = false
     private let savedSessionURL: URL?
+    private let savedGamesDirectory: URL?
     private var prefetchedDoubleAhead = false
     private var prefetchedFinalAhead = false
     private var latestClipIdForWeb: String?
@@ -83,7 +85,8 @@ public final class GameEngine: ObservableObject {
         judgeService: JudgeService = JudgeService(),
         sttService: STTService = STTService(),
         voiceCommandParser: VoiceCommandParser = VoiceCommandParser(),
-        savedSessionURL: URL? = nil
+        savedSessionURL: URL? = nil,
+        savedGamesDirectory: URL? = nil
     ) {
         self.settings = settings
         self.selectedBoard = initialBoard
@@ -95,9 +98,13 @@ public final class GameEngine: ObservableObject {
         self.voiceCommandParser = voiceCommandParser
         let resolvedSessionURL = savedSessionURL
             ?? (settings.persistToDisk ? settings.appSupportDirectory.appendingPathComponent("saved_session.json") : nil)
+        let resolvedSavesDir = savedGamesDirectory
+            ?? (settings.persistToDisk ? settings.appSupportDirectory.appendingPathComponent("SavedGames", isDirectory: true) : nil)
         self.savedSessionURL = resolvedSessionURL
+        self.savedGamesDirectory = resolvedSavesDir
         let loadedSession = Self.loadSavedSession(from: resolvedSessionURL)
         self.resumableSession = loadedSession
+        self.savedGameSlots = Self.loadSavedGameSlots(from: resolvedSavesDir)
         // Reuse saved hostToken on launch so an already-open phone Host Remote stays paired across restarts!
         self.hostToken = loadedSession?.hostToken ?? Self.generateHostToken()
         self.activeSingleCategories = initialBoard.singleRound
@@ -1057,6 +1064,66 @@ public final class GameEngine: ObservableObject {
         return session
     }
 
+    private static func loadSavedGameSlots(from dir: URL?) -> [SavedGameSlot] {
+        guard let dir,
+              let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
+            return []
+        }
+        let decoder = JSONDecoder()
+        return files
+            .filter { $0.pathExtension.lowercased() == "json" }
+            .compactMap { url -> SavedGameSlot? in
+                guard let data = try? Data(contentsOf: url),
+                      let slot = try? decoder.decode(SavedGameSlot.self, from: data),
+                      !slot.session.players.isEmpty else { return nil }
+                return slot
+            }
+            .sorted { $0.savedAt > $1.savedAt }
+    }
+
+    public var canSaveGame: Bool {
+        phase != .lobby && !isWarmingUpShow && !players.isEmpty
+    }
+
+    public var defaultSaveSlotName: String {
+        let roundLabel = tournament.map { "G\($0.currentGameNumber)/\($0.totalGames) \(round.displayTitle)" } ?? round.displayTitle
+        return "\(selectedBoard.title) (\(roundLabel))"
+    }
+
+    private func buildCurrentSavedSession() -> SavedGameSession {
+        var savedSingle = activeSingleCategories
+        var savedDouble = activeDoubleCategories
+        let unfinishedCluePhases: Set<GamePhase> = [
+            .dailyDoubleIntro, .dailyDoubleWager, .clueReading, .reboundPause, .buzzersOpen, .playerAnswering, .judging
+        ]
+        if unfinishedCluePhases.contains(phase), let ctx = activeClue {
+            if round == .single, savedSingle.indices.contains(ctx.categoryIndex),
+               savedSingle[ctx.categoryIndex].clues.indices.contains(ctx.clueIndex) {
+                savedSingle[ctx.categoryIndex].clues[ctx.clueIndex].isUsed = false
+            } else if round == .double, savedDouble.indices.contains(ctx.categoryIndex),
+                      savedDouble[ctx.categoryIndex].clues.indices.contains(ctx.clueIndex) {
+                savedDouble[ctx.categoryIndex].clues[ctx.clueIndex].isUsed = false
+            }
+        }
+
+        return SavedGameSession(
+            savedAt: Date(),
+            board: selectedBoard,
+            phase: phase,
+            round: round,
+            activeSingleCategories: savedSingle,
+            activeDoubleCategories: savedDouble,
+            players: players,
+            selectingPlayerId: selectingPlayerId,
+            lastCategoryIndex: lastCategoryIndex,
+            roundIntroCategoryIndex: roundIntroCategoryIndex,
+            finalContext: finalContext,
+            tournament: tournament,
+            streakByPlayerId: streakByPlayerId,
+            hostToken: hostToken
+        )
+    }
+
     private func clearSavedSession() {
         resumableSession = nil
         if let url = savedSessionURL {
@@ -1080,44 +1147,61 @@ public final class GameEngine: ObservableObject {
             }
         }
 
-        // If an unfinished clue is active (not yet resolved), un-mark it in the persisted board copy
-        // so resuming after a crash/restart lets players play that tile cleanly instead of losing it.
-        var savedSingle = activeSingleCategories
-        var savedDouble = activeDoubleCategories
-        let unfinishedCluePhases: Set<GamePhase> = [
-            .dailyDoubleIntro, .dailyDoubleWager, .clueReading, .reboundPause, .buzzersOpen, .playerAnswering, .judging
-        ]
-        if unfinishedCluePhases.contains(phase), let ctx = activeClue {
-            if round == .single, savedSingle.indices.contains(ctx.categoryIndex),
-               savedSingle[ctx.categoryIndex].clues.indices.contains(ctx.clueIndex) {
-                savedSingle[ctx.categoryIndex].clues[ctx.clueIndex].isUsed = false
-            } else if round == .double, savedDouble.indices.contains(ctx.categoryIndex),
-                      savedDouble[ctx.categoryIndex].clues.indices.contains(ctx.clueIndex) {
-                savedDouble[ctx.categoryIndex].clues[ctx.clueIndex].isUsed = false
-            }
-        }
-
-        let snapshot = SavedGameSession(
-            savedAt: Date(),
-            board: selectedBoard,
-            phase: phase,
-            round: round,
-            activeSingleCategories: savedSingle,
-            activeDoubleCategories: savedDouble,
-            players: players,
-            selectingPlayerId: selectingPlayerId,
-            lastCategoryIndex: lastCategoryIndex,
-            roundIntroCategoryIndex: roundIntroCategoryIndex,
-            finalContext: finalContext,
-            tournament: tournament,
-            streakByPlayerId: streakByPlayerId,
-            hostToken: hostToken
-        )
-
+        let snapshot = buildCurrentSavedSession()
         if let data = try? JSONEncoder().encode(snapshot) {
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? data.write(to: url, options: .atomic)
         }
+    }
+
+    /// Saves the current live game into a persistent named save slot under `SavedGames/`.
+    @discardableResult
+    public func saveGameToSlot(name rawName: String? = nil) -> SavedGameSlot? {
+        guard canSaveGame else { return nil }
+        let trimmed = rawName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let finalName = trimmed.isEmpty ? defaultSaveSlotName : String(trimmed.prefix(64))
+        let session = buildCurrentSavedSession()
+        let slot = SavedGameSlot(name: finalName, savedAt: Date(), session: session)
+
+        if let dir = savedGamesDirectory {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let fileURL = dir.appendingPathComponent("\(slot.id).json")
+            if let data = try? JSONEncoder().encode(slot) {
+                try? data.write(to: fileURL, options: .atomic)
+            }
+        }
+        // Also flush auto-save so quitting immediately preserves the exact same snapshot
+        persistSessionSnapshotIfNeeded()
+
+        savedGameSlots.insert(slot, at: 0)
+        log("Saved game slot: \"\(slot.name)\".")
+        broadcast()
+        return slot
+    }
+
+    /// Saves the current live game into a named save slot and returns cleanly to the Lobby (keeping players).
+    @discardableResult
+    public func saveAndReturnToLobby(name rawName: String? = nil) -> SavedGameSlot? {
+        let slot = saveGameToSlot(name: rawName)
+        resetToLobby(keepPlayers: true)
+        return slot
+    }
+
+    /// Loads any named save slot from disk and restores the game cleanly.
+    public func loadSavedGameSlot(id: String) {
+        guard let slot = savedGameSlots.first(where: { $0.id == id }) else { return }
+        restoreSession(slot.session, label: slot.name)
+    }
+
+    /// Deletes a named save slot from disk.
+    public func deleteSavedGameSlot(id: String) {
+        savedGameSlots.removeAll { $0.id == id }
+        if let dir = savedGamesDirectory {
+            let fileURL = dir.appendingPathComponent("\(id).json")
+            try? FileManager.default.removeItem(at: fileURL)
+        }
+        log("Deleted saved game slot.")
+        broadcast()
     }
 
     /// Discards any saved interrupted game on disk and hides the Resume banner.
@@ -1131,6 +1215,11 @@ public final class GameEngine: ObservableObject {
     /// player profiles, tournament standings, and board control intact.
     public func resumeSavedSession() {
         guard let saved = resumableSession else { return }
+        resumableSession = nil
+        restoreSession(saved, label: saved.board.title)
+    }
+
+    private func restoreSession(_ saved: SavedGameSession, label: String) {
         cancelTimersAndSpeech()
         clearPauseState()
         sfx.stopLobbyMusic()
@@ -1168,8 +1257,8 @@ public final class GameEngine: ObservableObject {
         switch saved.phase {
         case .finalCategoryWager:
             phase = .finalCategoryWager
-            hostBannerText = "Resumed Final Peril — lock in your wagers!"
-            log("Resumed saved Final Peril wager phase: \(saved.board.title)")
+            hostBannerText = "Loaded Final Peril — lock in your wagers!"
+            log("Loaded saved Final Peril wager phase: \(label)")
             broadcast()
 
         case .finalClueAnswering:
@@ -1183,20 +1272,20 @@ public final class GameEngine: ObservableObject {
             pausedRemainingMs = Int64(settings.finalPerilSeconds * 1000)
             pausedDuringFinalClueRead = false
             prePauseBannerText = "FINAL PERIL — Submit your response."
-            hostBannerText = "⏸ Resumed Final Peril — press Resume when everyone's ready for the clock."
-            log("Resumed saved Final Peril clue (paused): \(saved.board.title)")
+            hostBannerText = "⏸ Loaded Final Peril — press Resume when everyone's ready for the clock."
+            log("Loaded saved Final Peril clue (paused): \(label)")
             broadcast()
 
         case .finalReveal:
             phase = .finalReveal
-            hostBannerText = "Resumed Final Peril reveal — click Reveal Next Player to continue."
-            log("Resumed saved Final Peril reveal: \(saved.board.title)")
+            hostBannerText = "Loaded Final Peril reveal — click Reveal Next Player to continue."
+            log("Loaded saved Final Peril reveal: \(label)")
             broadcast()
 
         case .gameOver:
             phase = .gameOver
-            hostBannerText = "Resumed tournament standings — ready for the next game!"
-            log("Resumed saved tournament standings: \(saved.board.title)")
+            hostBannerText = "Loaded tournament standings — ready for the next game!"
+            log("Loaded saved tournament standings: \(label)")
             broadcast()
 
         default:
@@ -1204,8 +1293,8 @@ public final class GameEngine: ObservableObject {
             // (with any unfinished clue restored as available on the board).
             let selectorName = player(id: selectingPlayerId)?.name ?? "Player 1"
             phase = .board
-            hostBannerText = "Resumed \(saved.board.title) — \(selectorName), pick a category!"
-            log("Resumed saved game: \(saved.board.title) (\(saved.round.displayTitle), \(saved.remainingCluesInRound) clues left)")
+            hostBannerText = "Loaded \(label) — \(selectorName), pick a category!"
+            log("Loaded saved game: \(label) (\(saved.round.displayTitle), \(saved.remainingCluesInRound) clues left)")
             prefetchLikelyNextClues()
             clueMedia.prefetch(categories: currentCategories, elevenLabsAPIKey: settings.elevenLabsAPIKey)
             broadcast()
@@ -3120,7 +3209,8 @@ public final class GameEngine: ObservableObject {
             lastClueValue: creditCtx?.effectiveWager,
             lastClueAwardedDeltas: creditDeltas,
             lastCompletedPlayerName: player(id: activeClue?.lastAnsweredPlayerId ?? activeClue?.activeBuzzerPlayerId ?? lastCompletedClue?.lastAnsweredPlayerId)?.name,
-            resumableSessionSummary: (phase == .lobby) ? resumableSession?.shortSummary : nil
+            resumableSessionSummary: (phase == .lobby) ? resumableSession?.shortSummary : nil,
+            savedGames: savedGameSlots.isEmpty ? nil : savedGameSlots.map(\.publicSummary)
         )
     }
 

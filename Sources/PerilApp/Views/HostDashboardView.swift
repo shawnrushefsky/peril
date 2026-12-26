@@ -30,6 +30,8 @@ public struct HostDashboardView: View {
     @State private var showHostStudio = false
     @State private var showHostRemotePopover = false
     @State private var showEndGameConfirm = false
+    @State private var showSaveSheet = false
+    @State private var saveSlotNameInput: String = ""
     @State private var showGenerator = false
     @State private var generatorAutoStartVoice = false
     @State private var showOpenTrivia = false
@@ -113,6 +115,75 @@ public struct HostDashboardView: View {
             OpenTriviaSheet(boardStore: boardStore, questionBank: boardStore.questionBank) { newBoard in
                 engine.selectBoard(newBoard)
             }
+        }
+        .sheet(isPresented: $showSaveSheet) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 8) {
+                    Image(systemName: "square.and.arrow.down.fill")
+                        .font(.title3)
+                        .foregroundStyle(gold)
+                    Text("Save Current Game")
+                        .font(.title3.bold())
+                        .foregroundStyle(.white)
+                    Spacer()
+                }
+
+                Text("Save all scores, used clues, player profiles, and tournament progress to a named slot you can load anytime.")
+                    .font(.caption)
+                    .foregroundStyle(softText.opacity(0.85))
+                    .fixedSize(horizontal: false, vertical: true)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Save Name")
+                        .font(.caption.bold())
+                        .foregroundStyle(gold)
+                    TextField("e.g. Christmas Eve Game", text: $saveSlotNameInput)
+                        .textFieldStyle(.roundedBorder)
+                }
+
+                Divider().overlay(Color.white.opacity(0.14))
+
+                HStack(spacing: 8) {
+                    Button("Cancel") {
+                        showSaveSheet = false
+                    }
+                    .buttonStyle(StudioGlassButtonStyle())
+                    Spacer()
+                    Button {
+                        if let slot = engine.saveGameToSlot(name: saveSlotNameInput) {
+                            showToast("Saved \"\(slot.name)\"!")
+                        }
+                        showSaveSheet = false
+                    } label: {
+                        Label("Save & Keep Playing", systemImage: "checkmark.circle.fill")
+                    }
+                    .buttonStyle(StudioGlassButtonStyle(accent: emerald))
+
+                    Button {
+                        if let slot = engine.saveAndReturnToLobby(name: saveSlotNameInput) {
+                            showToast("Saved \"\(slot.name)\" & returned to Lobby")
+                        }
+                        showSaveSheet = false
+                    } label: {
+                        Label("Save & Lobby", systemImage: "arrow.uturn.backward")
+                    }
+                    .buttonStyle(StudioGlassButtonStyle(accent: gold))
+
+                    Button {
+                        _ = engine.saveGameToSlot(name: saveSlotNameInput)
+                        showSaveSheet = false
+                        tvManager.closeTVWindow()
+                        NSApp.terminate(nil)
+                    } label: {
+                        Label("Save & Quit", systemImage: "power")
+                    }
+                    .buttonStyle(StudioGoldButtonStyle())
+                }
+            }
+            .padding(22)
+            .frame(width: 520)
+            .background(StudioPalette.panelBgElevated)
+            .preferredColorScheme(.dark)
         }
         .overlay(alignment: .bottomTrailing) {
             if let toast = copiedToast {
@@ -733,6 +804,57 @@ public struct HostDashboardView: View {
                 }
             }
 
+            if !engine.savedGameSlots.isEmpty {
+                StudioCard("Saved Games (\(engine.savedGameSlots.count))", icon: "tray.full.fill", accent: StudioPalette.cyanGlow) {
+                    VStack(spacing: 8) {
+                        ForEach(engine.savedGameSlots) { slot in
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text(slot.name)
+                                            .font(.subheadline.bold())
+                                            .foregroundStyle(.white)
+                                        Text(slot.savedAt, style: .relative)
+                                            .font(.caption2)
+                                            .foregroundStyle(softText.opacity(0.65))
+                                        Text("ago")
+                                            .font(.caption2)
+                                            .foregroundStyle(softText.opacity(0.65))
+                                    }
+                                    Text(slot.summary)
+                                        .font(.caption2)
+                                        .foregroundStyle(gold.opacity(0.92))
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer()
+                                Button {
+                                    tvManager.openTVWindow(engine: engine)
+                                    engine.loadSavedGameSlot(id: slot.id)
+                                    showToast("Loaded \"\(slot.name)\"!")
+                                } label: {
+                                    Label("Load & Open TV", systemImage: "play.fill")
+                                }
+                                .buttonStyle(StudioGlassButtonStyle(accent: emerald))
+
+                                Button(role: .destructive) {
+                                    engine.deleteSavedGameSlot(id: slot.id)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.caption)
+                                        .foregroundStyle(crimson.opacity(0.9))
+                                }
+                                .buttonStyle(.borderless)
+                                .help("Delete this saved game")
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(Color.black.opacity(0.24), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Color.white.opacity(0.10), lineWidth: 1))
+                        }
+                    }
+                }
+            }
+
             HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("TONIGHT'S GAME BOARD")
@@ -1061,6 +1183,17 @@ public struct HostDashboardView: View {
                     .help(engine.isPaused ? "Resume gameplay (⌘P)" : "Pause timers, audio, and buzzers (⌘P)")
                 }
 
+                if engine.canSaveGame {
+                    Button {
+                        saveSlotNameInput = engine.defaultSaveSlotName
+                        showSaveSheet = true
+                    } label: {
+                        Label("Save / Quit", systemImage: "square.and.arrow.down")
+                    }
+                    .buttonStyle(StudioGlassButtonStyle(accent: StudioPalette.cyanGlow))
+                    .help("Save to a named slot, save & return to Lobby, or save & quit Peril (⌘S)")
+                }
+
                 Menu("Jump Round") {
                     Button("Return to Current Board") { engine.hostReturnToBoard() }
                     Divider()
@@ -1089,10 +1222,20 @@ public struct HostDashboardView: View {
                         isPresented: $showEndGameConfirm,
                         titleVisibility: .visible
                     ) {
+                        Button("Save & Exit to Lobby") {
+                            if let slot = engine.saveAndReturnToLobby() {
+                                showToast("Saved \"\(slot.name)\" & returned to Lobby")
+                            }
+                        }
+                        Button("Save & Quit Peril") {
+                            _ = engine.saveGameToSlot()
+                            tvManager.closeTVWindow()
+                            NSApp.terminate(nil)
+                        }
                         Button("End Game & Show Final Scores") {
                             engine.finishGame()
                         }
-                        Button("Return to Lobby (Keep Players)") {
+                        Button("Return to Lobby (Discard Progress)") {
                             engine.resetToLobby(keepPlayers: true)
                         }
                         Button("End Game & Clear All Players", role: .destructive) {
@@ -1100,7 +1243,7 @@ public struct HostDashboardView: View {
                         }
                         Button("Cancel", role: .cancel) {}
                     } message: {
-                        Text("You can declare a winner now, return to the lobby with everyone still connected, or clear all players for a new group.")
+                        Text("Save your progress to resume later, declare a winner now, or return to the lobby.")
                     }
                 }
             }

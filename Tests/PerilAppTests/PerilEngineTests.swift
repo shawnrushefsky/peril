@@ -2775,4 +2775,87 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertTrue(remoteHTML.contains("airplay_set_audio"))
         XCTAssertTrue(remoteHTML.contains("airplay_refresh"))
     }
+
+    @MainActor
+    func testNamedSaveSlotsSaveAndExitAndLoadAcrossRestart() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("peril-slots-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let savesDir = tmpDir.appendingPathComponent("SavedGames", isDirectory: true)
+
+        let settings = SettingsStore(persistToDisk: false)
+        settings.hostVoiceEnabled = false
+        settings.soundEffectsEnabled = false
+
+        let engine1 = GameEngine(
+            settings: settings,
+            initialBoard: BundledBoards.openingNightBoard(),
+            sfx: SoundEffectsEngine(customSoundsDirectory: nil),
+            savedSessionURL: nil,
+            savedGamesDirectory: savesDir
+        )
+        let alice = try engine1.registerOrReconnectPlayer(
+            existingId: nil, name: "Alice", colorHex: "#00D2FF", signatureDataURL: nil, occupation: "Chef from Austin, TX"
+        ).get()
+        let bob = try engine1.registerOrReconnectPlayer(
+            existingId: nil, name: "Bob", colorHex: "#FF5A7E", signatureDataURL: nil
+        ).get()
+
+        engine1.startGame()
+        engine1.skipRoundIntro()
+        engine1.selectClue(categoryIndex: 0, clueIndex: 0)
+        engine1.hostReturnToBoard()
+        engine1.hostAdjustScore(playerId: alice.id, delta: 1400)
+        engine1.hostAdjustScore(playerId: bob.id, delta: 600)
+        engine1.hostGiveBoardControl(toPlayerId: bob.id)
+
+        // 1. Save named slot 1 while keeping game alive
+        let slot1 = try XCTUnwrap(engine1.saveGameToSlot(name: "Christmas Eve Round 1"))
+        XCTAssertEqual(slot1.name, "Christmas Eve Round 1")
+        XCTAssertEqual(engine1.savedGameSlots.count, 1)
+        XCTAssertEqual(engine1.phase, .board)
+
+        // 2. Play another tile, change scores, then Save & Exit to Lobby as slot 2
+        engine1.selectClue(categoryIndex: 0, clueIndex: 1)
+        engine1.hostReturnToBoard()
+        engine1.hostAdjustScore(playerId: bob.id, delta: 1000)
+        let slot2 = try XCTUnwrap(engine1.saveAndReturnToLobby(name: "After Tile 2"))
+        XCTAssertEqual(engine1.phase, .lobby)
+        XCTAssertEqual(engine1.savedGameSlots.count, 2)
+        XCTAssertEqual(engine1.player(id: alice.id)?.score, 0, "Returning to lobby resets live scores while preserving slots")
+
+        // 3. Relaunch engine pointing to the same SavedGames folder — both slots load!
+        let engine2 = GameEngine(
+            settings: settings,
+            initialBoard: BundledBoards.openingNightBoard(),
+            sfx: SoundEffectsEngine(customSoundsDirectory: nil),
+            savedSessionURL: nil,
+            savedGamesDirectory: savesDir
+        )
+        XCTAssertEqual(engine2.savedGameSlots.count, 2)
+        XCTAssertEqual(engine2.makePublicSnapshot().savedGames?.count, 2)
+
+        // 4. Load Slot 1 and verify exact point-in-time state (tile 0 used, tile 1 NOT used, Bob at $600)
+        engine2.loadSavedGameSlot(id: slot1.id)
+        XCTAssertEqual(engine2.phase, .board)
+        XCTAssertEqual(engine2.player(id: alice.id)?.score, 1400)
+        XCTAssertEqual(engine2.player(id: alice.id)?.occupation, "Chef from Austin, TX")
+        XCTAssertEqual(engine2.player(id: bob.id)?.score, 600)
+        XCTAssertEqual(engine2.selectingPlayerId, bob.id)
+        XCTAssertTrue(engine2.activeSingleCategories[0].clues[0].isUsed)
+        XCTAssertFalse(engine2.activeSingleCategories[0].clues[1].isUsed)
+
+        // 5. Delete Slot 2 and verify removal from disk & memory
+        engine2.deleteSavedGameSlot(id: slot2.id)
+        XCTAssertEqual(engine2.savedGameSlots.count, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: savesDir.appendingPathComponent("\(slot2.id).json").path))
+
+        // 6. Host Remote includes save/load controls
+        let remoteHTML = WebAssets.hostRemoteHTML()
+        XCTAssertTrue(remoteHTML.contains("save_game"))
+        XCTAssertTrue(remoteHTML.contains("save_and_lobby"))
+        XCTAssertTrue(remoteHTML.contains("load_saved_game"))
+        XCTAssertTrue(remoteHTML.contains("delete_saved_game"))
+    }
 }

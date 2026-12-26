@@ -3853,8 +3853,29 @@ public enum WebAssets {
                   </div>
                 `
                 : '';
+              const savedGamesList = Array.isArray(state.savedGames) ? state.savedGames : [];
+              const savedGamesBlock = savedGamesList.length > 0
+                ? `
+                  <div style="margin-bottom:10px;padding:10px;border-radius:12px;background:rgba(0,210,255,0.10);border:1px solid rgba(0,210,255,0.40);">
+                    <div class="subtle" style="color:var(--cyan);font-weight:900;margin-bottom:6px;">💾 Saved Games (${savedGamesList.length})</div>
+                    <div style="display:flex;flex-direction:column;gap:8px;">
+                      ${savedGamesList.map(s => `
+                        <div style="padding:8px;border-radius:10px;background:rgba(0,0,0,0.28);border:1px solid rgba(255,255,255,0.10);">
+                          <div style="font-size:13px;font-weight:900;color:#fff;">${esc(s.name)}</div>
+                          <div class="subtle" style="margin:2px 0 6px;">${esc(s.summary)}</div>
+                          <div class="grid2">
+                            <button class="btn btn-green btn-sm" data-loadsave="${esc(s.id)}">▶ Load Save</button>
+                            <button class="btn btn-glass btn-sm" data-delsave="${esc(s.id)}">🗑 Delete</button>
+                          </div>
+                        </div>
+                      `).join('')}
+                    </div>
+                  </div>
+                `
+                : '';
               heroHTML = `
                 ${resumeBlock}
+                ${savedGamesBlock}
                 <button class="btn btn-gold" data-act="start_game" ${state.players.length === 0 ? 'disabled' : ''}>▶ Start Game (${state.players.length} Player${state.players.length === 1 ? '' : 's'})</button>
                 <div style="height:8px;"></div>
                 <button class="btn btn-glass btn-sm" data-act="toggle_lobby_music">🎵 Toggle Lobby Music</button>
@@ -4031,22 +4052,28 @@ public enum WebAssets {
               : `<button class="btn btn-glass btn-sm" id="toggleStudioBtn">🎙️ Voice Board Studio &amp; Switcher</button>`;
 
             const pauseBtnHTML = (phase !== 'lobby' && phase !== 'gameOver')
-              ? `<button class="btn ${state.isPaused ? 'btn-gold' : 'btn-glass'} btn-sm" data-act="toggle_pause" style="margin-top:8px;">${state.isPaused ? '▶ Resume Game' : '⏸ Pause Game'}</button>`
+              ? `
+                <div class="grid2" style="margin-top:8px;">
+                  <button class="btn ${state.isPaused ? 'btn-gold' : 'btn-glass'} btn-sm" data-act="toggle_pause">${state.isPaused ? '▶ Resume' : '⏸ Pause'}</button>
+                  <button class="btn btn-glass btn-sm" data-act="save_game" style="border-color:rgba(0,210,255,0.45);color:#A3ECFF;">💾 Save Game</button>
+                </div>
+              `
               : '';
 
             const endGameHTML = (phase !== 'lobby' && phase !== 'gameOver')
               ? (confirmEndGame
                 ? `
                   <div style="margin-top:10px;padding:10px;border-radius:12px;background:rgba(255,69,88,0.12);border:1px solid rgba(255,69,88,0.45);">
-                    <div class="subtle" style="color:#FFB4BC;font-weight:800;margin-bottom:8px;">End the current game?</div>
+                    <div class="subtle" style="color:#FFB4BC;font-weight:800;margin-bottom:8px;">Save or end the current game?</div>
+                    <button class="btn btn-green btn-sm" id="saveAndLobbyBtn" style="margin-bottom:6px;">💾 Save &amp; Exit to Lobby</button>
                     <div class="grid2" style="margin-bottom:6px;">
                       <button class="btn btn-gold btn-sm" id="endGameScoresBtn">🏆 Final Scores</button>
-                      <button class="btn btn-red btn-sm" id="endGameLobbyBtn">↩ Lobby</button>
+                      <button class="btn btn-red btn-sm" id="endGameLobbyBtn">↩ Discard to Lobby</button>
                     </div>
                     <button class="btn btn-glass btn-sm" id="cancelEndGameBtn">Cancel</button>
                   </div>
                 `
-                : `<button class="btn btn-glass btn-sm" id="showEndGameBtn" style="margin-top:10px;border-color:rgba(255,95,112,0.45);color:#FFB4BC;">⏹ End Game…</button>`)
+                : `<button class="btn btn-glass btn-sm" id="showEndGameBtn" style="margin-top:10px;border-color:rgba(255,95,112,0.45);color:#FFB4BC;">⏹ Save &amp; Exit / End Game…</button>`)
               : '';
 
             root.innerHTML = `
@@ -4136,6 +4163,10 @@ public enum WebAssets {
             if (cancelEndGameBtn) {
               cancelEndGameBtn.onclick = () => { confirmEndGame = false; render(); };
             }
+            const saveAndLobbyBtn = document.getElementById('saveAndLobbyBtn');
+            if (saveAndLobbyBtn) {
+              saveAndLobbyBtn.onclick = () => { confirmEndGame = false; act('save_and_lobby'); };
+            }
             const endGameScoresBtn = document.getElementById('endGameScoresBtn');
             if (endGameScoresBtn) {
               endGameScoresBtn.onclick = () => { confirmEndGame = false; act('end_game_results'); };
@@ -4144,6 +4175,12 @@ public enum WebAssets {
             if (endGameLobbyBtn) {
               endGameLobbyBtn.onclick = () => { confirmEndGame = false; act('return_to_lobby'); };
             }
+            root.querySelectorAll('[data-loadsave]').forEach(btn => {
+              btn.onclick = () => act('load_saved_game', { saveSlotId: btn.dataset.loadsave });
+            });
+            root.querySelectorAll('[data-delsave]').forEach(btn => {
+              btn.onclick = () => act('delete_saved_game', { saveSlotId: btn.dataset.delsave });
+            });
             const toggleStudioBtn = document.getElementById('toggleStudioBtn');
             if (toggleStudioBtn) {
               toggleStudioBtn.onclick = () => { showBoardStudioInGame = !showBoardStudioInGame; render(); };

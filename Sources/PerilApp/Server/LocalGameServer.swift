@@ -554,6 +554,18 @@ public final class LocalGameServer: ObservableObject {
                     self.engine.resumeSavedSession()
                 case "discard_saved_game":
                     self.engine.discardSavedSession()
+                case "save_game":
+                    _ = self.engine.saveGameToSlot(name: msg.saveName)
+                case "save_and_lobby":
+                    _ = self.engine.saveAndReturnToLobby(name: msg.saveName)
+                case "load_saved_game":
+                    if let slotId = msg.saveSlotId {
+                        self.engine.loadSavedGameSlot(id: slotId)
+                    }
+                case "delete_saved_game":
+                    if let slotId = msg.saveSlotId {
+                        self.engine.deleteSavedGameSlot(id: slotId)
+                    }
                 case "skip_intro":
                     self.engine.skipRoundIntro()
                 case "open_buzzers":

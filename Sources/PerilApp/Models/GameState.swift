@@ -247,6 +247,40 @@ public struct PublicGameSnapshot: Codable, Sendable, Equatable {
     public let lastClueAwardedDeltas: [String: Int]?
     public let lastCompletedPlayerName: String?
     public let resumableSessionSummary: String?
+    public let savedGames: [PublicSavedGameSummary]?
+}
+
+public struct PublicSavedGameSummary: Identifiable, Codable, Sendable, Equatable {
+    public let id: String
+    public let name: String
+    public let savedAtEpochMs: Int64
+    public let summary: String
+}
+
+/// A named manual save slot stored on disk under `~/Library/Application Support/Peril/SavedGames/<id>.json`.
+public struct SavedGameSlot: Identifiable, Codable, Sendable, Equatable {
+    public let id: String
+    public var name: String
+    public let savedAt: Date
+    public let session: SavedGameSession
+
+    public var summary: String { session.shortSummary }
+
+    public var publicSummary: PublicSavedGameSummary {
+        PublicSavedGameSummary(
+            id: id,
+            name: name,
+            savedAtEpochMs: Int64(savedAt.timeIntervalSince1970 * 1000),
+            summary: session.shortSummary
+        )
+    }
+
+    public init(id: String = UUID().uuidString, name: String, savedAt: Date = Date(), session: SavedGameSession) {
+        self.id = id
+        self.name = name
+        self.savedAt = savedAt
+        self.session = session
+    }
 }
 
 /// Persisted mid-game snapshot written to `saved_session.json` so restarting Peril.app
@@ -351,6 +385,8 @@ public struct ClientMessage: Codable, Sendable {
     public let displayId: UInt32?
     public let audioDeviceId: UInt32?
     public let windowed: Bool?
+    public let saveSlotId: String?
+    public let saveName: String?
 }
 
 public struct HostDisplayInfo: Codable, Sendable, Equatable {
