@@ -149,40 +149,49 @@ jobs:
           path: dist/Peril.dmg
           retention-days: 30
 
+      - name: Prepare release changelog
+        env:
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          python3 scripts/update-release-site.py \
+            --version "$APP_VERSION" \
+            --build "$APP_BUILD" \
+            --release-notes "$RELEASE_NOTES" \
+            --write-notes-only dist/release-notes.md
+          echo "==> Changelog for v${APP_VERSION}:"
+          cat dist/release-notes.md
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_NOTES: ${{ inputs.release_notes }}
         run: |
           set -euo pipefail
           TAG="v${APP_VERSION}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists — uploading updated Peril.dmg (--clobber)..."
             gh release upload "$TAG" dist/Peril.dmg --clobber
-          elif [[ -n "$RELEASE_NOTES" ]]; then
-            gh release create "$TAG" dist/Peril.dmg \
-              --title "PERIL! ${TAG}" \
-              --notes "$RELEASE_NOTES"
+            gh release edit "$TAG" --notes-file dist/release-notes.md
           else
             gh release create "$TAG" dist/Peril.dmg \
               --title "PERIL! ${TAG}" \
-              --generate-notes
+              --notes-file dist/release-notes.md
           fi
 
       - name: Update appcast.xml & website download metadata
         if: ${{ inputs.deploy_website }}
-        env:
-          RELEASE_NOTES: ${{ inputs.release_notes }}
         run: |
           set -euo pipefail
           DMG_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/v${APP_VERSION}/Peril.dmg"
+          RELEASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/v${APP_VERSION}"
           python3 scripts/update-release-site.py \
             --version "$APP_VERSION" \
             --build "$APP_BUILD" \
             --dmg-url "$DMG_URL" \
             --length "$SPARKLE_DMG_LENGTH" \
             --ed-signature "$SPARKLE_ED_SIGNATURE" \
-            --release-notes "$RELEASE_NOTES"
+            --release-notes-file dist/release-notes.md \
+            --release-page-url "$RELEASE_URL"
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
