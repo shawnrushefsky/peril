@@ -61,6 +61,7 @@ public final class BoardGeneratorService: Sendable {
         struct GenCategory: Codable {
             let title: String
             let subtitle: String?
+            let hostQuip: String?
             let clues: [GenClue]
         }
         struct GenClue: Codable {
@@ -70,10 +71,20 @@ public final class BoardGeneratorService: Sendable {
             let answer: String?
             let acceptableAnswers: [String]?
             let media: ClueMedia?
+            let hostTidbit: String?
         }
         let boardTitle: String?
         let boardDescription: String?
+        let openingIntro: String?
+        let doubleRoundIntro: String?
         let categories: [GenCategory]
+    }
+
+    private static func sanitizeHostSnippet(_ raw: String?, maxLength: Int = 140) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return String(trimmed.prefix(maxLength)).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func sanitizeGeneratedMedia(_ media: ClueMedia?) -> ClueMedia? {
@@ -101,6 +112,9 @@ public final class BoardGeneratorService: Sendable {
     private struct GeneratedFinalPayload: Codable {
         let title: String?
         let description: String?
+        let openingIntro: String?
+        let doubleRoundIntro: String?
+        let finalPerilTeaser: String?
         let finalBankId: String?
         let finalClue: FinalClue?
     }
@@ -506,6 +520,9 @@ public final class BoardGeneratorService: Sendable {
         let finalClue: FinalClue
         var finalMetaTitle: String?
         var finalMetaDescription: String?
+        var finalOpeningIntro: String?
+        var finalDoubleIntro: String?
+        var finalTeaser: String?
         var bankCount = singleResult.bankClueCount + doubleResult.bankClueCount
         var aiCount = singleResult.aiClueCount + doubleResult.aiClueCount
 
@@ -544,6 +561,9 @@ public final class BoardGeneratorService: Sendable {
             finalClue = finalMeta.finalClue
             finalMetaTitle = finalMeta.title
             finalMetaDescription = finalMeta.description
+            finalOpeningIntro = finalMeta.openingIntro
+            finalDoubleIntro = finalMeta.doubleRoundIntro
+            finalTeaser = finalMeta.finalPerilTeaser
         }
 
         placeDailyDoubles(in: &singleCats, count: 1)
@@ -568,6 +588,25 @@ public final class BoardGeneratorService: Sendable {
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .first(where: { !$0.isEmpty }) ?? fallbackDesc
 
+        let resolvedOpeningIntro = [doubleResult.openingIntro, finalOpeningIntro]
+            .compactMap { Self.sanitizeHostSnippet($0, maxLength: 180) }
+            .first
+        let resolvedDoubleIntro = [doubleResult.doubleRoundIntro, finalDoubleIntro]
+            .compactMap { Self.sanitizeHostSnippet($0, maxLength: 160) }
+            .first
+        let dialogueHelpers = BoardDialogueHelpers(
+            openingIntro: resolvedOpeningIntro,
+            doubleRoundIntro: resolvedDoubleIntro,
+            finalPerilTeaser: Self.sanitizeHostSnippet(finalTeaser, maxLength: 160),
+            categoryQuips: Dictionary(
+                (singleCats + doubleCats).compactMap { cat -> (String, String)? in
+                    guard let q = cat.hostQuip, !q.isEmpty else { return nil }
+                    return (cat.title, q)
+                },
+                uniquingKeysWith: { first, _ in first }
+            )
+        )
+
         return GameBoard(
             title: resolvedTitle,
             description: resolvedDescription,
@@ -576,7 +615,8 @@ public final class BoardGeneratorService: Sendable {
             createdAt: Date(),
             singleRound: singleCats,
             doubleRound: doubleCats,
-            finalClue: finalClue
+            finalClue: finalClue,
+            dialogueHelpers: dialogueHelpers
         )
     }
 
@@ -588,6 +628,8 @@ public final class BoardGeneratorService: Sendable {
         let aiClueCount: Int
         let boardTitle: String?
         let boardDescription: String?
+        let openingIntro: String?
+        let doubleRoundIntro: String?
     }
 
     private func curateRound(
@@ -661,6 +703,8 @@ public final class BoardGeneratorService: Sendable {
             ? """
               "boardTitle": "Catchy 2-5 word episode title for the whole show (NOT generic like 'Truly Random Peril')",
               "boardDescription": "Crisp, playful 1-sentence TV-guide preview mentioning a few of tonight's Single & Double Peril categories (no clue counts or AI clichés)",
+              "openingIntro": "Optional crisp 1-sentence host welcome kicking off the episode (roster-neutral, NEVER name or spoil any category titles)",
+              "doubleRoundIntro": "Optional crisp 1-sentence host segue kicking off Double Peril without naming any categories",
             """
             : ""
 
@@ -681,6 +725,9 @@ public final class BoardGeneratorService: Sendable {
           * For a musical/sound clue, you may set `"media": {"kind":"audio","caption":"LISTEN TO THIS","audioPrompt":"<5-second instrumental/sound description>","melodyNotes":"<optional public-domain note string like 'G4:0.2,G4:0.2,G4:0.2,Eb4:0.85'>","melodyInstrument":"piano|strings|brass|organ|chimes"}` and begin with `"Listen to this..."`.
           * Leave `"media": null` on all other clues.
         - If a category is wordplay or letter-constrained (e.g. "\"PER\"-FECT WORDS", "BEFORE & AFTER", "4-LETTER WORDS"), include a crisp "subtitle" explaining the rule for the host to announce during category intros (e.g. "Each correct response contains the letters P, E, R."). Otherwise omit "subtitle" or set it to null.
+        - HOST DIALOGUE HELPERS (to help a smaller/faster live judge sound like a sharp primetime host):
+          * `hostQuip` (per category, optional): a crisp 3–8 word dry aside for when a contestant dominates or runs that category (e.g. "Passport stamped.", "You clearly owned the VHS.").
+          * `hostTidbit` (per clue, ONLY on ~6–8 standout clues in this round — set `null` on routine clues!): a genuinely surprising, factually verified 5–14 word trivia nugget about the answer (e.g. "The only planet that rotates backward."). Never pad routine clues.
         Return ONLY valid JSON:
         {
         \(titleMetaFields)
@@ -688,8 +735,9 @@ public final class BoardGeneratorService: Sendable {
             {
               "title": "CLEVER CATEGORY TITLE",
               "subtitle": null,
+              "hostQuip": "Optional 3-8 word dry host aside or null",
               "clues": [
-                {"bankId": "<id or null>", "value": \(values[0]), "prompt": "<optional polished clue>", "answer": "<only if bankId is null>", "acceptableAnswers": [], "media": null}
+                {"bankId": "<id or null>", "value": \(values[0]), "prompt": "<optional polished clue>", "answer": "<only if bankId is null>", "acceptableAnswers": [], "media": null, "hostTidbit": null}
               ]
             }
           ]
@@ -778,7 +826,8 @@ public final class BoardGeneratorService: Sendable {
                                 prompt: finalPrompt,
                                 answer: verified.answer,
                                 acceptableAnswers: g.acceptableAnswers ?? [],
-                                media: Self.sanitizeGeneratedMedia(g.media)
+                                media: Self.sanitizeGeneratedMedia(g.media),
+                                hostTidbit: Self.sanitizeHostSnippet(g.hostTidbit, maxLength: 140)
                             )
                         }
                     } else if allowOriginalGapFill,
@@ -793,7 +842,8 @@ public final class BoardGeneratorService: Sendable {
                                 prompt: OpenTriviaService.toJeopardyClue(p),
                                 answer: a,
                                 acceptableAnswers: g.acceptableAnswers ?? [],
-                                media: Self.sanitizeGeneratedMedia(g.media)
+                                media: Self.sanitizeGeneratedMedia(g.media),
+                                hostTidbit: Self.sanitizeHostSnippet(g.hostTidbit, maxLength: 140)
                             )
                         }
                     }
@@ -805,7 +855,12 @@ public final class BoardGeneratorService: Sendable {
                 aiCount += 1
                 return Clue(value: expectedVal, prompt: "Bonus clue in \(cat.title).", answer: "\(cat.title) #\(idx + 1)")
             }
-            return TriviaCategory(title: upperTitle, subtitle: cat.subtitle, clues: builtClues)
+            return TriviaCategory(
+                title: upperTitle,
+                subtitle: cat.subtitle,
+                clues: builtClues,
+                hostQuip: Self.sanitizeHostSnippet(cat.hostQuip, maxLength: 80)
+            )
         }
 
         // If any original clue still leaked its answer into its prompt or category title, repair ONLY those items!
@@ -840,7 +895,9 @@ public final class BoardGeneratorService: Sendable {
             bankClueCount: bankCount,
             aiClueCount: aiCount,
             boardTitle: payload.boardTitle,
-            boardDescription: payload.boardDescription
+            boardDescription: payload.boardDescription,
+            openingIntro: payload.openingIntro,
+            doubleRoundIntro: payload.doubleRoundIntro
         )
     }
 
@@ -928,6 +985,19 @@ public final class BoardGeneratorService: Sendable {
         placeDailyDoubles(in: &singleCategories, count: 1)
         placeDailyDoubles(in: &doubleCategories, count: 2)
 
+        let helpers = BoardDialogueHelpers(
+            openingIntro: Self.sanitizeHostSnippet(finalMeta.openingIntro, maxLength: 180),
+            doubleRoundIntro: Self.sanitizeHostSnippet(finalMeta.doubleRoundIntro, maxLength: 160),
+            finalPerilTeaser: Self.sanitizeHostSnippet(finalMeta.finalPerilTeaser, maxLength: 160),
+            categoryQuips: Dictionary(
+                (singleCategories + doubleCategories).compactMap { cat -> (String, String)? in
+                    guard let q = cat.hostQuip, !q.isEmpty else { return nil }
+                    return (cat.title, q)
+                },
+                uniquingKeysWith: { first, _ in first }
+            )
+        )
+
         return GameBoard(
             title: finalMeta.title?.isEmpty == false ? finalMeta.title! : (trulyRandom ? "Random Mix Peril" : "\(theme) Peril"),
             description: finalMeta.description?.isEmpty == false ? finalMeta.description! : "AI-crafted \(difficulty) board.",
@@ -936,7 +1006,8 @@ public final class BoardGeneratorService: Sendable {
             createdAt: Date(),
             singleRound: singleCategories,
             doubleRound: doubleCategories,
-            finalClue: finalMeta.finalClue
+            finalClue: finalMeta.finalClue,
+            dialogueHelpers: helpers
         )
     }
 
@@ -980,14 +1051,18 @@ public final class BoardGeneratorService: Sendable {
           * For a musical/sound clue, set `"media": {"kind":"audio","caption":"LISTEN TO THIS","audioPrompt":"<5-second instrumental/sound description>","melodyNotes":"<optional public-domain melody like 'G4:0.2,G4:0.2,G4:0.2,Eb4:0.85'>","melodyInstrument":"piano|strings|brass|organ|chimes"}` and begin with `"Listen to this..."`.
           * Leave `"media": null` on all other clues.
         - If a category uses wordplay or letter rules (like quoted letters, Before & After, or Rhyme Time), include a concise "subtitle" explaining the rule for the host to announce during category intros (spell out short letter sequences with commas, e.g. "P, E, R").
+        - HOST DIALOGUE HELPERS (to help a smaller/faster live judge sound like a sharp primetime host):
+          * `hostQuip` (per category, optional): a crisp 3–8 word dry aside for when a contestant dominates or runs that category (e.g. "Passport stamped.", "You clearly owned the VHS.").
+          * `hostTidbit` (per clue, ONLY on ~6–8 standout clues in this round — set `null` on routine clues!): a genuinely surprising, factually verified 5–14 word trivia nugget about the answer (e.g. "The only planet that rotates backward."). Never pad routine clues.
         Return ONLY valid JSON matching:
         {
           "categories": [
             {
               "title": "CATEGORY TITLE",
               "subtitle": null,
+              "hostQuip": "Optional 3-8 word dry host aside or null",
               "clues": [
-                {"value": \(values[0]), "prompt": "...", "answer": "...", "acceptableAnswers": ["..."], "media": null}
+                {"value": \(values[0]), "prompt": "...", "answer": "...", "acceptableAnswers": ["..."], "media": null, "hostTidbit": null}
               ]
             }
           ]
@@ -1037,7 +1112,8 @@ public final class BoardGeneratorService: Sendable {
                         prompt: OpenTriviaService.toJeopardyClue(c.prompt ?? "Bonus clue in \(cat.title)."),
                         answer: c.answer ?? cat.title,
                         acceptableAnswers: c.acceptableAnswers ?? [],
-                        media: Self.sanitizeGeneratedMedia(c.media)
+                        media: Self.sanitizeGeneratedMedia(c.media),
+                        hostTidbit: Self.sanitizeHostSnippet(c.hostTidbit, maxLength: 140)
                     )
                 } else {
                     return Clue(
@@ -1047,7 +1123,12 @@ public final class BoardGeneratorService: Sendable {
                     )
                 }
             }
-            return TriviaCategory(title: cat.title.uppercased(), subtitle: cat.subtitle, clues: normalizedClues)
+            return TriviaCategory(
+                title: cat.title.uppercased(),
+                subtitle: cat.subtitle,
+                clues: normalizedClues,
+                hostQuip: Self.sanitizeHostSnippet(cat.hostQuip, maxLength: 80)
+            )
         }
         let existingKeys = avoidAnswers.map { OpenTriviaService.normalizedAnswerKey($0) }
             + built.flatMap(\.clues).map { OpenTriviaService.normalizedAnswerKey($0.answer) }
@@ -1151,15 +1232,18 @@ public final class BoardGeneratorService: Sendable {
         avoidCategoryTitles: [String] = [],
         avoidAnswers: [String] = [],
         config: LLMConfig
-    ) async throws -> (title: String?, description: String?, finalClue: FinalClue) {
+    ) async throws -> (title: String?, description: String?, openingIntro: String?, doubleRoundIntro: String?, finalPerilTeaser: String?, finalClue: FinalClue) {
         let systemPrompt = """
-        Write a memorable Final Peril clue plus a catchy 2-5 word show title and crisp, playful 1-sentence TV-guide episode description (highlighting a few of tonight's categories—no clue counts or AI clichés).
+        Write a memorable Final Peril clue plus a catchy 2-5 word show title, crisp 1-sentence TV-guide episode description (no clue counts or AI clichés), and three optional 1-sentence host dialogue helpers (`openingIntro` welcoming players to the episode without mentioning player counts or naming categories, `doubleRoundIntro` kicking off Double Peril without naming categories, and `finalPerilTeaser` setting the stage for Final Peril).
         The Final Peril clue MUST clearly fit the episode's theme, be challenging and clever, and have an unmistakable, iconic single answer that was NOT already used earlier in the game.
         CRITICAL: NEVER include the Final Peril answer (or any distinctive word/surname from it) inside the Final Peril "category" OR inside its "prompt"!
         Return ONLY valid JSON:
         {
           "title": "Catchy Episode Title",
           "description": "Playful 1-sentence episode preview",
+          "openingIntro": "Optional 1-sentence opening welcome (roster-neutral, never name categories)",
+          "doubleRoundIntro": "Optional 1-sentence Double Peril kickoff without naming categories",
+          "finalPerilTeaser": "Optional 1-sentence Final Peril stage setter",
           "finalClue": {
             "category": "ALL CAPS CATEGORY",
             "prompt": "Clue statement...",
@@ -1197,7 +1281,7 @@ public final class BoardGeneratorService: Sendable {
                 fc.answer = fixedClue.answer
             }
         }
-        return (parsed.title, parsed.description, fc)
+        return (parsed.title, parsed.description, parsed.openingIntro, parsed.doubleRoundIntro, parsed.finalPerilTeaser, fc)
     }
 
     private func placeDailyDoubles(in categories: inout [TriviaCategory], count: Int) {

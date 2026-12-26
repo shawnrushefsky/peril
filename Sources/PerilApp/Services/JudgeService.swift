@@ -14,6 +14,16 @@ public struct JudgeMatchContext: Sendable, Equatable {
     /// Curated, non-repeating full-game story beats (e.g. back-and-forth duel, category specialist vs.
     /// weaker categories, category sweep, lead-change seesaw, first points on the board).
     public let narrativeBeats: [String]
+    /// Optional pre-authored, factually verified trivia tidbit from the smart Board Writer model.
+    public let clueTidbit: String?
+    /// Optional short dry broadcast quip for this category from the smart Board Writer model.
+    public let categoryHostQuip: String?
+    /// Optional ready-to-speak full-game narrative line (e.g. duel, category specialist, sweep)
+    /// so unambiguous exact matches can deliver live commentary in <1ms with zero LLM calls.
+    public let prewrittenNarrativeLine: String?
+    /// True when the active board carries smart-model `BoardDialogueHelpers`, meaning clues without
+    /// `clueTidbit` were deliberately left crisp and can skip live LLM calls on no-winner reveals.
+    public let boardHasDialogueHelpers: Bool
 
     public var hasDynamicMatchNote: Bool {
         takesLeadIfCorrect || exitsNegativesIfCorrect || currentStreak >= 2 || completesCategory || !narrativeBeats.isEmpty
@@ -29,7 +39,11 @@ public struct JudgeMatchContext: Sendable, Equatable {
         currentStreak: Int = 0,
         completesCategory: Bool = false,
         scoreboardSummary: String = "",
-        narrativeBeats: [String] = []
+        narrativeBeats: [String] = [],
+        clueTidbit: String? = nil,
+        categoryHostQuip: String? = nil,
+        prewrittenNarrativeLine: String? = nil,
+        boardHasDialogueHelpers: Bool = false
     ) {
         self.canRebound = canRebound
         self.allowBeMoreSpecific = allowBeMoreSpecific
@@ -41,6 +55,13 @@ public struct JudgeMatchContext: Sendable, Equatable {
         self.completesCategory = completesCategory
         self.scoreboardSummary = scoreboardSummary
         self.narrativeBeats = narrativeBeats
+        let cleanTidbit = clueTidbit?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.clueTidbit = (cleanTidbit?.isEmpty == false) ? cleanTidbit : nil
+        let cleanQuip = categoryHostQuip?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.categoryHostQuip = (cleanQuip?.isEmpty == false) ? cleanQuip : nil
+        let cleanNarrative = prewrittenNarrativeLine?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.prewrittenNarrativeLine = (cleanNarrative?.isEmpty == false) ? cleanNarrative : nil
+        self.boardHasDialogueHelpers = boardHasDialogueHelpers
     }
 }
 
@@ -296,11 +317,20 @@ public final class JudgeService: Sendable {
         boardTitle: String,
         playerNames: [String] = [],
         contestantsAlreadyIntroduced: Bool = false,
+        prewrittenIntro: String? = nil,
         llmConfig: LLMConfig?,
         maxWaitSeconds: Double? = nil
     ) async -> String {
         guard hostProfile.introEnabled else {
             return "Welcome to Peril! Here are our categories."
+        }
+        // Zero-LLM fast-path: if the smart Board Writer pre-authored a crisp opening welcome and the
+        // host is using the classic broadcast persona, use it immediately with zero live LLM latency!
+        if hostProfile.usesStandardBroadcastStyle,
+           let pre = prewrittenIntro?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !pre.isEmpty {
+            let punctuated = (pre.hasSuffix(".") || pre.hasSuffix("!") || pre.hasSuffix("?")) ? pre : "\(pre)."
+            return contestantsAlreadyIntroduced ? "Thank you! \(punctuated)" : punctuated
         }
         let fallback = hostProfile.fallbackIntro(boardTitle: boardTitle)
         guard let config = llmConfig, config.isConfigured else {
@@ -349,38 +379,64 @@ public final class JudgeService: Sendable {
         return await work()
     }
 
-    /// Generates an authentic Jeopardy-style reveal when nobody rings in, adding a crisp 1-phrase trivia tidbit!
+    /// Generates an authentic Jeopardy-style reveal when nobody rings in.
+    /// Zero-LLM fast-path: when the host uses the standard classic broadcast voice and either a smart-model
+    /// `clueTidbit` is pre-written OR the board already ran through smart dialogue authoring (`boardHasDialogueHelpers`),
+    /// returns immediately in 0ms without calling any live LLM!
     public func generateNoWinnerReveal(
         category: String,
         cluePrompt: String,
         expectedAnswer: String,
         hostProfile: HostProfile,
+        clueTidbit: String? = nil,
+        boardHasDialogueHelpers: Bool = false,
         llmConfig: LLMConfig?
     ) async -> String {
-        let fallback = [
-            "Nobody? We were looking for \(expectedAnswer).",
-            "Time's up—that one was \(expectedAnswer).",
-            "Tough clue—we needed \(expectedAnswer)."
-        ].randomElement()!
+        let cleanTidbit = clueTidbit?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasTidbit = (cleanTidbit?.isEmpty == false)
+
+        let fallback: String
+        if let tidbit = cleanTidbit, !tidbit.isEmpty {
+            fallback = Self.appendDialogueHelper(tidbit, to: "We were looking for \(expectedAnswer).")
+        } else {
+            fallback = [
+                "Nobody? We were looking for \(expectedAnswer).",
+                "Time's up—that one was \(expectedAnswer).",
+                "Tough clue—we needed \(expectedAnswer)."
+            ].randomElement()!
+        }
+
+        // Skip live LLM generation completely when prewritten dialogue is already sufficient!
+        if hostProfile.usesStandardBroadcastStyle && (hasTidbit || boardHasDialogueHelpers) {
+            return fallback
+        }
 
         guard let config = llmConfig, config.isConfigured else {
             return fallback
         }
 
-        let cacheKey = "reveal_v2|\(config.provider.rawValue)|\(config.model)|\(hostProfile.cacheSignature)|\(cluePrompt.lowercased())|\(expectedAnswer.lowercased())"
+        let tidbitSig = hasTidbit ? (cleanTidbit ?? "") : "none"
+        let cacheKey = "reveal_v3|\(config.provider.rawValue)|\(config.model)|\(hostProfile.cacheSignature)|\(cluePrompt.lowercased())|\(expectedAnswer.lowercased())|tid:\(tidbitSig)"
         if let cached = cache.lookupHostLine(rawKey: cacheKey) {
             return cached
         }
 
         let rhymeNote = hostProfile.preset == .rhyming
             ? " Phrase it as a crisp rhyming couplet (10-20 words)."
-            : " Keep it brisk and spoken-word natural (5-18 words, 1 short sentence)."
+            : " Keep it brisk and spoken-word natural (5-20 words, 1-2 short sentences)."
+
+        let tidbitGuidance: String
+        if let tidbit = cleanTidbit, !tidbit.isEmpty {
+            tidbitGuidance = "A show writer already verified this brief tidbit for this clue: \"\(tidbit)\". Weave it in smoothly right after revealing \"\(expectedAnswer)\" — do NOT invent extra facts beyond it."
+        } else {
+            tidbitGuidance = "ONLY attach a brief extra trivia tidbit if there is a genuinely surprising, little-known, or memorable nugget about the answer — do NOT pad routine clues with obvious textbook filler. Most of the time, simply give the answer cleanly and move on."
+        }
 
         let systemPrompt = """
         \(hostProfile.effectivePersonaInstructions)
 
         Task: Nobody rang in on this clue. Reveal the canonical answer ("\(expectedAnswer)") cleanly and briskly (e.g. "We were looking for \(expectedAnswer).").
-        ONLY attach a brief extra trivia tidbit if there is a genuinely surprising, little-known, or memorable nugget about the answer — do NOT pad routine clues with obvious textbook filler. Most of the time, simply give the answer cleanly and move on.\(rhymeNote)
+        \(tidbitGuidance)\(rhymeNote)
         Never use AI clichés ("delve", "tapestry", "fascinating", "journey", "indeed").
         Return ONLY valid JSON: {"line": "..."}
         """
@@ -406,6 +462,19 @@ public final class JudgeService: Sendable {
         // Keep no-winner reveals snappy so a cold/busy LLM never introduces awkward dead air or hangs the board
         let budgetSeconds = config.provider.isLocal ? 2.0 : 4.5
         return await Self.withLatencyBudget(seconds: budgetSeconds, fallback: fallback, operation: work)
+    }
+
+    public static func appendDialogueHelper(_ helper: String, to line: String) -> String {
+        let trimmedLine = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        var trimmedHelper = helper.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedHelper.isEmpty else { return trimmedLine }
+        if !trimmedHelper.hasSuffix(".") && !trimmedHelper.hasSuffix("!") && !trimmedHelper.hasSuffix("?") {
+            trimmedHelper += "."
+        }
+        if trimmedLine.hasSuffix(".") || trimmedLine.hasSuffix("!") || trimmedLine.hasSuffix("?") {
+            return "\(trimmedLine) \(trimmedHelper)"
+        }
+        return "\(trimmedLine) — \(trimmedHelper)"
     }
 
     // MARK: - Single-Shot Multimodal Audio Judging (Gemini Ultra-Fast Path!)
@@ -482,7 +551,7 @@ public final class JudgeService: Sendable {
                 round: round,
                 strictness: strictness,
                 playerAlreadyUsedWarning: playerAlreadyUsedWarning,
-                hostSignature: "v2|\(hostProfile.cacheSignature)|reb:\(matchContext.canRebound)"
+                hostSignature: "v3|\(hostProfile.cacheSignature)|reb:\(matchContext.canRebound)|tid:\(matchContext.clueTidbit ?? "")"
             )
             cache.storeJudge(key: cacheKey, result: result, playerName: playerName)
         }
@@ -508,24 +577,34 @@ public final class JudgeService: Sendable {
     ) async -> JudgeResult {
         let trimmed = playerTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
+            var line = hostProfile.fallbackIncorrectLine(playerName: playerName)
+            if !matchContext.canRebound && hostProfile.usesStandardBroadcastStyle {
+                line = Self.appendDialogueHelper("We were looking for \(expectedAnswer).", to: line)
+                if let tidbit = matchContext.clueTidbit, !tidbit.isEmpty {
+                    line = Self.appendDialogueHelper(tidbit, to: line)
+                }
+            }
             return JudgeResult(
                 verdict: .incorrect,
                 confidence: 1.0,
-                hostResponse: hostProfile.fallbackIncorrectLine(playerName: playerName),
+                hostResponse: line,
                 reasoning: "Empty response.",
                 transcript: "",
                 usedFallback: true
             )
         }
 
-        // Tier-1 <1ms exact fast-path for offline mode AND local LLMs (Ollama / LM Studio) so unambiguous
-        // exact matches resolve instantaneously with pre-cached host audio, reserving local LLM inference
-        // for fuzzy, partial, ambiguous, wrong answers, or high-signal full-game narrative beats!
+        // Tier-1 <1ms zero-LLM fast-path: resolves unambiguous exact matches instantaneously using prewritten
+        // host rulings, smart-model tidbits/quips, and prewritten full-game narrative lines — skipping live LLM
+        // generation entirely for offline, local models, and standard classic broadcasts!
         let hasLiveLLM = (llmConfig?.isConfigured == true)
-        let shouldLetLLMDeliverNarrativeBeat = hasLiveLLM && !matchContext.narrativeBeats.isEmpty
-        if (llmConfig == nil || llmConfig?.isConfigured == false || llmConfig?.provider.isLocal == true),
+        let canUsePrewrittenExactPath = (llmConfig == nil || llmConfig?.isConfigured == false || llmConfig?.provider.isLocal == true || hostProfile.usesStandardBroadcastStyle)
+        let hasUnwrittenNarrativeForLiveLLM = hasLiveLLM
+            && !matchContext.narrativeBeats.isEmpty
+            && !(hostProfile.usesStandardBroadcastStyle && matchContext.prewrittenNarrativeLine != nil)
+        if canUsePrewrittenExactPath,
            fastExactMatchEnabled,
-           !shouldLetLLMDeliverNarrativeBeat,
+           !hasUnwrittenNarrativeForLiveLLM,
            let instant = tryInstantExactMatch(
                 expectedAnswer: expectedAnswer,
                 acceptableAnswers: acceptableAnswers,
@@ -608,12 +687,23 @@ public final class JudgeService: Sendable {
                 line = hostProfile.fallbackOutOfNegativesLine(playerName: playerName, newScore: matchContext.projectedScoreIfCorrect)
             } else {
                 line = hostProfile.fallbackCorrectLine(playerName: playerName)
-                if matchContext.takesLeadIfCorrect {
+                if let prewrittenBeat = matchContext.prewrittenNarrativeLine, !prewrittenBeat.isEmpty {
+                    line = Self.appendDialogueHelper(prewrittenBeat, to: line)
+                    if matchContext.completesCategory, let quip = matchContext.categoryHostQuip, !quip.isEmpty {
+                        line = Self.appendDialogueHelper(quip, to: line)
+                    }
+                } else if matchContext.takesLeadIfCorrect {
                     line += " That puts \(playerName) in the lead!"
                 } else if matchContext.currentStreak >= 2 {
                     line += " That's \(matchContext.currentStreak + 1) in a row!"
                 } else if matchContext.completesCategory {
-                    line += " That finishes off the category."
+                    if let quip = matchContext.categoryHostQuip, !quip.isEmpty {
+                        line = Self.appendDialogueHelper(quip, to: line)
+                    } else {
+                        line += " That finishes off the category."
+                    }
+                } else if let tidbit = matchContext.clueTidbit, !tidbit.isEmpty {
+                    line = Self.appendDialogueHelper(tidbit, to: line)
                 }
             }
             return JudgeResult(
@@ -621,6 +711,21 @@ public final class JudgeService: Sendable {
                 confidence: 1.0,
                 hostResponse: line,
                 reasoning: "Instant exact match.",
+                transcript: playerTranscript,
+                usedFallback: false
+            )
+        } else if strictness == .authentic && round == .single && !playerAlreadyUsedWarning && hostProfile.usesStandardBroadcastStyle {
+            var warnLine = matchContext.exitsNegativesIfCorrect
+                ? "We'll give you that one, \(playerName)—that gets you out of the red, just remember your phrasing next time."
+                : "We'll give you that one, \(playerName)—just remember your phrasing next time."
+            if !matchContext.exitsNegativesIfCorrect, let tidbit = matchContext.clueTidbit, !tidbit.isEmpty {
+                warnLine = Self.appendDialogueHelper(tidbit, to: warnLine)
+            }
+            return JudgeResult(
+                verdict: .phrasingWarning,
+                confidence: 1.0,
+                hostResponse: warnLine,
+                reasoning: "Instant exact match (Single Peril phrasing reminder).",
                 transcript: playerTranscript,
                 usedFallback: false
             )
@@ -728,6 +833,16 @@ public final class JudgeService: Sendable {
         if !parts.isEmpty {
             lines.append("Match Context: \(parts.joined(separator: "; "))")
         }
+        if let tidbit = matchContext.clueTidbit, !tidbit.isEmpty {
+            lines.append("Verified Clue Tidbit (pre-written by show writer — weave in smoothly ONLY if correct or if no rebound remains; NEVER reveal when rebounds are open): \"\(tidbit)\"")
+        }
+        let hasCategoryMoment = matchContext.completesCategory || matchContext.narrativeBeats.contains(where: {
+            let lower = $0.lowercased()
+            return lower.contains("category") || lower.contains("sweep") || lower.contains("sweeping") || lower.contains("in \"")
+        })
+        if hasCategoryMoment, let quip = matchContext.categoryHostQuip, !quip.isEmpty {
+            lines.append("Category Quip Helper (optional dry aside for this category): \"\(quip)\"")
+        }
         return lines.isEmpty ? "" : "\n" + lines.joined(separator: "\n")
     }
 
@@ -770,20 +885,27 @@ public final class JudgeService: Sendable {
             : "\"correct\" | \"incorrect\" | \"phrasing_warning\" | \"needs_more_specific\""
 
         let incorrectEtiquette = matchContext.canRebound
-            ? "- When \"incorrect\", OTHER PLAYERS CAN STILL REBOUND BUZZ: NEVER reveal or hint at the canonical answer! Keep it crisp and immediate (e.g. 'No, sorry.' or a tiny non-spoiler aside like 'No, wrong Roosevelt—anyone else?')."
-            : "- When \"incorrect\", NO ONE ELSE CAN BUZZ: smoothly reveal the canonical answer cleanly (e.g. 'No—we were looking for Mercury.'). ONLY add a brief extra trivia tidbit if there is a truly surprising or memorable fact worth sharing; omit it on routine clues."
+            ? "- When \"incorrect\", OTHER PLAYERS CAN STILL REBOUND BUZZ: NEVER reveal or hint at the canonical answer (and NEVER reveal any Verified Clue Tidbit!). Keep it crisp and immediate (e.g. 'No, sorry.' or a tiny non-spoiler aside like 'No, wrong Roosevelt—anyone else?')."
+            : "- When \"incorrect\", NO ONE ELSE CAN BUZZ: smoothly reveal the canonical answer cleanly (e.g. 'No—we were looking for Mercury.'). If a Verified Clue Tidbit is provided, you may weave it in briskly; otherwise omit trivia filler on routine clues."
 
         let styleRule = hostProfile.preset == .rhyming
             ? "- Stay in character as \(hostProfile.name) AND ALWAYS reply as a crisp rhyming couplet (10-20 words total) while delivering the verdict (only weave in an extra tidbit when it's genuinely intriguing)."
-            : "- Stay in character as \(hostProfile.name) with classic Jeopardy broadcast poise (like Alex Trebek or Ken Jennings). Default to super-brisk, natural 2-8 word rulings; only stretch up to ~18 words when you have a genuinely surprising extra tidbit or a Match Context note."
+            : "- Stay in character as \(hostProfile.name) with classic Jeopardy broadcast poise (like Alex Trebek or Ken Jennings). Default to super-brisk, natural 2-8 word rulings; only stretch up to ~20 words when you have a Verified Clue Tidbit, Category Quip Helper, or Match Context note."
 
         let correctMatchGuidance: String
         if matchContext.exitsNegativesIfCorrect {
             correctMatchGuidance = "AND because Match Context notes they are coming OUT of the negatives, explicitly comment on getting out of the red / back in the black (ONLY if verdict is \"correct\" or \"phrasing_warning\"; never invent streak numbers)."
         } else if matchContext.hasDynamicMatchNote {
-            correctMatchGuidance = "AND you may weave ONE brief, natural broadcast observation (~4–10 words) referencing a matching Match Context story beat (like a category run, specialist contrast, back-and-forth duel, lead change, or first points on the board) ONLY when it matches the actual verdict — never invent stats, streaks, or category counts not listed in Match Context."
+            correctMatchGuidance = "AND you may weave ONE brief, natural broadcast observation (~4–10 words) referencing a matching Match Context story beat (or Category Quip Helper when provided) ONLY when it matches the actual verdict — never invent stats, streaks, or category counts not listed in Match Context."
         } else {
             correctMatchGuidance = "Do NOT mention or invent any streak count, 'in a row', category record, or score/lead change."
+        }
+
+        let tidbitPromptRule: String
+        if matchContext.clueTidbit != nil {
+            tidbitPromptRule = "A Verified Clue Tidbit was pre-written by the show writer: prefer weaving it naturally into your \"correct\" ruling (or non-rebound reveal) rather than inventing facts from memory."
+        } else {
+            tidbitPromptRule = "ONLY weave in a brief extra trivia tidbit (~1 in 4 clues) when there is a genuinely surprising, quirky, or little-known fact worth sharing (like \"Right—the only planet that rotates backward.\"); do NOT force a routine factoid, obvious date, or filler on every question!"
         }
 
         return """
@@ -797,7 +919,7 @@ public final class JudgeService: Sendable {
 
         Authentic Jeopardy host_response craft:
         \(styleRule)
-        - When "correct": usually just confirm briskly and naturally (e.g. "Yes.", "Correct.", "Right you are.", "Good—your board.", "That's it."). ONLY weave in a brief extra trivia tidbit (~1 in 4 clues) when there is a genuinely surprising, quirky, or little-known fact worth sharing (like "Right—the only planet that rotates backward."); do NOT force a routine factoid, obvious date, or filler on every question! \(correctMatchGuidance) Never lecture or add fluff.
+        - When "correct": usually just confirm briskly and naturally (e.g. "Yes.", "Correct.", "Right you are.", "Good—your board.", "That's it."). \(tidbitPromptRule) \(correctMatchGuidance) Never lecture or add fluff.
         \(incorrectEtiquette)
         - Avoid AI clichés ("delve", "tapestry", "stellar", "brilliant", "fantastic", "impressive", "absolutely", "nailed it", "spot on", "kudos", "indeed", "marvelous", "splendid", "journey", "buckle up", "chef's kiss", "fascinating").
 
@@ -931,9 +1053,16 @@ public final class JudgeService: Sendable {
             )
         }
 
-        let correctHostLine = matchContext.exitsNegativesIfCorrect
+        var correctHostLine = matchContext.exitsNegativesIfCorrect
             ? hostProfile.fallbackOutOfNegativesLine(playerName: playerName, newScore: matchContext.projectedScoreIfCorrect)
             : hostProfile.fallbackCorrectLine(playerName: playerName)
+        if !matchContext.exitsNegativesIfCorrect {
+            if matchContext.completesCategory, let quip = matchContext.categoryHostQuip, !quip.isEmpty {
+                correctHostLine = Self.appendDialogueHelper(quip, to: correctHostLine)
+            } else if let tidbit = matchContext.clueTidbit, !tidbit.isEmpty {
+                correctHostLine = Self.appendDialogueHelper(tidbit, to: correctHostLine)
+            }
+        }
 
         switch strictness {
         case .relaxed:

@@ -932,6 +932,7 @@ public final class GameEngine: ObservableObject {
                     boardTitle: boardTitle,
                     playerNames: playerNames,
                     contestantsAlreadyIntroduced: !contestantBeats.isEmpty,
+                    prewrittenIntro: self.selectedBoard.dialogueHelpers?.openingIntro,
                     llmConfig: llmCfg,
                     maxWaitSeconds: (llmCfg?.provider.isLocal == true) ? 6.0 : nil
                 )
@@ -1023,9 +1024,18 @@ public final class GameEngine: ObservableObject {
         playerNames: [String]
     ) {
         let contestantBeats = (targetRound == .single) ? Player.buildContestantIntroSequence(players: players) : []
+        let doubleIntroBanner: String = {
+            if let customDouble = selectedBoard.dialogueHelpers?.doubleRoundIntro, !customDouble.isEmpty {
+                let punctuated = (customDouble.hasSuffix(".") || customDouble.hasSuffix("!") || customDouble.hasSuffix("?"))
+                    ? customDouble
+                    : "\(customDouble)."
+                return "\(punctuated) \(selectorName) selects first."
+            }
+            return "It's time for Double Peril! Values are doubled, and \(selectorName) selects first."
+        }()
         let initialBanner = targetRound == .single
             ? (contestantBeats.first?.line ?? pregeneratedIntro ?? hostProfile.fallbackIntro(boardTitle: boardTitle))
-            : "It's time for Double Peril! Values are doubled, and \(selectorName) selects first."
+            : doubleIntroBanner
         introSpotlightPlayerId = nil
         hostBannerText = initialBanner
         playSFX(.boardFill)
@@ -1069,6 +1079,7 @@ public final class GameEngine: ObservableObject {
                     boardTitle: boardTitle,
                     playerNames: playerNames,
                     contestantsAlreadyIntroduced: !contestantBeats.isEmpty,
+                    prewrittenIntro: self.selectedBoard.dialogueHelpers?.openingIntro,
                     llmConfig: llmCfg,
                     maxWaitSeconds: (llmCfg?.provider.isLocal == true) ? 2.5 : nil
                 )
@@ -2260,6 +2271,8 @@ public final class GameEngine: ObservableObject {
         let catTitle = ctx.categoryTitle
         let promptText = ctx.clue.prompt
         let answerText = ctx.clue.answer
+        let tidbitText = ctx.clue.hostTidbit
+        let hasDialogueHelpers = selectedBoard.dialogueHelpers != nil
         let delayMs = max(1200, (windowSecs * 1000) / 2)
         noWinnerPrefetchTask?.cancel()
         noWinnerPrefetchTask = Task { @MainActor [weak self] in
@@ -2270,6 +2283,8 @@ public final class GameEngine: ObservableObject {
                 cluePrompt: promptText,
                 expectedAnswer: answerText,
                 hostProfile: hostProfile,
+                clueTidbit: tidbitText,
+                boardHasDialogueHelpers: hasDialogueHelpers,
                 llmConfig: llmCfg
             )
             guard !Task.isCancelled, self.phase == .buzzersOpen else { return }
@@ -2631,7 +2646,11 @@ public final class GameEngine: ObservableObject {
             currentStreak: streak,
             completesCategory: completesCat,
             scoreboardSummary: narrative.scoreboardSummary,
-            narrativeBeats: narrative.beats
+            narrativeBeats: narrative.beats,
+            clueTidbit: ctx.clue.hostTidbit,
+            categoryHostQuip: selectedBoard.hostQuip(forCategory: ctx.categoryTitle),
+            prewrittenNarrativeLine: narrative.prewrittenCorrectLine,
+            boardHasDialogueHelpers: selectedBoard.dialogueHelpers != nil
         )
     }
 
@@ -2822,6 +2841,8 @@ public final class GameEngine: ObservableObject {
         let category = ctx.categoryTitle
         let prompt = ctx.clue.prompt
         let answer = ctx.clue.answer
+        let tidbit = ctx.clue.hostTidbit
+        let hasDialogueHelpers = selectedBoard.dialogueHelpers != nil
 
         speechFlowTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -2830,6 +2851,8 @@ public final class GameEngine: ObservableObject {
                 cluePrompt: prompt,
                 expectedAnswer: answer,
                 hostProfile: hostProfile,
+                clueTidbit: tidbit,
+                boardHasDialogueHelpers: hasDialogueHelpers,
                 llmConfig: llmCfg
             )
             guard !Task.isCancelled, self.phase == .clueResult else { return }
@@ -3073,6 +3096,16 @@ public final class GameEngine: ObservableObject {
         playSFX(.boardFill)
         broadcast()
 
+        let finalIntroSpeech: String = {
+            if let teaser = selectedBoard.dialogueHelpers?.finalPerilTeaser, !teaser.isEmpty {
+                let punctuated = (teaser.hasSuffix(".") || teaser.hasSuffix("!") || teaser.hasSuffix("?"))
+                    ? teaser
+                    : "\(teaser)."
+                return "\(punctuated) Tonight's Final Peril category is: \(fc.category). Players, please lock in your wagers."
+            }
+            return "It is time for Final Peril! Tonight's category is: \(fc.category). Players, please lock in your wagers."
+        }()
+
         speechFlowTask = Task { @MainActor [weak self] in
             guard let self else { return }
             // Pre-generate the Final Peril clue audio while contestants lock in their secret wagers!
@@ -3080,7 +3113,7 @@ public final class GameEngine: ObservableObject {
                 let clueSpeech = "Here is your Final Peril clue: \(fc.prompt). Good luck—\(self.settings.finalPerilSeconds) seconds."
                 self.hostAudio.prefetch(texts: [clueSpeech], config: self.currentTTSConfig(), maxConcurrent: 1, replaceExisting: false)
             }
-            await self.speakHost("It is time for Final Peril! Tonight's category is: \(fc.category). Players, please lock in your wagers.")
+            await self.speakHost(finalIntroSpeech)
             guard !Task.isCancelled, self.phase == .finalCategoryWager else { return }
             // Wait until the host finishes announcing the category before AI contestants lock wagers
             // (prevents all-AI matches from cutting off the category announcement mid-sentence!).

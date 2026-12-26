@@ -4047,4 +4047,259 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertTrue(note.contains("Scoreboard:"))
         XCTAssertTrue(note.contains("thriving in 'SCIENCE'"))
     }
+
+    @MainActor
+    func testSmartBoardDialogueHelpersIntegrationAndBackwardsCompatibility() async throws {
+        // 1. Legacy Clue JSON without hostTidbit decodes cleanly
+        let legacyClueJSON = """
+        {"id":"c1","value":200,"prompt":"This planet rotates backward.","answer":"Venus","acceptableAnswers":[],"isDailyDouble":false,"isUsed":false}
+        """.data(using: .utf8)!
+        let legacyClue = try JSONDecoder().decode(Clue.self, from: legacyClueJSON)
+        XCTAssertNil(legacyClue.hostTidbit)
+
+        // 2. GameBoard resolves hostQuip from category or dialogueHelpers (case-insensitively)
+        var board = BundledBoards.openingNightBoard()
+        let cat0Title = board.singleRound[0].title
+        let cat1Title = board.singleRound[1].title
+        board.singleRound[0].hostQuip = "Passport stamped."
+        board.singleRound[0].clues[0].hostTidbit = "It spins backward compared to nearly every other planet."
+        board.dialogueHelpers = BoardDialogueHelpers(
+            openingIntro: "Good evening and welcome to Peril — tonight's board spans the globe.",
+            doubleRoundIntro: "Values double now, and the board gets sharper.",
+            finalPerilTeaser: "One final wager settles tonight's match.",
+            categoryQuips: [cat1Title: "Frequent flyer miles earned."]
+        )
+        XCTAssertEqual(board.hostQuip(forCategory: cat0Title.lowercased()), "Passport stamped.")
+        XCTAssertEqual(board.hostQuip(forCategory: cat1Title.lowercased()), "Frequent flyer miles earned.")
+
+        // 3. JudgeService injects Verified Clue Tidbit & Category Quip Helper into prompts and guards rebounds
+        let judge = JudgeService()
+        let tidbitCtx = JudgeMatchContext(
+            canRebound: true,
+            completesCategory: true,
+            clueTidbit: "It spins backward compared to nearly every other planet.",
+            categoryHostQuip: "Passport stamped."
+        )
+        let note = judge.buildMatchNote(matchContext: tidbitCtx, playerName: "Alice")
+        XCTAssertTrue(note.contains("Verified Clue Tidbit"))
+        XCTAssertTrue(note.contains("It spins backward"))
+        XCTAssertTrue(note.contains("Category Quip Helper"))
+        XCTAssertTrue(note.contains("Passport stamped."))
+
+        let reboundPrompt = judge.buildJudgeSystemPrompt(
+            hostProfile: HostProfile(),
+            phrasingRule: "Question phrasing required.",
+            matchContext: tidbitCtx,
+            includeTranscriptField: false
+        )
+        XCTAssertTrue(reboundPrompt.contains("NEVER reveal any Verified Clue Tidbit"))
+        XCTAssertTrue(reboundPrompt.contains("A Verified Clue Tidbit was pre-written"))
+
+        // 4. Instant exact match (<1ms fast path) & offline no-winner reveal deliver smart-model helpers directly
+        let exactWithTidbit = await judge.evaluateAnswer(
+            category: "ASTRONOMY",
+            cluePrompt: "This planet rotates backward.",
+            expectedAnswer: "Venus",
+            acceptableAnswers: [],
+            playerName: "Alice",
+            playerTranscript: "What is Venus?",
+            round: .single,
+            strictness: .authentic,
+            playerAlreadyUsedWarning: false,
+            hostProfile: HostProfile(),
+            matchContext: JudgeMatchContext(clueTidbit: "A Venusian day is longer than its year."),
+            fastExactMatchEnabled: true,
+            llmConfig: nil
+        )
+        XCTAssertEqual(exactWithTidbit.verdict, .correct)
+        XCTAssertTrue(exactWithTidbit.hostResponse.contains("A Venusian day is longer than its year."))
+
+        let exactCatSweep = await judge.evaluateAnswer(
+            category: "WORLD CAPITALS",
+            cluePrompt: "Capital of Japan.",
+            expectedAnswer: "Tokyo",
+            acceptableAnswers: [],
+            playerName: "Alice",
+            playerTranscript: "What is Tokyo?",
+            round: .single,
+            strictness: .authentic,
+            playerAlreadyUsedWarning: false,
+            hostProfile: HostProfile(),
+            matchContext: JudgeMatchContext(completesCategory: true, categoryHostQuip: "Passport stamped."),
+            fastExactMatchEnabled: true,
+            llmConfig: nil
+        )
+        XCTAssertEqual(exactCatSweep.verdict, .correct)
+        XCTAssertTrue(exactCatSweep.hostResponse.contains("Passport stamped."))
+
+        let noWinnerReveal = await judge.generateNoWinnerReveal(
+            category: "ASTRONOMY",
+            cluePrompt: "This planet rotates backward.",
+            expectedAnswer: "Venus",
+            hostProfile: HostProfile(),
+            clueTidbit: "A Venusian day is longer than its year.",
+            llmConfig: nil
+        )
+        XCTAssertTrue(noWinnerReveal.contains("Venus"))
+        XCTAssertTrue(noWinnerReveal.contains("A Venusian day is longer than its year."))
+
+        // 4b. Zero-LLM prewritten fast-paths bypass live LLM calls completely for standard classic broadcasts
+        //     (verified against an unreachable LLM endpoint — every call must resolve instantaneously!)
+        let unreachableCfg = LLMConfig(
+            provider: .ollama,
+            apiKey: "",
+            model: "qwen4:35b-a3b",
+            customBaseURL: "http://127.0.0.1:1"
+        )
+        let t0 = Date()
+        let zeroLLMIntro = await judge.generateHostIntro(
+            hostProfile: HostProfile(),
+            boardTitle: "Sci-Fi Showdown",
+            playerNames: ["Alice", "Bob"],
+            contestantsAlreadyIntroduced: true,
+            prewrittenIntro: "Welcome to Peril! Tonight we're blasting off across classic sci-fi.",
+            llmConfig: unreachableCfg
+        )
+        XCTAssertLessThan(Date().timeIntervalSince(t0), 0.15)
+        XCTAssertTrue(zeroLLMIntro.hasPrefix("Thank you! "))
+        XCTAssertTrue(zeroLLMIntro.contains("blasting off across classic sci-fi"))
+
+        let t1 = Date()
+        let zeroLLMNoWinnerTidbit = await judge.generateNoWinnerReveal(
+            category: "ASTRONOMY",
+            cluePrompt: "This planet rotates backward.",
+            expectedAnswer: "Venus",
+            hostProfile: HostProfile(),
+            clueTidbit: "A Venusian day is longer than its year.",
+            boardHasDialogueHelpers: true,
+            llmConfig: unreachableCfg
+        )
+        let zeroLLMNoWinnerRoutine = await judge.generateNoWinnerReveal(
+            category: "ASTRONOMY",
+            cluePrompt: "Closest planet to the Sun.",
+            expectedAnswer: "Mercury",
+            hostProfile: HostProfile(),
+            clueTidbit: nil,
+            boardHasDialogueHelpers: true,
+            llmConfig: unreachableCfg
+        )
+        XCTAssertLessThan(Date().timeIntervalSince(t1), 0.15)
+        XCTAssertTrue(zeroLLMNoWinnerTidbit.contains("Venus"))
+        XCTAssertTrue(zeroLLMNoWinnerTidbit.contains("A Venusian day is longer than its year."))
+        XCTAssertTrue(zeroLLMNoWinnerRoutine.contains("Mercury"))
+
+        let t2 = Date()
+        let zeroLLMNarrativeExact = await judge.evaluateAnswer(
+            category: "SCIENCE",
+            cluePrompt: "This planet rotates backward.",
+            expectedAnswer: "Venus",
+            acceptableAnswers: [],
+            playerName: "Alice",
+            playerTranscript: "What is Venus?",
+            round: .single,
+            strictness: .authentic,
+            playerAlreadyUsedWarning: false,
+            hostProfile: HostProfile(),
+            matchContext: JudgeMatchContext(
+                completesCategory: true,
+                narrativeBeats: ["If correct: Alice just ran the entire 'SCIENCE' category (5 for 5!)."],
+                categoryHostQuip: "Lab coat earned.",
+                prewrittenNarrativeLine: "Five for five — Alice runs the category!",
+                boardHasDialogueHelpers: true
+            ),
+            fastExactMatchEnabled: true,
+            llmConfig: unreachableCfg
+        )
+        let zeroLLMPhrasingWarn = await judge.evaluateAnswer(
+            category: "SCIENCE",
+            cluePrompt: "This planet rotates backward.",
+            expectedAnswer: "Venus",
+            acceptableAnswers: [],
+            playerName: "Alice",
+            playerTranscript: "Venus",
+            round: .single,
+            strictness: .authentic,
+            playerAlreadyUsedWarning: false,
+            hostProfile: HostProfile(),
+            matchContext: JudgeMatchContext(clueTidbit: "A Venusian day is longer than its year."),
+            fastExactMatchEnabled: true,
+            llmConfig: unreachableCfg
+        )
+        XCTAssertLessThan(Date().timeIntervalSince(t2), 0.15)
+        XCTAssertEqual(zeroLLMNarrativeExact.verdict, .correct)
+        XCTAssertTrue(zeroLLMNarrativeExact.hostResponse.contains("Five for five"))
+        XCTAssertTrue(zeroLLMNarrativeExact.hostResponse.contains("Lab coat earned."))
+        XCTAssertEqual(zeroLLMPhrasingWarn.verdict, .phrasingWarning)
+        XCTAssertTrue(zeroLLMPhrasingWarn.hostResponse.contains("A Venusian day is longer than its year."))
+
+        // 5. MCP create_board preserves dialogue_helpers, host_quip, and host_tidbit
+        let tmpRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("peril-mcp-helpers-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+
+        let settings = SettingsStore(persistToDisk: false)
+        settings.appSupportDirectoryOverride = tmpRoot
+        settings.mcpServerEnabled = true
+        settings.mcpAuthToken = "helper-token"
+        let boardStore = BoardStore(settings: settings)
+        let engine = GameEngine(settings: settings, initialBoard: BundledBoards.openingNightBoard(), savedSessionURL: nil)
+        let mcp = MCPServerHandler(engine: engine, settings: settings, boardStore: boardStore)
+
+        func makeRoundJSON(prefix: String) -> [[String: Any]] {
+            (0..<6).map { c in
+                [
+                    "title": "\(prefix) CAT \(c + 1)",
+                    "host_quip": "Quip \(c + 1).",
+                    "clues": (0..<5).map { q -> [String: Any] in
+                        var dict: [String: Any] = [
+                            "prompt": "Prompt \(c)-\(q).",
+                            "answer": "Answer \(c)-\(q)"
+                        ]
+                        if q == 0 {
+                            dict["host_tidbit"] = "Verified fact \(c)."
+                        }
+                        return dict
+                    }
+                ]
+            }
+        }
+        let bodyData = try JSONSerialization.data(withJSONObject: [
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/call",
+            "params": [
+                "name": "create_board",
+                "arguments": [
+                    "title": "Helper Test Board",
+                    "single_round": makeRoundJSON(prefix: "SINGLE"),
+                    "double_round": makeRoundJSON(prefix: "DOUBLE"),
+                    "final_clue": ["category": "FINALE", "prompt": "Final prompt.", "answer": "Final answer"],
+                    "dialogue_helpers": [
+                        "opening_intro": "Welcome to Peril! Tonight is all about custom trivia.",
+                        "double_round_intro": "Time to double the stakes.",
+                        "final_peril_teaser": "Everything comes down to this last wager."
+                    ],
+                    "select_immediately": true
+                ]
+            ]
+        ])
+        let req = ClientConnection.HTTPRequest(
+            method: "POST",
+            path: "/mcp",
+            queryItems: [:],
+            headers: ["authorization": "Bearer helper-token", "content-type": "application/json"],
+            body: bodyData,
+            isLoopbackPeer: true
+        )
+        let resp = await mcp.handleHTTPRequest(req)
+        XCTAssertEqual(resp.status, "200 OK")
+        XCTAssertEqual(engine.selectedBoard.title, "Helper Test Board")
+        XCTAssertEqual(engine.selectedBoard.singleRound[0].hostQuip, "Quip 1.")
+        XCTAssertEqual(engine.selectedBoard.singleRound[0].clues[0].hostTidbit, "Verified fact 0.")
+        XCTAssertNil(engine.selectedBoard.singleRound[0].clues[1].hostTidbit)
+        XCTAssertEqual(engine.selectedBoard.dialogueHelpers?.openingIntro, "Welcome to Peril! Tonight is all about custom trivia.")
+        XCTAssertEqual(engine.selectedBoard.dialogueHelpers?.doubleRoundIntro, "Time to double the stakes.")
+        XCTAssertEqual(engine.selectedBoard.dialogueHelpers?.finalPerilTeaser, "Everything comes down to this last wager.")
+    }
 }

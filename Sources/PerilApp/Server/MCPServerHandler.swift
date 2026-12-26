@@ -535,6 +535,29 @@ public final class MCPServerHandler {
             }
             let fAlts = (finalRaw["acceptable_answers"] as? [String]) ?? []
 
+            var categoryQuips: [String: String] = [:]
+            for cat in singleCats + doubleCats {
+                if let q = cat.hostQuip, !q.isEmpty {
+                    categoryQuips[cat.title.uppercased()] = q
+                }
+            }
+            let helpersRaw = args["dialogue_helpers"] as? [String: Any]
+            if let extraQuips = helpersRaw?["category_quips"] as? [String: String] {
+                for (k, v) in extraQuips {
+                    let ck = k.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                    let cv = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !ck.isEmpty && !cv.isEmpty {
+                        categoryQuips[ck] = cv
+                    }
+                }
+            }
+            let helpers = BoardDialogueHelpers(
+                openingIntro: helpersRaw?["opening_intro"] as? String,
+                doubleRoundIntro: helpersRaw?["double_round_intro"] as? String,
+                finalPerilTeaser: helpersRaw?["final_peril_teaser"] as? String,
+                categoryQuips: categoryQuips
+            )
+
             let board = GameBoard(
                 title: title,
                 description: description,
@@ -550,7 +573,8 @@ public final class MCPServerHandler {
                 seriesId: args["series_id"] as? String,
                 seriesTitle: args["series_title"] as? String,
                 seriesIndex: args["series_index"] as? Int,
-                seriesTotal: args["series_total"] as? Int
+                seriesTotal: args["series_total"] as? Int,
+                dialogueHelpers: helpers.isEmpty ? nil : helpers
             )
             try boardStore.saveCustomBoard(board)
             let selectNow = (args["select_immediately"] as? Bool) ?? true
@@ -588,7 +612,8 @@ public final class MCPServerHandler {
                 isBundled: false,
                 singleRound: board.singleRound,
                 doubleRound: board.doubleRound,
-                finalClue: board.finalClue
+                finalClue: board.finalClue,
+                dialogueHelpers: board.dialogueHelpers
             )
             forked = true
         }
@@ -625,6 +650,10 @@ public final class MCPServerHandler {
                     let clean = ruleNote.trimmingCharacters(in: .whitespacesAndNewlines)
                     cat.subtitle = clean.isEmpty ? nil : clean
                 }
+                if let hostQuip = args["host_quip"] as? String {
+                    let clean = hostQuip.trimmingCharacters(in: .whitespacesAndNewlines)
+                    cat.hostQuip = clean.isEmpty ? nil : clean
+                }
                 if let clueIdx = args["clue_index"] as? Int {
                     guard clueIdx >= 0 && clueIdx < cat.clues.count else {
                         throw NSError(domain: "MCP", code: 1, userInfo: [NSLocalizedDescriptionKey: "clue_index \(clueIdx) out of range (0..<\(cat.clues.count))."])
@@ -640,6 +669,10 @@ public final class MCPServerHandler {
                     }
                     if let dd = args["is_daily_double"] as? Bool {
                         cat.clues[clueIdx].isDailyDouble = dd
+                    }
+                    if let tidbit = args["host_tidbit"] as? String {
+                        let clean = tidbit.trimmingCharacters(in: .whitespacesAndNewlines)
+                        cat.clues[clueIdx].hostTidbit = clean.isEmpty ? nil : clean
                     }
                 }
             }
@@ -1110,19 +1143,23 @@ public final class MCPServerHandler {
                 }
                 let alts = (qObj["acceptable_answers"] as? [String]) ?? []
                 let isDD = (qObj["is_daily_double"] as? Bool) ?? false
+                let tidbit = (qObj["host_tidbit"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
                 return Clue(
                     value: values[qIdx],
                     prompt: prompt,
                     answer: answer,
                     acceptableAnswers: alts,
-                    isDailyDouble: isDD
+                    isDailyDouble: isDD,
+                    hostTidbit: (tidbit?.isEmpty == false) ? tidbit : nil
                 )
             }
             let ruleNote = ((cObj["rule_note"] as? String) ?? (cObj["subtitle"] as? String))?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let hostQuip = (cObj["host_quip"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             return TriviaCategory(
                 title: title.uppercased(),
                 subtitle: (ruleNote?.isEmpty == false) ? ruleNote : nil,
-                clues: clues
+                clues: clues,
+                hostQuip: (hostQuip?.isEmpty == false) ? hostQuip : nil
             )
         }
     }
@@ -1213,15 +1250,19 @@ public final class MCPServerHandler {
                 "description": prop("string", "Short description of the board theme."),
                 "single_round": [
                     "type": "array",
-                    "description": "Exactly 6 categories, each with {title, rule_note?, clues: [{prompt, answer, acceptable_answers?, is_daily_double?} x 5]} ordered $200 to $1000."
+                    "description": "Exactly 6 categories, each with {title, rule_note?, host_quip?, clues: [{prompt, answer, acceptable_answers?, is_daily_double?, host_tidbit?} x 5]} ordered $200 to $1000."
                 ],
                 "double_round": [
                     "type": "array",
-                    "description": "Exactly 6 categories, each with {title, rule_note?, clues: [{prompt, answer, acceptable_answers?, is_daily_double?} x 5]} ordered $400 to $2000."
+                    "description": "Exactly 6 categories, each with {title, rule_note?, host_quip?, clues: [{prompt, answer, acceptable_answers?, is_daily_double?, host_tidbit?} x 5]} ordered $400 to $2000."
                 ],
                 "final_clue": [
                     "type": "object",
                     "description": "Final Peril clue: {category, prompt, answer, acceptable_answers?}."
+                ],
+                "dialogue_helpers": [
+                    "type": "object",
+                    "description": "Optional pre-authored host dialogue helpers for fast/zero-LLM broadcasts: {opening_intro?, double_round_intro?, final_peril_teaser?, category_quips?}."
                 ],
                 "select_immediately": prop("boolean", "If true (default), immediately selects the newly created board.")
             ],
@@ -1229,7 +1270,7 @@ public final class MCPServerHandler {
         ),
         tool(
             name: "edit_clue",
-            description: "Edit a category title/rule_note or single clue prompt/answer/acceptable_answers/is_daily_double on a board (automatically forks bundled boards into an editable custom copy).",
+            description: "Edit a category title/rule_note/host_quip or single clue prompt/answer/acceptable_answers/is_daily_double/host_tidbit on a board (automatically forks bundled boards into an editable custom copy).",
             properties: [
                 "board_id": prop("string", "Optional board ID; defaults to currently selected board."),
                 "round": prop("string", "single, double, or final."),
@@ -1237,10 +1278,12 @@ public final class MCPServerHandler {
                 "clue_index": prop("integer", "Clue row index 0-4 (for single/double)."),
                 "category_title": prop("string", "Optional updated category title."),
                 "rule_note": prop("string", "Optional wordplay rule note read aloud during round intro."),
+                "host_quip": prop("string", "Optional short dry host quip for category dominance/sweeps."),
                 "prompt": prop("string", "Optional updated clue prompt."),
                 "answer": prop("string", "Optional updated canonical answer."),
                 "acceptable_answers": ["type": "array", "items": ["type": "string"], "description": "Optional alternative acceptable answers."],
-                "is_daily_double": prop("boolean", "Optional Daily Double flag.")
+                "is_daily_double": prop("boolean", "Optional Daily Double flag."),
+                "host_tidbit": prop("string", "Optional pre-authored verified trivia tidbit for the host to share after the clue.")
             ],
             required: ["round"]
         ),

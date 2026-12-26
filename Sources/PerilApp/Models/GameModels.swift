@@ -74,6 +74,9 @@ public struct Clue: Identifiable, Codable, Sendable, Equatable {
     public var isDailyDouble: Bool
     public var isUsed: Bool
     public var media: ClueMedia?
+    /// Optional pre-authored, factually verified trivia tidbit written by the smart Board Writer model
+    /// so smaller/faster local live judges can deliver crisp, hallucination-free Jeopardy! micro-banter.
+    public var hostTidbit: String?
 
     public init(
         id: String = UUID().uuidString,
@@ -83,7 +86,8 @@ public struct Clue: Identifiable, Codable, Sendable, Equatable {
         acceptableAnswers: [String] = [],
         isDailyDouble: Bool = false,
         isUsed: Bool = false,
-        media: ClueMedia? = nil
+        media: ClueMedia? = nil,
+        hostTidbit: String? = nil
     ) {
         self.id = id
         self.value = value
@@ -93,6 +97,8 @@ public struct Clue: Identifiable, Codable, Sendable, Equatable {
         self.isDailyDouble = isDailyDouble
         self.isUsed = isUsed
         self.media = media
+        let cleanTidbit = hostTidbit?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.hostTidbit = (cleanTidbit?.isEmpty == false) ? cleanTidbit : nil
     }
 }
 
@@ -101,17 +107,23 @@ public struct TriviaCategory: Identifiable, Codable, Sendable, Equatable {
     public var title: String
     public var subtitle: String?
     public var clues: [Clue]
+    /// Optional short dry broadcast quip authored by the smart Board Writer model (e.g. "Passport stamped.")
+    /// for the live host to drop when a player dominates or sweeps this category.
+    public var hostQuip: String?
 
     public init(
         id: String = UUID().uuidString,
         title: String,
         subtitle: String? = nil,
-        clues: [Clue]
+        clues: [Clue],
+        hostQuip: String? = nil
     ) {
         self.id = id
         self.title = title
         self.subtitle = subtitle
         self.clues = clues
+        let cleanQuip = hostQuip?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.hostQuip = (cleanQuip?.isEmpty == false) ? cleanQuip : nil
     }
 
     /// Returns the explicit category rule note if present, or automatically infers one for classic
@@ -228,6 +240,50 @@ public struct FinalClue: Codable, Sendable, Equatable {
     }
 }
 
+/// Optional pre-authored broadcast dialogue helpers created by the smart Board Writer model
+/// so faster/smaller local live judges sound sharp, witty, and factually accurate with zero extra latency.
+public struct BoardDialogueHelpers: Codable, Sendable, Equatable {
+    /// Optional crisp 1-sentence host opening welcome tailored to the board's vibe (roster-neutral, never names categories).
+    public var openingIntro: String?
+    /// Crisp 1-sentence host segue into Double Peril tailored to the board's vibe (never names categories).
+    public var doubleRoundIntro: String?
+    /// Crisp 1-sentence Final Peril stage-setter tailored to the board's finale.
+    public var finalPerilTeaser: String?
+    /// Optional extra category-level dry quips keyed by UPPERCASED category title.
+    public var categoryQuips: [String: String]
+
+    public init(
+        openingIntro: String? = nil,
+        doubleRoundIntro: String? = nil,
+        finalPerilTeaser: String? = nil,
+        categoryQuips: [String: String] = [:]
+    ) {
+        let cleanOpening = openingIntro?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanDouble = doubleRoundIntro?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanFinal = finalPerilTeaser?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.openingIntro = (cleanOpening?.isEmpty == false) ? cleanOpening : nil
+        self.doubleRoundIntro = (cleanDouble?.isEmpty == false) ? cleanDouble : nil
+        self.finalPerilTeaser = (cleanFinal?.isEmpty == false) ? cleanFinal : nil
+        var normalized: [String: String] = [:]
+        for (k, v) in categoryQuips {
+            let ck = k.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            let cv = v.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !ck.isEmpty && !cv.isEmpty {
+                normalized[ck] = cv
+            }
+        }
+        self.categoryQuips = normalized
+    }
+
+    public var isEmpty: Bool {
+        openingIntro == nil && doubleRoundIntro == nil && finalPerilTeaser == nil && categoryQuips.isEmpty
+    }
+
+    public func quip(forCategory title: String) -> String? {
+        categoryQuips[title.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()]
+    }
+}
+
 public struct GameBoard: Identifiable, Codable, Sendable, Equatable {
     public let id: String
     public var title: String
@@ -242,6 +298,7 @@ public struct GameBoard: Identifiable, Codable, Sendable, Equatable {
     public var seriesTitle: String?
     public var seriesIndex: Int?
     public var seriesTotal: Int?
+    public var dialogueHelpers: BoardDialogueHelpers?
 
     public init(
         id: String = UUID().uuidString,
@@ -256,7 +313,8 @@ public struct GameBoard: Identifiable, Codable, Sendable, Equatable {
         seriesId: String? = nil,
         seriesTitle: String? = nil,
         seriesIndex: Int? = nil,
-        seriesTotal: Int? = nil
+        seriesTotal: Int? = nil,
+        dialogueHelpers: BoardDialogueHelpers? = nil
     ) {
         self.id = id
         self.title = title
@@ -271,6 +329,17 @@ public struct GameBoard: Identifiable, Codable, Sendable, Equatable {
         self.seriesTitle = seriesTitle
         self.seriesIndex = seriesIndex
         self.seriesTotal = seriesTotal
+        self.dialogueHelpers = (dialogueHelpers?.isEmpty == false) ? dialogueHelpers : nil
+    }
+
+    /// Resolves a category's pre-authored host quip (checking `TriviaCategory.hostQuip` first, then `dialogueHelpers`).
+    public func hostQuip(forCategory title: String) -> String? {
+        let key = title.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if let cat = (singleRound + doubleRound).first(where: { $0.title.uppercased() == key }),
+           let q = cat.hostQuip, !q.isEmpty {
+            return q
+        }
+        return dialogueHelpers?.quip(forCategory: key)
     }
 
     public var totalClueCount: Int {
@@ -1348,6 +1417,16 @@ public struct HostProfile: Codable, Sendable, Equatable {
     /// smart-model prompt is fresh vs. stale after the user edits name, preset, background, or personality).
     public var personaSourceSignature: String {
         "\(preset.rawValue)|\(name.lowercased())|\(background.lowercased())|\(personality.lowercased())"
+    }
+
+    /// True when the host uses the standard classic broadcast voice without theatrical or custom persona overrides
+    /// (allowing routine intros, exact-match rulings, and no-winner reveals to use instant 0ms prewritten dialogue).
+    public var usesStandardBroadcastStyle: Bool {
+        guard preset == .classic else { return false }
+        let defaultBg = HostPersonaPreset.classic.defaultBackground.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let defaultPers = HostPersonaPreset.classic.defaultPersonality.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return background.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == defaultBg
+            && personality.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == defaultPers
     }
 
     /// Stable cache fingerprint so cached judge rulings & intros never leak between different host personas
