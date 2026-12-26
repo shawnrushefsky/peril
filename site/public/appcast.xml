@@ -6,6 +6,40 @@
     <description>Official macOS releases for PERIL! — Living-Room Quiz Show.</description>
     <language>en</language>
     <item>
+      <title>Version 1.1.0</title>
+      <pubDate>Sat, 26 Dec 2026 17:53:22 +0000</pubDate>
+      <sparkle:version>2</sparkle:version>
+      <sparkle:shortVersionString>1.1.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[
+        <style>
+          body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; line-height: 1.5; margin: 12px 16px; }
+          h2 { font-size: 16px; margin: 0 0 8px; }
+          h3 { font-size: 13.5px; margin: 12px 0 4px; }
+          ul { margin: 6px 0 10px; padding-left: 18px; }
+          li { margin: 4px 0; }
+          code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; padding: 1px 4px; border-radius: 4px; background: rgba(127,127,127,0.16); }
+          .footer-link { margin-top: 12px; font-size: 12px; opacity: 0.78; }
+          @media (prefers-color-scheme: dark) { body { color: #f2f2f7; } a { color: #ffd460; } }
+        </style>
+        <h2>What's New in PERIL! v1.1.0</h2>
+        <ul>
+          <li>Native Desktop Play Mode: play directly on your Mac with Spacebar buzzer, automatic Mac mic answering, clickable 6x5 board tiles, and Daily Double / Final Peril wagering</li>
+          <li>AI Contestants powered by real, uncrippled LLMs with distinct non-host voices, fair confidence-weighted buzzer timing, and support for solo play, multi-human + AI group games, and autonomous All-AI Exhibition matches</li>
+          <li>Classic Jeopardy!-style broadcast clue transitions (tile zoom, 3D flips, spotlight iris, curtain split, diagonal sweep, venetian blinds, swirl-zoom, and Daily Double blast)</li>
+          <li>Smart-model Host Prompt Compiler blending your custom host notes with empirical Jeopardy! transcript broadcast craft, plus upgraded AI board selection and wagering strategy</li>
+          <li>Automatic Light/Dark mode Sparkle 2 in-app update changelogs and cleaner category-free host opening intros</li>
+        </ul>
+        <p class="footer-link"><a href="https://github.com/shawnrushefsky/peril/releases/tag/v1.1.0">View full release notes on GitHub</a></p>
+      ]]></description>
+      <enclosure
+        url="https://github.com/shawnrushefsky/peril/releases/download/v1.1.0/Peril.dmg"
+        length="29770982"
+        type="application/octet-stream"
+        sparkle:edSignature="9dFjejQwIJa7rPBZXpBBG5IX90dO0Q75jpj1m0Wv1kDQGEiG0UMLZ5gzWPMZbIQSypXQyVTE4tg6Q58geF20BA=="
+      />
+    </item>
+    <item>
       <title>Version 1.0.0</title>
       <pubDate>Sat, 26 Dec 2026 14:53:48 +0000</pubDate>
       <sparkle:version>1</sparkle:version>
