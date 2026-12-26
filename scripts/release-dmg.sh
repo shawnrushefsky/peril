@@ -34,10 +34,12 @@ ENTITLEMENTS="$ROOT_DIR/scripts/entitlements.plist"
 
 UNIVERSAL=false
 SKIP_NOTARY=false
+SKIP_BUILD=false
 for arg in "$@"; do
   case "$arg" in
     --universal) UNIVERSAL=true ;;
     --skip-notary) SKIP_NOTARY=true ;;
+    --skip-build) SKIP_BUILD=true ;;
     -h|--help)
       sed -n '3,26p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
@@ -65,24 +67,36 @@ echo "==> Signing identity: $DEVELOPER_ID"
 
 cd "$ROOT_DIR"
 
-if [[ "$UNIVERSAL" == true ]]; then
-  echo "==> Building Universal 2 (arm64 + x86_64) release binary..."
-  swift build -c release --arch arm64 --arch x86_64 ${SWIFT_BUILD_FLAGS:-}
-  UNI_BIN="$ROOT_DIR/.build/apple/Products/Release/Peril"
-  "$ROOT_DIR/scripts/build-app.sh"
-  if [[ -f "$UNI_BIN" ]]; then
-    cp "$UNI_BIN" "$APP_DIR/Contents/MacOS/Peril"
-    chmod +x "$APP_DIR/Contents/MacOS/Peril"
-    if ! otool -l "$APP_DIR/Contents/MacOS/Peril" | grep -q "@executable_path/../Frameworks"; then
-      install_name_tool -add_rpath "@executable_path/../Frameworks" "$APP_DIR/Contents/MacOS/Peril"
-    fi
+if [[ "$SKIP_BUILD" == true ]]; then
+  echo "==> Reusing pre-built app bundle at $APP_DIR (--skip-build)..."
+  if [[ ! -d "$APP_DIR" ]]; then
+    echo "Error: $APP_DIR not found for --skip-build." >&2
+    exit 1
   fi
+elif [[ "$UNIVERSAL" == true ]]; then
+  echo "==> Building Universal 2 (arm64 + x86_64) release binary..."
+  swift build -c release --disable-keychain --arch arm64 --arch x86_64 ${SWIFT_BUILD_FLAGS:-}
+  UNI_BIN=""
+  for candidate in \
+    "$ROOT_DIR/.build/out/Products/Release/Peril" \
+    "$ROOT_DIR/.build/apple/Products/Release/Peril"
+  do
+    if [[ -f "$candidate" ]]; then
+      UNI_BIN="$candidate"
+      break
+    fi
+  done
+  if [[ -z "$UNI_BIN" || ! -f "$UNI_BIN" ]]; then
+    echo "Error: Universal binary not found under .build/{out,apple}/Products/Release/Peril" >&2
+    exit 1
+  fi
+  PERIL_BIN_PATH="$UNI_BIN" "$ROOT_DIR/scripts/build-app.sh"
 else
   echo "==> Building native release app bundle..."
   "$ROOT_DIR/scripts/build-app.sh"
 fi
 
-echo "==> Signing Sparkle.framework and Peril.app inside-out (Hardened Runtime)..."
+echo "==> Signing embedded frameworks and Peril.app inside-out (Hardened Runtime)..."
 SPK_FW="$APP_DIR/Contents/Frameworks/Sparkle.framework"
 if [[ -d "$SPK_FW" ]]; then
   SPK="$SPK_FW/Versions/B"
@@ -99,6 +113,11 @@ if [[ -d "$SPK_FW" ]]; then
     codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID" "$SPK/Autoupdate"
   fi
   codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID" "$SPK_FW"
+fi
+
+WEBRTC_FW="$APP_DIR/Contents/Frameworks/WebRTC.framework"
+if [[ -d "$WEBRTC_FW" ]]; then
+  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID" "$WEBRTC_FW"
 fi
 
 codesign --force --options runtime --timestamp \
@@ -131,18 +150,21 @@ if [[ "$SKIP_NOTARY" == false ]]; then
   echo "==> Submitting $DMG_PATH to Apple notarization service (profile: $NOTARY_PROFILE)..."
   xcrun notarytool submit "$DMG_PATH" --keychain-profile "$NOTARY_PROFILE" --wait
 
-  echo "==> Stapling notarization ticket to $DMG_PATH..."
+  echo "==> Stapling notarization ticket to $DMG_PATH and $APP_DIR..."
   xcrun stapler staple "$DMG_PATH"
   xcrun stapler validate "$DMG_PATH"
+  xcrun stapler staple "$APP_DIR" || true
+  xcrun stapler validate "$APP_DIR" || true
 
   echo "==> Gatekeeper assessment:"
   spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG_PATH" || true
+  spctl --assess --type execute --verbose=2 "$APP_DIR" || true
 else
   echo "==> Skipped notarization (--skip-notary)."
 fi
 
-SIGN_UPDATE="$(find "$ROOT_DIR/.build/artifacts" -type f -name "sign_update" 2>/dev/null | head -n 1 || true)"
-if [[ -n "$SIGN_UPDATE" && -x "$SIGN_UPDATE" && -n "${SPARKLE_PUBLIC_ED_KEY:-}" ]]; then
+SIGN_UPDATE="$(find "$ROOT_DIR/.build/artifacts" -type f -path "*/bin/sign_update" 2>/dev/null | head -n 1 || true)"
+if [[ -n "$SIGN_UPDATE" && -x "$SIGN_UPDATE" ]]; then
   echo "==> Sparkle EdDSA signature for site/public/appcast.xml:"
   "$SIGN_UPDATE" "$DMG_PATH" || true
 fi

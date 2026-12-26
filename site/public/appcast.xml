@@ -5,6 +5,27 @@
     <link>https://whatisperil.tv/</link>
     <description>Official macOS releases for PERIL! — Living-Room Quiz Show.</description>
     <language>en</language>
-    <!-- Notarized release items with Sparkle EdDSA signatures are added here by scripts/release-dmg.sh -->
+    <item>
+      <title>Version 1.0.0</title>
+      <pubDate>Sat, 26 Dec 2026 14:53:48 +0000</pubDate>
+      <sparkle:version>1</sparkle:version>
+      <sparkle:shortVersionString>1.0.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[
+        <h2>PERIL! v1.0.0 — First Signed &amp; Notarized Universal Release</h2>
+        <ul>
+          <li>Apple Developer ID signed &amp; notarized Universal 2 app (Apple Silicon &amp; Intel, macOS 14+).</li>
+          <li>4K TV board for Apple TV AirPlay, HDMI displays, or Chromecast, plus phone &amp; tablet buzzers via Direct-LAN WebRTC (https://play.whatisperil.tv) or local Wi-Fi.</li>
+          <li>6,106 bundled offline Jeopardy-style clues, fast local AI judging (Ollama / LM Studio), smart cloud board writing, and zero-config Kokoro local TTS.</li>
+          <li>Automatic in-app updates powered by Sparkle 2.</li>
+        </ul>
+      ]]></description>
+      <enclosure
+        url="https://github.com/shawnrushefsky/peril/releases/download/v1.0.0/Peril.dmg"
+        length="28747133"
+        type="application/octet-stream"
+        sparkle:edSignature="FeWwrhmu/ZaX4Ypsv3RxeZ+hCKrpYjcvwlnSbG2zxgZwgOq7bVGWSTcKPO8aOX52C5wpxXk9wF4KUYJb+bubCg=="
+      />
+    </item>
   </channel>
 </rss>

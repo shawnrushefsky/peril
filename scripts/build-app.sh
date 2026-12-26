@@ -11,13 +11,17 @@ FRAMEWORKS_DIR="$CONTENTS_DIR/Frameworks"
 APP_VERSION="${APP_VERSION:-1.0.0}"
 APP_BUILD="${APP_BUILD:-1}"
 SPARKLE_FEED_URL="${SPARKLE_FEED_URL:-https://whatisperil.tv/appcast.xml}"
-SPARKLE_PUBLIC_ED_KEY="${SPARKLE_PUBLIC_ED_KEY:-}"
+SPARKLE_PUBLIC_ED_KEY="${SPARKLE_PUBLIC_ED_KEY:-9n+MuAco9DnmNjwJmz7wjdcVfMHOALPdIJoQVCJNu6c=}"
 
 echo "Building Peril (release)..."
 cd "$ROOT_DIR"
-swift build -c release --disable-keychain ${SWIFT_BUILD_FLAGS:-}
-
-BIN_PATH="$ROOT_DIR/.build/release/Peril"
+if [[ -n "${PERIL_BIN_PATH:-}" ]]; then
+  BIN_PATH="$PERIL_BIN_PATH"
+  echo "Using prebuilt binary: $BIN_PATH"
+else
+  swift build -c release --disable-keychain ${SWIFT_BUILD_FLAGS:-}
+  BIN_PATH="$ROOT_DIR/.build/release/Peril"
+fi
 if [[ ! -f "$BIN_PATH" ]]; then
   echo "Error: Built binary not found at $BIN_PATH"
   exit 1
@@ -62,7 +66,7 @@ if [[ -z "$SPARKLE_FW" ]]; then
 fi
 if [[ -n "$SPARKLE_FW" && -d "$SPARKLE_FW" ]]; then
   ditto "$SPARKLE_FW" "$FRAMEWORKS_DIR/Sparkle.framework"
-  if ! otool -l "$MACOS_DIR/Peril" | grep -q "@executable_path/../Frameworks"; then
+  if ! otool -l "$MACOS_DIR/Peril" | grep -F "@executable_path/../Frameworks" >/dev/null; then
     install_name_tool -add_rpath "@executable_path/../Frameworks" "$MACOS_DIR/Peril"
   fi
 else
@@ -86,7 +90,7 @@ if [[ -z "$WEBRTC_FW" ]]; then
 fi
 if [[ -n "$WEBRTC_FW" && -d "$WEBRTC_FW" ]]; then
   ditto "$WEBRTC_FW" "$FRAMEWORKS_DIR/WebRTC.framework"
-  if ! otool -l "$MACOS_DIR/Peril" | grep -q "@executable_path/../Frameworks"; then
+  if ! otool -l "$MACOS_DIR/Peril" | grep -F "@executable_path/../Frameworks" >/dev/null; then
     install_name_tool -add_rpath "@executable_path/../Frameworks" "$MACOS_DIR/Peril"
   fi
 else

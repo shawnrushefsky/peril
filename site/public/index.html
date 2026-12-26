@@ -530,12 +530,24 @@
 
         <div id="install" class="install-panel">
           <div class="tab-row" role="tablist">
-            <button class="tab-btn active" data-install-tab="agent" type="button">Ask an AI Agent (Easiest)</button>
-            <button class="tab-btn" data-install-tab="terminal" type="button">Terminal One-Liner</button>
-            <button class="tab-btn" data-install-tab="releases" type="button">GitHub &amp; Signed DMG</button>
+            <button class="tab-btn active" data-install-tab="releases" type="button">Download Signed DMG (Easiest)</button>
+            <button class="tab-btn" data-install-tab="agent" type="button">Ask an AI Agent</button>
+            <button class="tab-btn" data-install-tab="terminal" type="button">Build from Source</button>
           </div>
 
-          <div data-install-pane="agent">
+          <div data-install-pane="releases">
+            <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px;">
+              <div style="font-size:14px; color:var(--text-soft); text-align:left;">
+                <strong style="color:#fff;">PERIL! v1.0.0</strong> &bull; Apple-notarized Universal macOS app (Apple Silicon &amp; Intel, macOS 14+). Drag to Applications — automatic updates built in.
+              </div>
+              <div style="display:flex; gap:10px; flex-wrap:wrap;">
+                <a class="btn-gold" href="https://github.com/shawnrushefsky/peril/releases/latest/download/Peril.dmg">Download Peril.dmg (28 MB) ↓</a>
+                <a class="btn-glass" href="https://github.com/shawnrushefsky/peril/releases" target="_blank" rel="noopener">All Releases ↗</a>
+              </div>
+            </div>
+          </div>
+
+          <div data-install-pane="agent" class="hidden">
             <div class="code-row">
               <code id="cmd-agent">Install https://github.com/shawnrushefsky/peril</code>
               <button class="copy-btn" data-copy="cmd-agent" type="button">Copy</button>
@@ -552,18 +564,6 @@
             </div>
             <div class="install-note">
               <span>Compiles, self-signs, runs all unit tests, installs <code>/Applications/Peril.app</code>, and opens it. Only needs Apple Command Line Tools (no full Xcode).</span>
-            </div>
-          </div>
-
-          <div data-install-pane="releases" class="hidden">
-            <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px;">
-              <div style="font-size:14px; color:var(--text-soft);">
-                Notarized universal <code>Peril.dmg</code> downloads are coming to <strong style="color:#fff;">whatisperil.tv</strong> soon. Browse source &amp; releases on GitHub anytime.
-              </div>
-              <div style="display:flex; gap:10px; flex-wrap:wrap;">
-                <a class="btn-gold" href="https://github.com/shawnrushefsky/peril/releases" target="_blank" rel="noopener">View Releases ↗</a>
-                <a class="btn-glass" href="https://github.com/shawnrushefsky/peril" target="_blank" rel="noopener">Source on GitHub ↗</a>
-              </div>
             </div>
           </div>
         </div>
