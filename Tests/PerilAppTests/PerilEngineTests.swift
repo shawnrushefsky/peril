@@ -3677,4 +3677,188 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertTrue(reachedGameOver, "All-AI Final Peril must progress autonomously all the way to .gameOver")
         XCTAssertTrue(engine.isAllAIGame)
     }
+
+    @MainActor
+    func testLocalMCPServerSecurityBoardAuthoringSettingsAndPuppeteering() async throws {
+        let tmpRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("peril-mcp-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+
+        let settings = SettingsStore(persistToDisk: false)
+        settings.appSupportDirectoryOverride = tmpRoot
+        settings.hostVoiceEnabled = false
+        settings.soundEffectsEnabled = false
+        settings.geminiAPIKey = "SUPER_SECRET_GEMINI_KEY_12345"
+        settings.openAIAPIKey = "sk-SUPER_SECRET_OPENAI_KEY_98765"
+        settings.elevenLabsAPIKey = "SUPER_SECRET_11LABS_KEY_55555"
+
+        let boardStore = BoardStore(settings: settings)
+        let engine = GameEngine(settings: settings, initialBoard: BundledBoards.openingNightBoard())
+        let mcp = MCPServerHandler(engine: engine, settings: settings, boardStore: boardStore)
+
+        let validToken = settings.mcpAuthToken
+        func sendMCP(
+            body: [String: Any],
+            method: String = "POST",
+            token: String? = nil,
+            useDefaultToken: Bool = true,
+            loopback: Bool = true
+        ) async -> MCPHTTPResponse {
+            var headers: [String: String] = ["content-type": "application/json"]
+            if let resolvedToken = token ?? (useDefaultToken ? validToken : nil) {
+                headers["authorization"] = "Bearer \(resolvedToken)"
+            }
+            let data = (try? JSONSerialization.data(withJSONObject: body)) ?? Data()
+            let req = ClientConnection.HTTPRequest(
+                method: method,
+                path: "/mcp",
+                queryItems: [:],
+                headers: headers,
+                body: data,
+                isLoopbackPeer: loopback
+            )
+            return await mcp.handleHTTPRequest(req)
+        }
+
+        func callTool(_ name: String, args: [String: Any] = [:], id: Int = 1) async throws -> [String: Any] {
+            let resp = await sendMCP(body: [
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": ["name": name, "arguments": args]
+            ])
+            XCTAssertEqual(resp.status, "200 OK")
+            let rpc = try XCTUnwrap(JSONSerialization.jsonObject(with: resp.body) as? [String: Any])
+            let result = try XCTUnwrap(rpc["result"] as? [String: Any])
+            let content = try XCTUnwrap(result["content"] as? [[String: Any]])
+            let text = try XCTUnwrap(content.first?["text"] as? String)
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        }
+
+        // 1. Security checks: disabled by default, rejects remote peers, rejects invalid bearer tokens
+        let disabledResp = await sendMCP(body: ["jsonrpc": "2.0", "id": 1, "method": "initialize"])
+        XCTAssertEqual(disabledResp.status, "403 Forbidden", "MCP must be opt-in (disabled by default)")
+
+        settings.mcpServerEnabled = true
+        let remoteResp = await sendMCP(body: ["jsonrpc": "2.0", "id": 1, "method": "initialize"], loopback: false)
+        XCTAssertEqual(remoteResp.status, "403 Forbidden", "MCP must reject non-loopback peers")
+
+        let badTokenResp = await sendMCP(body: ["jsonrpc": "2.0", "id": 1, "method": "initialize"], token: "wrong-token")
+        XCTAssertEqual(badTokenResp.status, "401 Unauthorized")
+
+        // 2. MCP handshake, notification, tools/list, and redacted settings resource
+        let initResp = await sendMCP(body: ["jsonrpc": "2.0", "id": 1, "method": "initialize"])
+        XCTAssertEqual(initResp.status, "200 OK")
+        let initJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: initResp.body) as? [String: Any])
+        let initResult = try XCTUnwrap(initJSON["result"] as? [String: Any])
+        XCTAssertEqual(initResult["protocolVersion"] as? String, MCPServerHandler.protocolVersion)
+
+        let notifResp = await sendMCP(body: ["jsonrpc": "2.0", "method": "notifications/initialized"])
+        XCTAssertEqual(notifResp.status, "202 Accepted")
+
+        let toolsResp = await sendMCP(body: ["jsonrpc": "2.0", "id": 2, "method": "tools/list"])
+        let toolsJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: toolsResp.body) as? [String: Any])
+        let toolsList = try XCTUnwrap((toolsJSON["result"] as? [String: Any])?["tools"] as? [[String: Any]])
+        XCTAssertGreaterThanOrEqual(toolsList.count, 20)
+
+        let settingsResp = await sendMCP(body: [
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "resources/read",
+            "params": ["uri": "peril://settings"]
+        ])
+        let settingsBodyStr = String(data: settingsResp.body, encoding: .utf8) ?? ""
+        XCTAssertFalse(settingsBodyStr.contains("SUPER_SECRET_GEMINI_KEY_12345"), "API keys must NEVER leak over MCP")
+        XCTAssertFalse(settingsBodyStr.contains("SUPER_SECRET_OPENAI_KEY_98765"))
+        XCTAssertFalse(settingsBodyStr.contains("SUPER_SECRET_11LABS_KEY_55555"))
+
+        // 3. Agent designs a full 61-clue board via create_board, edits a clue, and configures host settings
+        func makeRound(prefix: String) -> [[String: Any]] {
+            (0..<6).map { c in
+                [
+                    "title": "\(prefix) CAT \(c + 1)",
+                    "clues": (0..<5).map { r in
+                        [
+                            "prompt": "This \(prefix.lowercased()) fact is item \(c + 1)-\(r + 1).",
+                            "answer": "\(prefix)Answer\(c + 1)_\(r + 1)"
+                        ]
+                    }
+                ]
+            }
+        }
+        let created = try await callTool("create_board", args: [
+            "title": "MCP Agent Test Show",
+            "description": "Handcrafted by an AI agent over MCP",
+            "single_round": makeRound(prefix: "SINGLE"),
+            "double_round": makeRound(prefix: "DOUBLE"),
+            "final_clue": [
+                "category": "WORLD CAPITALS",
+                "prompt": "This city is the capital of Japan.",
+                "answer": "Tokyo"
+            ],
+            "select_immediately": true
+        ])
+        XCTAssertEqual(created["created"] as? Bool, true)
+        let createdBoardId = try XCTUnwrap(created["board_id"] as? String)
+        defer {
+            if let b = boardStore.boards.first(where: { $0.id == createdBoardId }) {
+                boardStore.deleteCustomBoard(b)
+            }
+        }
+        XCTAssertEqual(engine.selectedBoard.id, createdBoardId)
+        let singleDDs = engine.selectedBoard.singleRound.flatMap(\.clues).filter(\.isDailyDouble).count
+        let doubleDDs = engine.selectedBoard.doubleRound.flatMap(\.clues).filter(\.isDailyDouble).count
+        XCTAssertGreaterThanOrEqual(singleDDs, 1, "create_board should auto-place Single Peril Daily Double")
+        XCTAssertGreaterThanOrEqual(doubleDDs, 2, "create_board should auto-place Double Peril Daily Doubles")
+
+        _ = try await callTool("edit_clue", args: [
+            "board_id": createdBoardId,
+            "round": "single",
+            "category_index": 0,
+            "clue_index": 0,
+            "prompt": "This planet is closest to the Sun.",
+            "answer": "Mercury",
+            "is_daily_double": false
+        ])
+        XCTAssertEqual(engine.selectedBoard.singleRound[0].clues[0].answer, "Mercury")
+
+        _ = try await callTool("update_settings", args: [
+            "host_name": "Agent Host",
+            "question_strictness": "relaxed",
+            "buzz_window_seconds": 8
+        ])
+        XCTAssertEqual(settings.hostName, "Agent Host")
+        XCTAssertEqual(settings.questionStrictness, .relaxed)
+        XCTAssertEqual(settings.buzzWindowSeconds, 8)
+
+        // 4. Agent puppeteers a full live clue cycle via MCP tools
+        let added = try await callTool("add_player", args: ["name": "MCP Player", "occupation": "Bot Wrangler from Boston, MA"])
+        let playerId = try XCTUnwrap((added["player"] as? [String: Any])?["id"] as? String)
+        _ = try await callTool("start_game", args: ["tournament_games": 1])
+        _ = try await callTool("director_action", args: ["action": "skip_round_intro"])
+        XCTAssertEqual(engine.phase, .board)
+
+        let afterPick = try await callTool("select_clue", args: ["category_index": 0, "clue_index": 0, "player_id": playerId])
+        XCTAssertEqual(afterPick["secret_answer"] as? String, "Mercury")
+
+        _ = try await callTool("director_action", args: ["action": "open_buzzers"])
+        _ = try await callTool("contestant_action", args: ["action": "buzz_in", "player_id": playerId])
+        XCTAssertEqual(engine.phase, .playerAnswering)
+
+        _ = try await callTool("contestant_action", args: [
+            "action": "submit_answer",
+            "player_id": playerId,
+            "answer_text": "What is Mercury?"
+        ])
+        for _ in 0..<30 {
+            if (engine.player(id: playerId)?.score ?? 0) == 200 { break }
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        XCTAssertEqual(engine.player(id: playerId)?.score, 200)
+
+        let spoken = try await callTool("host_say", args: ["text": "Welcome back from the break!", "wait_for_completion": true])
+        XCTAssertEqual(spoken["spoken"] as? Bool, true)
+        XCTAssertEqual(engine.hostBannerText, "Welcome back from the break!")
+    }
 }

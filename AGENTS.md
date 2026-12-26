@@ -91,6 +91,23 @@ Manual GitHub Actions release workflow: [`.github/workflows/release.yml`](.githu
 
 ---
 
+## Local MCP Server (For AI Agents)
+
+PERIL! includes an opt-in **Streamable HTTP MCP (`2025-03-26`)** server at `http://127.0.0.1:<httpPort>/mcp` (default `http://127.0.0.1:8080/mcp`) implemented in `Sources/PerilApp/Server/MCPServerHandler.swift`.
+
+- **Enable & Connect**: Enable **Settings → Network & Casting → Local MCP Server (localhost only)** and copy the JSON config or `claude mcp add` command (the bearer token is stored in `~/Library/Application Support/Peril/settings.json` under `mcpAuthToken` and can be rotated anytime).
+- **Security Guarantees**: Strictly enforces loopback peers (`127.0.0.1` / `::1`), requires `Authorization: Bearer <mcpAuthToken>` (or `?token=...`), and redacts all API keys & OAuth tokens from `get_settings` / `peril://settings`.
+- **MCP Resources**:
+  - `peril://state` — live game snapshot (phase, round, players, scores, board grid, active clue, secret host answer, recent event log)
+  - `peril://boards` — summary list of bundled & custom boards
+  - `peril://settings` — redacted settings, host persona, voices, rules & configured AI models
+- **MCP Tools (24)**:
+  - **Board Design**: `list_boards`, `get_board`, `select_board`, `create_board` (hand-craft full 61-clue boards with automatic dollar normalization & Daily Double placement), `edit_clue` (auto-forks bundled boards), `deal_offline_board`, `generate_board`, `delete_board`
+  - **Configuration & Host Casting**: `get_settings`, `update_settings`, `compile_host_prompt`
+  - **Live Puppeteering & Co-Hosting**: `get_game_state`, `add_player`, `add_ai_player`, `setup_all_ai_exhibition`, `remove_player`, `start_game`, `reset_to_lobby`, `director_action` (`skip_round_intro`, `open_buzzers`, `reread_clue`, `return_to_board`, `pause`, `resume`, `start_final_peril`, `start_final_clue`, `reveal_next_final`, `open_tv_window`, `open_tv_windowed`), `select_clue`, `contestant_action` (`buzz_in`, `submit_answer`, `submit_daily_double_wager`, `submit_final_wager`, `submit_final_answer`), `judge_override` (`credit_correct`, `mark_incorrect`, `adjust_score`, `give_board_control`), `host_say`, `save_and_load_games`
+
+---
+
 ## Codebase Map
 
 | Path | Responsibility |
@@ -99,7 +116,7 @@ Manual GitHub Actions release workflow: [`.github/workflows/release.yml`](.githu
 | `Sources/PerilApp/Models/` | `GameModels.swift` (boards, clues, wordplay rule detection, `HostProfile`, `AIPlayerPreset`), `GameState.swift` (state machine, `ClueTransitionStyle`, snapshots, save slots), `SettingsStore.swift` (persisted settings, smart board writer & prompt compiler model selection, AI model options) |
 | `Sources/PerilApp/Engine/` | `GameEngine.swift` (Single/Double/Final Peril state machine, 250ms lockout, *"Be more specific"*, AI contestants & autonomous All-AI loop, pause/resume, save/load), `BoardStore.swift`, `SoundEffectsEngine.swift` |
 | `Sources/PerilApp/Services/` | `LLMProvider.swift`, `ChatGPTOAuthService.swift`, `BasetenCLIService.swift`, `AIContestantService.swift` (genuine zero-answer-peeking LLM contestant thinking, board picks & wagering), `HostPromptSynthesizerService.swift` (smart-model fusion of user host prompt + empirical Jeopardy! transcript insights), `VoiceBoardPromptService.swift`, `JudgeService.swift` (single-shot audio judging, name pronunciation coaching, category-free intros), `ElevenLabsService.swift` (ElevenLabs + OpenAI Audio + chunked Kokoro streaming + distinct AI voice assignment), `KokoroRuntimeManager.swift`, `StudioAudioGenerator.swift`, `ClueMediaService.swift`, `STTService.swift`, `VoiceCommandParser.swift`, `OpenTriviaService.swift`, `QuestionBankStore.swift`, `BoardGeneratorService.swift`, `GenerativeCache.swift` |
-| `Sources/PerilApp/Server/` | `LocalGameServer.swift`, `WebSocketConnection.swift`, `WebRTCPeerManager.swift`, `HostedRelayClient.swift` (`play.whatisperil.tv` signaling), `TLSManager.swift` (in-memory HTTPS fallback), `NetworkUtils.swift`, `WebAssets.swift` (phone/tablet podium `/`, private Host Remote `/host`, Chromecast TV `/tv` with CSS clue transitions) |
+| `Sources/PerilApp/Server/` | `LocalGameServer.swift`, `MCPServerHandler.swift` (opt-in localhost Streamable HTTP MCP server with 24 board/config/puppeteering tools & live resources), `WebSocketConnection.swift` (HTTP/1.1 + Content-Length body + RFC 6455 WebSocket + loopback verification), `WebRTCPeerManager.swift`, `HostedRelayClient.swift` (`play.whatisperil.tv` signaling), `TLSManager.swift` (in-memory HTTPS fallback), `NetworkUtils.swift`, `WebAssets.swift` (phone/tablet podium `/`, private Host Remote `/host`, Chromecast TV `/tv` with CSS clue transitions) |
 | `Sources/PerilApp/Views/` | `StudioTheme.swift`, `ClueTransitionEffects.swift` (9 animatable SwiftUI broadcast clue transitions), `HostDashboardView.swift`, `DesktopPlayView.swift` (native Mac solo & All-AI spectator play view + `DesktopMicRecorder`), `TVBoardView.swift` (4K/1080p TV stage + mid-game AirPlay hover bar), `HostStudioView.swift` (voice casting + Broadcast Prompt Compiler), `SettingsView.swift`, `AirPlayPicker.swift`, `OpenTriviaSheet.swift`, `BoardGeneratorSheet.swift`, `QRCodeView.swift` |
 | `Sources/PerilApp/Content/` | `BundledBoards.swift` (2 handcrafted 61-clue classic boards) |
 | `Sources/PerilApp/Resources/` | `bundled_trivia_bank.json` (6,106 pre-translated offline Jeopardy clues), `AppIcon.icns`, `app_icon_180.png` |

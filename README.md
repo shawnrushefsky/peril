@@ -64,6 +64,39 @@ See [AGENTS.md](AGENTS.md) for sandbox-safe build flags, release pipeline instru
   - **Split Model Defaults**: Pair a fast local model (**Ollama** or **LM Studio**) for snappy live answer judging with a smart frontier model (**Claude**, **OpenAI / ChatGPT OAuth**, **Gemini**, or **Baseten CLI**) for writing 61-clue boards and 2-/3-game **Champion of Champions** series (with automatic warnings if a `<14B` model is selected for board writing).
   - **6,106 Pre-Translated Offline Clues**: Ships with 2 handcrafted classic boards + 6,106 declarative *Jeopardy!*-style offline clues (`bundled_trivia_bank.json`), a local deterministic judge fallback, and synthesized studio SFX/music — works 100% offline with zero API keys.
   - **Photo & Musical Clues**: Occasional Wikipedia-sourced **Photo Clues** ("Look at the Monitor") and **Musical Clues** ("Listen to This") cached permanently on disk.
+- **Built-In Local MCP Server (AI Agent Control)**
+  - Opt-in **Streamable HTTP MCP (`2025-03-26`)** endpoint at `http://127.0.0.1:8080/mcp` (strictly `localhost`-only with bearer-token auth; API keys and OAuth tokens are never exposed).
+  - Connect **Antigravity, Claude Code, Cursor, Codex**, or any MCP client to design custom 61-clue boards (`create_board`, `edit_clue`, `generate_board`), configure host personas/voices/rules (`update_settings`, `compile_host_prompt`), ad-lib custom spoken host lines (`host_say`), or puppeteer/play entire live games (`start_game`, `select_clue`, `director_action`, `contestant_action`, `judge_override`).
+
+---
+
+## Local MCP Server Setup (Control PERIL! from an AI Agent)
+
+1. Open **PERIL! → Settings → Network & Casting → Local MCP Server**.
+2. Toggle **Enable Local MCP Server (localhost only)** on.
+3. Click **Copy MCP Config JSON** (or **Copy Claude Code CLI**) and paste it into your agent's MCP config:
+
+```json
+{
+  "mcpServers": {
+    "peril": {
+      "type": "http",
+      "url": "http://127.0.0.1:8080/mcp",
+      "headers": {
+        "Authorization": "Bearer <YOUR_LOCAL_MCP_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+Or with Claude Code CLI:
+```bash
+claude mcp add --transport http peril http://127.0.0.1:8080/mcp \
+  --header "Authorization: Bearer <YOUR_LOCAL_MCP_TOKEN>"
+```
+
+See [AGENTS.md](AGENTS.md#local-mcp-server-for-ai-agents) for the complete list of MCP tools and live resources (`peril://state`, `peril://boards`, `peril://settings`).
 
 ---
 

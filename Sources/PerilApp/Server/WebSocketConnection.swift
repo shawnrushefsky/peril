@@ -42,6 +42,8 @@ public final class ClientConnection: GameClientSession, @unchecked Sendable {
 
     private let queue: DispatchQueue
     private var readBuffer = Data()
+    private var pendingHTTPRequest: HTTPRequest?
+    private var pendingContentLength: Int = 0
     private var fragmentedMessage = Data()
     private var fragmentedOpcode: UInt8 = 0
 
@@ -55,6 +57,57 @@ public final class ClientConnection: GameClientSession, @unchecked Sendable {
         public let path: String
         public let queryItems: [String: String]
         public let headers: [String: String]
+        public let body: Data
+        public let isLoopbackPeer: Bool
+
+        public init(
+            method: String,
+            path: String,
+            queryItems: [String: String] = [:],
+            headers: [String: String] = [:],
+            body: Data = Data(),
+            isLoopbackPeer: Bool = false
+        ) {
+            self.method = method
+            self.path = path
+            self.queryItems = queryItems
+            self.headers = headers
+            self.body = body
+            self.isLoopbackPeer = isLoopbackPeer
+        }
+    }
+
+    public var isLoopbackPeer: Bool {
+        switch connection.endpoint {
+        case .hostPort(let host, _):
+            switch host {
+            case .ipv4(let addr):
+                let raw = addr.rawValue
+                return raw.count >= 1 && raw[raw.startIndex] == 127
+            case .ipv6(let addr):
+                let raw = addr.rawValue
+                // ::1
+                if raw.count == 16 && raw.prefix(15).allSatisfy({ $0 == 0 }) && raw[raw.index(raw.startIndex, offsetBy: 15)] == 1 {
+                    return true
+                }
+                // ::ffff:127.x.x.x (IPv4-mapped IPv6 loopback)
+                if raw.count == 16
+                    && raw.prefix(10).allSatisfy({ $0 == 0 })
+                    && raw[raw.index(raw.startIndex, offsetBy: 10)] == 0xff
+                    && raw[raw.index(raw.startIndex, offsetBy: 11)] == 0xff
+                    && raw[raw.index(raw.startIndex, offsetBy: 12)] == 127 {
+                    return true
+                }
+                return false
+            case .name(let name, _):
+                let lower = name.lowercased()
+                return lower == "localhost" || lower == "127.0.0.1" || lower == "::1"
+            @unknown default:
+                return false
+            }
+        default:
+            return false
+        }
     }
 
     public init(
@@ -109,6 +162,26 @@ public final class ClientConnection: GameClientSession, @unchecked Sendable {
 
     private func processBuffer() {
         if !isWebSocket {
+            // If we already parsed HTTP headers for a POST/PUT request, wait until the full Content-Length body arrives.
+            if let pending = pendingHTTPRequest {
+                if readBuffer.count >= pendingContentLength {
+                    let bodyData = readBuffer.subdata(in: 0..<pendingContentLength)
+                    readBuffer.removeSubrange(0..<pendingContentLength)
+                    pendingHTTPRequest = nil
+                    pendingContentLength = 0
+                    let completed = HTTPRequest(
+                        method: pending.method,
+                        path: pending.path,
+                        queryItems: pending.queryItems,
+                        headers: pending.headers,
+                        body: bodyData,
+                        isLoopbackPeer: pending.isLoopbackPeer
+                    )
+                    onHTTPRequest(self, completed)
+                }
+                return
+            }
+
             // Wait until full HTTP header terminator \r\n\r\n arrives
             let delimiter = Data("\r\n\r\n".utf8)
             guard let range = readBuffer.range(of: delimiter) else { return }
@@ -116,7 +189,7 @@ public final class ClientConnection: GameClientSession, @unchecked Sendable {
             readBuffer.removeSubrange(0..<range.upperBound)
 
             guard let headerStr = String(data: headerData, encoding: .utf8),
-                  let request = Self.parseHTTPRequest(headerStr) else {
+                  let request = Self.parseHTTPRequest(headerStr, isLoopbackPeer: isLoopbackPeer) else {
                 sendHTTPResponse(status: "400 Bad Request", contentType: "text/plain", body: Data("Bad Request".utf8))
                 return
             }
@@ -130,7 +203,32 @@ public final class ClientConnection: GameClientSession, @unchecked Sendable {
                     parseWebSocketFrames()
                 }
             } else {
-                onHTTPRequest(self, request)
+                let contentLength = Int(request.headers["content-length"] ?? "") ?? 0
+                let maxBodyBytes = 4 * 1024 * 1024 // 4 MB safety cap (plenty for 61-clue board JSON)
+                if contentLength > maxBodyBytes {
+                    sendHTTPResponse(status: "413 Payload Too Large", contentType: "application/json", body: Data("{\"error\":\"Payload too large\"}".utf8))
+                    return
+                }
+                if contentLength > 0 {
+                    if readBuffer.count >= contentLength {
+                        let bodyData = readBuffer.subdata(in: 0..<contentLength)
+                        readBuffer.removeSubrange(0..<contentLength)
+                        let completed = HTTPRequest(
+                            method: request.method,
+                            path: request.path,
+                            queryItems: request.queryItems,
+                            headers: request.headers,
+                            body: bodyData,
+                            isLoopbackPeer: request.isLoopbackPeer
+                        )
+                        onHTTPRequest(self, completed)
+                    } else {
+                        pendingHTTPRequest = request
+                        pendingContentLength = contentLength
+                    }
+                } else {
+                    onHTTPRequest(self, request)
+                }
             }
         } else {
             parseWebSocketFrames()
@@ -307,7 +405,7 @@ public final class ClientConnection: GameClientSession, @unchecked Sendable {
         }
     }
 
-    public static func parseHTTPRequest(_ raw: String) -> HTTPRequest? {
+    public static func parseHTTPRequest(_ raw: String, isLoopbackPeer: Bool = false) -> HTTPRequest? {
         let lines = raw.components(separatedBy: "\r\n")
         guard let requestLine = lines.first else { return nil }
         let parts = requestLine.split(separator: " ")
@@ -337,6 +435,13 @@ public final class ClientConnection: GameClientSession, @unchecked Sendable {
                 headers[key] = val
             }
         }
-        return HTTPRequest(method: method, path: path, queryItems: queryItems, headers: headers)
+        return HTTPRequest(
+            method: method,
+            path: path,
+            queryItems: queryItems,
+            headers: headers,
+            body: Data(),
+            isLoopbackPeer: isLoopbackPeer
+        )
     }
 }

@@ -3496,6 +3496,18 @@ public final class GameEngine: ObservableObject {
 
     // MARK: - Utilities
 
+    /// Speaks an arbitrary host line aloud (used by MCP co-hosting / puppeteering) and optionally updates the stage banner.
+    public func hostSpeakCustomLine(_ text: String, updateBanner: Bool = true) async {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        if updateBanner {
+            hostBannerText = clean
+            broadcast()
+        }
+        log("Host spoke custom line: \"\(clean)\"")
+        await speakHost(clean)
+    }
+
     private func speakHost(_ text: String) async {
         let cfg = currentTTSConfig()
         let spoken = spokenTextForTTS(text)

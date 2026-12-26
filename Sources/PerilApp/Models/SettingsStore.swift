@@ -77,12 +77,16 @@ private struct PersistedSettings: Codable {
     var hostedRelayBaseURL: String?
     var hostedRoomId: String?
     var hostedRoomSecret: String?
+    var mcpServerEnabled: Bool?
+    var mcpAuthToken: String?
 }
 
 @MainActor
 public final class SettingsStore: ObservableObject {
     private var isBootstrapping = true
     public let persistToDisk: Bool
+    /// Optional isolated storage root for tests (defaults to `~/Library/Application Support/Peril`).
+    public var appSupportDirectoryOverride: URL? = nil
 
     // MARK: - LLM Settings
     @Published public var llmProvider: LLMProviderKind { didSet { save() } }
@@ -166,6 +170,8 @@ public final class SettingsStore: ObservableObject {
     @Published public var hostedRelayBaseURL: String { didSet { save() } }
     @Published public var hostedRoomId: String { didSet { save() } }
     @Published public var hostedRoomSecret: String { didSet { save() } }
+    @Published public var mcpServerEnabled: Bool { didSet { save() } }
+    @Published public var mcpAuthToken: String { didSet { save() } }
 
     public init(persistToDisk: Bool = true) {
         self.persistToDisk = persistToDisk
@@ -322,6 +328,9 @@ public final class SettingsStore: ObservableObject {
         self.hostedRoomId = existingRoom.count >= 6 ? existingRoom : Self.generateHostedToken(length: 8)
         let existingSecret = str(disk?.hostedRoomSecret, "peril.hostedRoomSecret", "")
         self.hostedRoomSecret = existingSecret.count >= 16 ? existingSecret : Self.generateHostedToken(length: 32)
+        self.mcpServerEnabled = flag(disk?.mcpServerEnabled, "peril.mcpServerEnabled", false)
+        let existingMCPToken = str(disk?.mcpAuthToken, "peril.mcpAuthToken", "")
+        self.mcpAuthToken = existingMCPToken.count >= 16 ? existingMCPToken : Self.generateHostedToken(length: 32)
 
         self.isBootstrapping = false
         syncChatGPTTokenManager()
@@ -450,7 +459,9 @@ public final class SettingsStore: ObservableObject {
             hostedJoinEnabled: hostedJoinEnabled,
             hostedRelayBaseURL: hostedRelayBaseURL,
             hostedRoomId: hostedRoomId,
-            hostedRoomSecret: hostedRoomSecret
+            hostedRoomSecret: hostedRoomSecret,
+            mcpServerEnabled: mcpServerEnabled,
+            mcpAuthToken: mcpAuthToken
         )
 
         let encoder = JSONEncoder()
@@ -917,7 +928,13 @@ public final class SettingsStore: ObservableObject {
         return nil
     }
 
-    public var appSupportDirectory: URL { Self.defaultAppSupportDirectory() }
+    public var appSupportDirectory: URL {
+        if let override = appSupportDirectoryOverride {
+            try? FileManager.default.createDirectory(at: override, withIntermediateDirectories: true)
+            return override
+        }
+        return Self.defaultAppSupportDirectory()
+    }
 
     public var settingsFileURL: URL { Self.defaultSettingsFileURL() }
 
@@ -948,6 +965,32 @@ public final class SettingsStore: ObservableObject {
     public func rotateHostedRoom() {
         hostedRoomId = Self.generateHostedToken(length: 8)
         hostedRoomSecret = Self.generateHostedToken(length: 32)
+    }
+
+    public func rotateMCPToken() {
+        mcpAuthToken = Self.generateHostedToken(length: 32)
+    }
+
+    public func mcpEndpointURL(activeHTTPPort: Int? = nil) -> String {
+        let port = activeHTTPPort ?? httpPort
+        return "http://127.0.0.1:\(port)/mcp"
+    }
+
+    public func mcpClientConfigJSON(activeHTTPPort: Int? = nil) -> String {
+        let url = mcpEndpointURL(activeHTTPPort: activeHTTPPort)
+        return """
+        {
+          "mcpServers": {
+            "peril": {
+              "type": "http",
+              "url": "\(url)",
+              "headers": {
+                "Authorization": "Bearer \(mcpAuthToken)"
+              }
+            }
+          }
+        }
+        """
     }
 
     public static func generateHostedToken(length: Int) -> String {

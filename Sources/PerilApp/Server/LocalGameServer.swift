@@ -73,6 +73,7 @@ public final class LocalGameServer: ObservableObject {
     }
 
     private let connectionStore = ConnectionStore()
+    public let mcpHandler: MCPServerHandler
 
     public init(
         engine: GameEngine,
@@ -86,6 +87,12 @@ public final class LocalGameServer: ObservableObject {
         self.boardStore = boardStore
         self.tvManager = tvManager
         self.audioOutput = audioOutput
+        self.mcpHandler = MCPServerHandler(
+            engine: engine,
+            settings: settings,
+            boardStore: boardStore,
+            tvManager: tvManager
+        )
 
         engine.onBroadcastState = { [weak self] snapshot, sfx, audioURL in
             self?.broadcastSnapshot(snapshot, sfx: sfx, audioURL: audioURL)
@@ -353,6 +360,18 @@ public final class LocalGameServer: ObservableObject {
         }
         if path == "/health" {
             conn.sendHTTPResponse(contentType: "application/json", body: Data("{\"ok\":true,\"app\":\"Peril\"}".utf8))
+            return
+        }
+        if path == "/mcp" || path == "/mcp/" {
+            Task { @MainActor in
+                let response = await self.mcpHandler.handleHTTPRequest(req)
+                conn.sendHTTPResponse(
+                    status: response.status,
+                    contentType: response.contentType,
+                    body: response.body,
+                    extraHeaders: response.extraHeaders
+                )
+            }
             return
         }
         if path == "/icon.png" || path == "/apple-touch-icon.png" || path == "/favicon.ico" {

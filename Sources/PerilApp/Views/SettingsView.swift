@@ -33,6 +33,7 @@ public struct SettingsView: View {
     @State private var customCuePresence: [SoundCue: Bool] = [:]
     @State private var audioCacheStats: AudioCacheStats = AudioCacheStats(clipCount: 0, totalBytes: 0)
     @State private var genCacheStats: GenerativeCacheStats = GenerativeCacheStats(judgeEntries: 0, cluePolishEntries: 0, totalBytes: 0)
+    @State private var mcpCopyFeedback: String? = nil
 
     private let elevenLabs = ElevenLabsService()
     private let studioAudioGen = StudioAudioGenerator()
@@ -1242,6 +1243,57 @@ public struct SettingsView: View {
                 }
             }
 
+            Section("Local MCP Server (AI Agent Control)") {
+                Toggle("Enable Local MCP Server (localhost only)", isOn: $settings.mcpServerEnabled)
+                LabeledContent("Streamable HTTP Endpoint", value: settings.mcpEndpointURL(activeHTTPPort: server.activeHTTPPort))
+                LabeledContent("Auth Token") {
+                    HStack(spacing: 6) {
+                        Text("\(settings.mcpAuthToken.prefix(6))••••••••\(settings.mcpAuthToken.suffix(4))")
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                        Button("Copy Token") {
+                            copyToClipboard(settings.mcpAuthToken, label: "Copied MCP bearer token.")
+                        }
+                        .controlSize(.small)
+                        Button("Rotate") {
+                            settings.rotateMCPToken()
+                            mcpCopyFeedback = "Rotated MCP bearer token."
+                        }
+                        .controlSize(.small)
+                    }
+                }
+                HStack(spacing: 8) {
+                    Button {
+                        copyToClipboard(
+                            settings.mcpClientConfigJSON(activeHTTPPort: server.activeHTTPPort),
+                            label: "Copied MCP JSON config for Antigravity / Cursor / Claude / Codex."
+                        )
+                    } label: {
+                        Label("Copy MCP Config JSON", systemImage: "doc.on.doc")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+
+                    Button {
+                        let cmd = "claude mcp add --transport http peril \(settings.mcpEndpointURL(activeHTTPPort: server.activeHTTPPort)) --header \"Authorization: Bearer \(settings.mcpAuthToken)\""
+                        copyToClipboard(cmd, label: "Copied 'claude mcp add' command.")
+                    } label: {
+                        Label("Copy Claude Code CLI", systemImage: "terminal")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                if let feedback = mcpCopyFeedback {
+                    Text(feedback)
+                        .font(.caption2.bold())
+                        .foregroundStyle(.green)
+                }
+                Text("Strictly restricted to localhost (127.0.0.1 / ::1) with bearer token auth. Lets AI agents design 61-clue boards, edit clues, tune host personas & rules, speak custom host lines, and control live games. API keys and OAuth tokens are never exposed.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             Section("Casting Guide") {
                 Text("• Apple TV (AirPlay): Connect your Apple TV in macOS Control Center → Screen Mirroring → Use as Separate Display (or System Settings → Displays → +). Then click Launch TV → Full-Screen on your Apple TV, and pick your Apple TV in the top-bar Audio menu.")
                     .font(.caption)
@@ -1263,6 +1315,13 @@ public struct SettingsView: View {
     }
 
     // MARK: - Actions
+
+    private func copyToClipboard(_ value: String, label: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(value, forType: .string)
+        mcpCopyFeedback = label
+    }
 
     private func fetchElevenLabsVoices() {
         voiceStatus = "Loading voices..."
