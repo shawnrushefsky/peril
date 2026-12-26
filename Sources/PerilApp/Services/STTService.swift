@@ -68,6 +68,9 @@ public final class STTService: Sendable {
         hintPhrases: [String] = [],
         config: STTConfig
     ) async throws -> String {
+        if Self.isPureDigitalSilenceWAV(audioData) {
+            return ""
+        }
         let resolved = resolveProvider(config: config)
         do {
             switch resolved {
@@ -284,6 +287,10 @@ public final class STTService: Sendable {
         let currentStatus = SFSpeechRecognizer.authorizationStatus()
         let authStatus: SFSpeechRecognizerAuthorizationStatus
         if currentStatus == .notDetermined {
+            // Never hang headless test runners (e.g. GitHub Actions macOS VMs) waiting for a TCC modal dialog.
+            if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+                throw STTError.failed("Apple Speech recognition not authorized in headless test runner.")
+            }
             authStatus = await withCheckedContinuation { cont in
                 SFSpeechRecognizer.requestAuthorization { status in
                     cont.resume(returning: status)
@@ -315,23 +322,73 @@ public final class STTService: Sendable {
         }
 
         return try await withCheckedThrowingContinuation { cont in
+            let lock = NSLock()
             var resumed = false
-            recognizer.recognitionTask(with: request) { result, error in
+            var task: SFSpeechRecognitionTask?
+            func finish(_ result: Result<String, Error>) {
+                lock.lock()
+                defer { lock.unlock() }
                 guard !resumed else { return }
+                resumed = true
+                task?.cancel()
+                cont.resume(with: result)
+            }
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 10.0) {
+                finish(.failure(STTError.failed("Apple Speech recognition timed out.")))
+            }
+            task = recognizer.recognitionTask(with: request) { result, error in
                 if let error = error {
-                    resumed = true
-                    cont.resume(throwing: STTError.failed(error.localizedDescription))
+                    finish(.failure(STTError.failed(error.localizedDescription)))
                 } else if let result = result, result.isFinal {
-                    resumed = true
                     let candidates = result.transcriptions.prefix(6).map {
                         $0.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
                     }
                     let chosen = Self.pickBestCandidate(candidates, hintPhrases: cleanedHints)
                         ?? result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
-                    cont.resume(returning: chosen)
+                    finish(.success(chosen))
                 }
             }
         }
+    }
+
+    /// Returns true only when `data` is a standard uncompressed 16-bit PCM RIFF/WAVE clip whose
+    /// sample payload is literally pure digital silence (e.g. a muted mic or zero-filled test buffer),
+    /// letting us skip wasted STT round-trips and prevent recognizer hangs on empty captures.
+    public static func isPureDigitalSilenceWAV(_ data: Data) -> Bool {
+        guard data.count >= 44 else { return false }
+        let bytes = [UInt8](data.prefix(44))
+        // Check "RIFF" ... "WAVE" and PCM format (audioFormat == 1, bitsPerSample == 16)
+        guard bytes[0] == 0x52, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x46,
+              bytes[8] == 0x57, bytes[9] == 0x41, bytes[10] == 0x56, bytes[11] == 0x45 else {
+            return false
+        }
+        let audioFormat = UInt16(bytes[20]) | (UInt16(bytes[21]) << 8)
+        let bitsPerSample = UInt16(bytes[34]) | (UInt16(bytes[35]) << 8)
+        guard audioFormat == 1, bitsPerSample == 16 else { return false }
+        // Locate "data" chunk safely (usually right at offset 36)
+        var offset = 12
+        while offset + 8 <= data.count {
+            let id0 = data[offset], id1 = data[offset + 1], id2 = data[offset + 2], id3 = data[offset + 3]
+            let chunkSize = Int(UInt32(data[offset + 4]) | (UInt32(data[offset + 5]) << 8) | (UInt32(data[offset + 6]) << 16) | (UInt32(data[offset + 7]) << 24))
+            offset += 8
+            if id0 == 0x64 && id1 == 0x61 && id2 == 0x74 && id3 == 0x61 { // "data"
+                let end = min(data.count, offset + max(0, chunkSize))
+                guard end > offset else { return true }
+                var idx = offset
+                while idx + 1 < end {
+                    let lo = UInt16(data[idx])
+                    let hi = UInt16(data[idx + 1])
+                    let sample = Int16(bitPattern: lo | (hi << 8))
+                    if sample > 2 || sample < -2 {
+                        return false
+                    }
+                    idx += 2
+                }
+                return true
+            }
+            offset += chunkSize + (chunkSize & 1)
+        }
+        return false
     }
 
     /// Selects the highest-ranked acoustic hypothesis that matches an expected proper-noun hint
