@@ -2268,6 +2268,29 @@ final class PerilEngineTests: XCTestCase {
         // Shared ambiguous keyword ("holiday 2000" matches both HOLIDAY categories) must NOT guess blindly
         let m8 = parser.parseClueLocally(transcript: "holiday 2000", categories: holidayCats, lastCategoryIndex: nil)
         XCTAssertNil(m8)
+
+        // STT compound/phonetic slips like "primetime" or "prime time" for "RHYME TIME",
+        // and split compounds like "sound track" for "HOLIDAY PREP SOUNDTRACK"
+        let rhymeCats = [
+            makeDoubleCat("RHYME TIME"),
+            makeDoubleCat("WORLD CAPITALS"),
+            makeDoubleCat("HOLIDAY PREP SOUNDTRACK")
+        ]
+        let m9 = parser.parseClueLocally(transcript: "primetime 400", categories: rhymeCats, lastCategoryIndex: nil)
+        XCTAssertEqual(m9?.categoryIndex, 0)
+        XCTAssertEqual(m9?.clueIndex, 0)
+
+        let m10 = parser.parseClueLocally(transcript: "let's do primetime for 1200", categories: rhymeCats, lastCategoryIndex: nil)
+        XCTAssertEqual(m10?.categoryIndex, 0)
+        XCTAssertEqual(m10?.clueIndex, 2)
+
+        let m11 = parser.parseClueLocally(transcript: "prime time for 800", categories: rhymeCats, lastCategoryIndex: nil)
+        XCTAssertEqual(m11?.categoryIndex, 0)
+        XCTAssertEqual(m11?.clueIndex, 1)
+
+        let m12 = parser.parseClueLocally(transcript: "sound track 2000", categories: rhymeCats, lastCategoryIndex: nil)
+        XCTAssertEqual(m12?.categoryIndex, 2)
+        XCTAssertEqual(m12?.clueIndex, 4)
     }
 
     func testKokoroSpeechNormalizerFormatsDollarsYearsOrdinalsAndCaps() {

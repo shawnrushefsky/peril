@@ -1464,7 +1464,8 @@ public final class GameEngine: ObservableObject {
         let lastCat = lastCategoryIndex
         let sttCfg = currentSTTConfig()
         let llmCfg = currentLLMConfig()
-        let hints = categoriesSnapshot.map(\.title) + [
+        let titleCaseHints = categoriesSnapshot.map { $0.title.capitalized }
+        let hints = titleCaseHints + categoriesSnapshot.map(\.title) + [
             "200", "400", "600", "800", "1000", "1200", "1600", "2000",
             "two hundred", "four hundred", "six hundred", "eight hundred",
             "one thousand", "twelve hundred", "sixteen hundred", "two thousand",

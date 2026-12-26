@@ -86,14 +86,81 @@ public final class VoiceCommandParser: Sendable {
             let spokenContentWords = allSpokenWords.filter { !fillerStopwords.contains($0) }
             let effectiveSpoken = spokenContentWords.isEmpty ? allSpokenWords : spokenContentWords
 
+            func phoneticKey(_ raw: String) -> String {
+                var s = raw.lowercased()
+                if s.isEmpty { return "" }
+                // Common English silent/homophone consonant & vowel equivalences
+                if s.hasPrefix("kn") { s = "n" + s.dropFirst(2) }
+                if s.hasPrefix("wr") { s = "r" + s.dropFirst(2) }
+                if s.hasPrefix("ps") { s = "s" + s.dropFirst(2) }
+                s = s.replacingOccurrences(of: "rh", with: "r")
+                s = s.replacingOccurrences(of: "ph", with: "f")
+                s = s.replacingOccurrences(of: "wh", with: "w")
+                s = s.replacingOccurrences(of: "ck", with: "k")
+                s = s.replacingOccurrences(of: "qu", with: "kw")
+                // Soft c -> s, hard c -> k
+                var cOut = ""
+                let chars = Array(s)
+                for i in chars.indices {
+                    let ch = chars[i]
+                    if ch == "c" {
+                        let next = (i + 1 < chars.count) ? chars[i + 1] : " "
+                        cOut.append("eiy".contains(next) ? "s" : "k")
+                    } else if ch == "y" && i > 0 {
+                        cOut.append("i")
+                    } else {
+                        cOut.append(ch)
+                    }
+                }
+                // Collapse repeated adjacent letters (e.g. "tt" -> "t", "ll" -> "l")
+                var collapsed = ""
+                for ch in cOut {
+                    if collapsed.last != ch { collapsed.append(ch) }
+                }
+                return collapsed
+            }
+
             func wordMatchScore(_ a: String, _ b: String) -> Double {
                 if a == b { return 1.0 }
                 if min(a.count, b.count) >= 4 && (a.hasPrefix(b) || b.hasPrefix(a)) {
                     return 0.90
                 }
-                let sim = JudgeService.normalizedSimilarity(a, b)
-                return sim >= 0.78 ? sim : 0.0
+                let rawSim = JudgeService.normalizedSimilarity(a, b)
+                if rawSim >= 0.78 { return rawSim }
+                let pa = phoneticKey(a)
+                let pb = phoneticKey(b)
+                if min(pa.count, pb.count) >= 3 {
+                    if pa == pb { return 0.94 }
+                    let pSim = JudgeService.normalizedSimilarity(pa, pb)
+                    if pSim >= 0.78 { return pSim * 0.96 }
+                }
+                return 0.0
             }
+
+            func compoundMatchScore(_ a: String, _ b: String) -> Double {
+                // No prefix matching here — a single word ("holiday") must NOT match a two-word pair ("holidaymovies")!
+                if a == b { return 1.0 }
+                let rawSim = JudgeService.normalizedSimilarity(a, b)
+                if rawSim >= 0.78 { return rawSim }
+                let pa = phoneticKey(a)
+                let pb = phoneticKey(b)
+                if min(pa.count, pb.count) >= 5 {
+                    if pa == pb { return 0.94 }
+                    let pSim = JudgeService.normalizedSimilarity(pa, pb)
+                    if pSim >= 0.78 { return pSim * 0.96 }
+                }
+                return 0.0
+            }
+
+            // Build adjacent spoken bigrams so STT splitting a 1-word title (e.g. "sound track" -> "SOUNDTRACK") still matches
+            var spokenBigrams: [String] = []
+            if allSpokenWords.count >= 2 {
+                for i in 0..<(allSpokenWords.count - 1) {
+                    spokenBigrams.append(allSpokenWords[i] + allSpokenWords[i + 1])
+                }
+            }
+            let joinedSpoken = allSpokenWords.joined()
+            let joinedSpokenPhonetic = phoneticKey(joinedSpoken)
 
             for (idx, cat) in categories.enumerated() {
                 guard cat.clues.contains(where: { !$0.isUsed }) else { continue }
@@ -107,34 +174,72 @@ public final class VoiceCommandParser: Sendable {
                     titleCoverage = 1.0
                 } else {
                     let titleWords = normTitle.split(separator: " ").map(String.init)
-                    var matchedTitleWords = 0.0
-                    for tw in titleWords {
-                        if let best = allSpokenWords.map({ wordMatchScore(tw, $0) }).max(), best > 0 {
-                            matchedTitleWords += best
+                    var titleWordBest = Array(repeating: 0.0, count: titleWords.count)
+                    for (tIdx, tw) in titleWords.enumerated() {
+                        let singleBest = allSpokenWords.map { wordMatchScore(tw, $0) }.max() ?? 0.0
+                        let bigramBest = spokenBigrams.map { compoundMatchScore(tw, $0) }.max() ?? 0.0
+                        titleWordBest[tIdx] = max(singleBest, bigramBest)
+                    }
+
+                    // Also match spoken compounds against adjacent title word pairs (e.g. "primetime" -> "rhyme" + "time")
+                    var titlePairs: [String] = []
+                    if titleWords.count >= 2 {
+                        for i in 0..<(titleWords.count - 1) {
+                            let pair = titleWords[i] + titleWords[i + 1]
+                            titlePairs.append(pair)
+                            if let best = allSpokenWords.map({ compoundMatchScore(pair, $0) }).max(), best >= 0.78 {
+                                titleWordBest[i] = max(titleWordBest[i], best)
+                                titleWordBest[i + 1] = max(titleWordBest[i + 1], best)
+                            }
                         }
                     }
+
                     if !titleWords.isEmpty {
-                        titleCoverage = matchedTitleWords / Double(titleWords.count)
+                        titleCoverage = titleWordBest.reduce(0, +) / Double(titleWords.count)
                         score = titleCoverage
                     }
                     let wholeSim = JudgeService.normalizedSimilarity(strippedForCat, normTitle)
                     score = max(score, wholeSim)
 
+                    // Space-stripped & phonetic whole-title similarity (e.g. "primetime" <-> "rhymetime" -> 0.89!)
+                    let joinedTitle = titleWords.joined()
+                    if joinedSpoken.count >= 4 && joinedTitle.count >= 4 {
+                        let rawJoinedSim = JudgeService.normalizedSimilarity(joinedSpoken, joinedTitle)
+                        let phonJoinedSim = JudgeService.normalizedSimilarity(joinedSpokenPhonetic, phoneticKey(joinedTitle))
+                        let bestJoined = max(rawJoinedSim, phonJoinedSim * 0.96)
+                        if bestJoined >= 0.76 {
+                            score = max(score, bestJoined)
+                            titleCoverage = max(titleCoverage, bestJoined)
+                        }
+                    }
+
                     // Spoken-keyword precision boost: lets contestants use authentic Jeopardy shorthand
-                    // like "soundtrack 2000" for "HOLIDAY PREP SOUNDTRACK" when their spoken keyword(s)
-                    // cleanly match this category!
+                    // like "soundtrack 2000" or "sound track 2000" for "HOLIDAY PREP SOUNDTRACK"
+                    // or "primetime 400" for "RHYME TIME"!
                     if !effectiveSpoken.isEmpty && !titleWords.isEmpty {
-                        var matchedSpokenSum = 0.0
+                        var spokenBest = Array(repeating: 0.0, count: effectiveSpoken.count)
                         var substantiveHits = 0
-                        for sw in effectiveSpoken {
-                            if let best = titleWords.map({ wordMatchScore($0, sw) }).max(), best > 0 {
-                                matchedSpokenSum += best
-                                if sw.count >= 4 || (sw.count == 3 && best == 1.0) {
-                                    substantiveHits += 1
+                        for (sIdx, sw) in effectiveSpoken.enumerated() {
+                            let singleBest = titleWords.map { wordMatchScore($0, sw) }.max() ?? 0.0
+                            let pairBest = titlePairs.map { compoundMatchScore($0, sw) }.max() ?? 0.0
+                            spokenBest[sIdx] = max(singleBest, pairBest)
+                        }
+                        if effectiveSpoken.count >= 2 {
+                            for i in 0..<(effectiveSpoken.count - 1) {
+                                let merged = effectiveSpoken[i] + effectiveSpoken[i + 1]
+                                if let best = titleWords.map({ compoundMatchScore($0, merged) }).max(), best >= 0.80 {
+                                    spokenBest[i] = max(spokenBest[i], best)
+                                    spokenBest[i + 1] = max(spokenBest[i + 1], best)
                                 }
                             }
                         }
-                        let spokenPrecision = matchedSpokenSum / Double(effectiveSpoken.count)
+                        for (sIdx, sw) in effectiveSpoken.enumerated() {
+                            let best = spokenBest[sIdx]
+                            if best > 0 && (sw.count >= 4 || (sw.count == 3 && best == 1.0)) {
+                                substantiveHits += 1
+                            }
+                        }
+                        let spokenPrecision = spokenBest.reduce(0, +) / Double(effectiveSpoken.count)
                         if spokenPrecision >= 0.75 && substantiveHits >= 1 {
                             let keywordScore = 0.62 + 0.28 * titleCoverage
                             score = max(score, keywordScore)
@@ -248,7 +353,7 @@ public final class VoiceCommandParser: Sendable {
         let lastCatNote = lastCategoryIndex.map { "Last played categoryIndex was \($0) (\"\(categories[$0].title)\")." } ?? ""
         let systemPrompt = """
         Map a trivia contestant's spoken board pick to an available (unused) tile on the board.
-        Correct obvious speech-to-text number homophones (e.g. "for sex" or "sex hundred" -> $600, "for ate" -> $800, "for fore" -> $400, "for to" -> $200).
+        Correct obvious speech-to-text number homophones (e.g. "for sex" or "sex hundred" -> $600, "for ate" -> $800, "for fore" -> $400, "for to" -> $200) and phonetic/compound category slips (e.g. "primetime" or "prime time" -> "RHYME TIME", "sound track" -> "SOUNDTRACK").
         Return ONLY valid JSON: {"categoryIndex": <int or null>, "clueIndex": <int or null>}.
         Only choose from the available unused tiles listed. If unclear or unavailable, return nulls.
         """
