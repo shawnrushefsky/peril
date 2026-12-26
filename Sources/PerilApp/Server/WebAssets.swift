@@ -3982,8 +3982,11 @@ public enum WebAssets {
             const playersHTML = (state.players || []).map(p => {
               const isSel = state.selectingPlayerId === p.id;
               const totStr = t ? ` • Tot ${money(tournamentCum(p))}` : '';
+              const speedLabels = { casual: 'RELAXED', club: 'BALANCED', champion: 'QUICK' };
+              const aiModelTag = p.aiLLMModel ? p.aiLLMModel.split('/').pop() : 'AI';
+              const aiSpeedTag = speedLabels[(p.aiDifficulty || 'club')] || 'BALANCED';
               const aiBadge = p.isAI
-                ? `<span style="margin-left:6px;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:900;background:rgba(0,210,255,0.2);color:#7CE8FF;border:1px solid rgba(0,210,255,0.45);">AI · ${esc((p.aiDifficulty || 'club').toUpperCase())}</span>`
+                ? `<span style="margin-left:6px;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:900;background:rgba(0,210,255,0.2);color:#7CE8FF;border:1px solid rgba(0,210,255,0.45);">${esc(aiModelTag)} · ${aiSpeedTag}</span>`
                 : '';
               return `
                 <div class="p-row" style="border-left:5px solid ${esc(p.colorHex || '#FFCC00')};">
@@ -4003,11 +4006,11 @@ public enum WebAssets {
             }).join('') || `<div class="subtle">No players joined yet.</div>`;
             const addAIHTML = `
               <div style="margin-top:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.12);">
-                <div class="subtle" style="margin-bottom:6px;">Solo Mode — Add AI Opponents</div>
+                <div class="subtle" style="margin-bottom:6px;">Solo Mode — Add AI Opponents (Buzzer Speed)</div>
                 <div style="display:flex;flex-wrap:wrap;gap:6px;">
-                  <button class="mini-btn" data-add-ai="casual">+ Casual</button>
-                  <button class="mini-btn" data-add-ai="club">+ Club</button>
-                  <button class="mini-btn" data-add-ai="champion">+ Champ</button>
+                  <button class="mini-btn" data-add-ai="casual">+ Relaxed</button>
+                  <button class="mini-btn" data-add-ai="club">+ Balanced</button>
+                  <button class="mini-btn" data-add-ai="champion">+ Quick</button>
                   <button class="mini-btn active" data-fill-ai="club">Fill to 3</button>
                 </div>
               </div>

@@ -282,6 +282,8 @@ public struct GameBoard: Identifiable, Codable, Sendable, Equatable {
 
 // MARK: - Player Models
 
+/// Controls only an AI contestant's human-like buzzer reflex window — never artificially
+/// limits or handicaps the AI model's trivia knowledge.
 public enum AIPlayerDifficulty: String, Codable, CaseIterable, Identifiable, Sendable {
     case casual
     case club
@@ -291,30 +293,30 @@ public enum AIPlayerDifficulty: String, Codable, CaseIterable, Identifiable, Sen
 
     public var displayName: String {
         switch self {
-        case .casual: return "Casual"
-        case .club: return "Club Pro"
-        case .champion: return "Champion"
+        case .casual: return "Relaxed Buzzer"
+        case .club: return "Balanced Buzzer"
+        case .champion: return "Quick Draw"
         }
     }
 
     public var shortBadge: String {
         switch self {
-        case .casual: return "AI · Casual"
-        case .club: return "AI · Club"
-        case .champion: return "AI · Champ"
+        case .casual: return "Relaxed"
+        case .club: return "Balanced"
+        case .champion: return "Quick"
         }
     }
 
-    /// Base probability of knowing a middle-row ($600 / $1200) clue.
+    /// Fallback accuracy used ONLY when zero local/cloud LLMs are configured at all.
     public var baseKnowledgeRate: Double {
         switch self {
-        case .casual: return 0.48
+        case .casual: return 0.50
         case .club: return 0.68
-        case .champion: return 0.85
+        case .champion: return 0.84
         }
     }
 
-    /// Probability of buzzing in with a plausible wrong guess when unsure.
+    /// Fallback bluff rate used ONLY when zero local/cloud LLMs are configured at all.
     public var bluffBuzzRate: Double {
         switch self {
         case .casual: return 0.16
@@ -324,11 +326,12 @@ public enum AIPlayerDifficulty: String, Codable, CaseIterable, Identifiable, Sen
     }
 
     /// Human-like buzzer reaction window (milliseconds) after buzzers open.
+    /// Higher model confidence shifts toward the faster end of the range.
     public var reactionRangeMs: ClosedRange<Int> {
         switch self {
-        case .casual: return 1350...3100
-        case .club: return 800...2050
-        case .champion: return 420...1280
+        case .casual: return 1250...2850
+        case .club: return 650...1650
+        case .champion: return 280...920
         }
     }
 }
@@ -366,6 +369,17 @@ public struct Player: Identifiable, Codable, Sendable, Equatable {
     public var stats: PlayerStats
     public var isAI: Bool
     public var aiDifficulty: AIPlayerDifficulty?
+    public var aiLLMProvider: LLMProviderKind?
+    public var aiLLMModel: String?
+
+    public var aiModelShortLabel: String? {
+        guard isAI else { return nil }
+        let trimmed = aiLLMModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmed.isEmpty {
+            return trimmed.split(separator: "/").last.map(String.init) ?? trimmed
+        }
+        return aiLLMProvider?.shortLabel
+    }
 
     public var effectiveSpokenName: String {
         let trimmed = spokenName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -677,7 +691,9 @@ public struct Player: Identifiable, Codable, Sendable, Equatable {
         usedSingleRoundPhrasingWarning: Bool = false,
         stats: PlayerStats = PlayerStats(),
         isAI: Bool = false,
-        aiDifficulty: AIPlayerDifficulty? = nil
+        aiDifficulty: AIPlayerDifficulty? = nil,
+        aiLLMProvider: LLMProviderKind? = nil,
+        aiLLMModel: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -693,11 +709,15 @@ public struct Player: Identifiable, Codable, Sendable, Equatable {
         self.stats = stats
         self.isAI = isAI
         self.aiDifficulty = isAI ? (aiDifficulty ?? .club) : nil
+        self.aiLLMProvider = isAI ? aiLLMProvider : nil
+        let cleanModel = aiLLMModel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.aiLLMModel = (isAI && cleanModel?.isEmpty == false) ? cleanModel : nil
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, spokenName, occupation, colorHex, score, isConnected,
-             signatureDataURL, usedSingleRoundPhrasingWarning, stats, isAI, aiDifficulty
+             signatureDataURL, usedSingleRoundPhrasingWarning, stats, isAI, aiDifficulty,
+             aiLLMProvider, aiLLMModel
     }
 
     public init(from decoder: Decoder) throws {
@@ -715,6 +735,9 @@ public struct Player: Identifiable, Codable, Sendable, Equatable {
         let aiFlag = try c.decodeIfPresent(Bool.self, forKey: .isAI) ?? false
         self.isAI = aiFlag
         self.aiDifficulty = aiFlag ? (try c.decodeIfPresent(AIPlayerDifficulty.self, forKey: .aiDifficulty) ?? .club) : nil
+        self.aiLLMProvider = aiFlag ? (try c.decodeIfPresent(LLMProviderKind.self, forKey: .aiLLMProvider)) : nil
+        let decodedModel = aiFlag ? (try c.decodeIfPresent(String.self, forKey: .aiLLMModel)) : nil
+        self.aiLLMModel = (decodedModel?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? decodedModel : nil
     }
 
     /// Replaces whole-word occurrences of any player's display name with their phonetic `spokenName`

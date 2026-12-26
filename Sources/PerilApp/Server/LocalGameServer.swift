@@ -596,7 +596,14 @@ public final class LocalGameServer: ObservableObject {
                     }
                 case "add_ai_player":
                     let diff = AIPlayerDifficulty(rawValue: (msg.difficulty ?? "club").lowercased()) ?? .club
-                    _ = self.engine.addAIPlayer(difficulty: diff, name: msg.name, occupation: msg.occupation)
+                    let aiProv = msg.aiProvider.flatMap { LLMProviderKind(rawValue: $0) }
+                    _ = self.engine.addAIPlayer(
+                        difficulty: diff,
+                        name: msg.name,
+                        occupation: msg.occupation,
+                        llmProvider: aiProv,
+                        llmModel: msg.aiModel
+                    )
                 case "fill_ai_players":
                     let diff = AIPlayerDifficulty(rawValue: (msg.difficulty ?? "club").lowercased()) ?? .club
                     _ = self.engine.fillWithAIPlayers(targetCount: 3, difficulty: diff)

@@ -2973,6 +2973,11 @@ final class PerilEngineTests: XCTestCase {
         settings.soundEffectsEnabled = false
         settings.llmProvider = .gemini
         settings.geminiAPIKey = ""
+        settings.openAIAPIKey = ""
+        settings.chatGPTOAuthSession = nil
+        settings.anthropicAPIKey = ""
+        settings.customLLMAPIKey = ""
+        settings.useBasetenCLI = false
 
         let board = GameBoard(
             title: "Solo AI Test Board",
@@ -3123,5 +3128,91 @@ final class PerilEngineTests: XCTestCase {
         for s in sysVoices {
             XCTAssertNotEqual(s.lowercased(), hostSysName)
         }
+    }
+
+    @MainActor
+    func testAIContestantUsesRealModelWithoutAnswerPeekingAndFairBuzzerTiming() async throws {
+        // 1. Fair buzzer reaction windows stay human-beatable and honor speed tiers
+        let quickHigh = GameEngine.computeFairAIBuzzerDelayMs(speed: .champion, confidence: 0.95, isRebound: false, maxWindowMs: 5000)
+        let relaxedLow = GameEngine.computeFairAIBuzzerDelayMs(speed: .casual, confidence: 0.30, isRebound: false, maxWindowMs: 5000)
+        XCTAssertGreaterThanOrEqual(quickHigh, 280)
+        XCTAssertLessThanOrEqual(quickHigh, 920)
+        XCTAssertGreaterThanOrEqual(relaxedLow, 1250)
+        XCTAssertLessThan(quickHigh, relaxedLow)
+
+        // 2. Real LLM AI contestants never receive clue.answer and each uses its own assigned model
+        let settings = SettingsStore(persistToDisk: false)
+        settings.hostVoiceEnabled = false
+        settings.soundEffectsEnabled = false
+        settings.llmProvider = .ollama
+        settings.ollamaBaseURL = "http://127.0.0.1:11434"
+        settings.ollamaModel = "qwen4:35b-a3b"
+        settings.anthropicAPIKey = "sk-ant-test"
+        settings.anthropicModel = "claude-sonnet-5-6"
+
+        let options = settings.availableAIModelOptions()
+        XCTAssertTrue(options.contains(where: { $0.provider == .ollama && $0.model == "qwen4:35b-a3b" }))
+        XCTAssertTrue(options.contains(where: { $0.provider == .anthropic && $0.model == "claude-sonnet-5-6" }))
+
+        let seenPromptsLock = NSLock()
+        var capturedModels: [String] = []
+        var leakedAnswer = false
+
+        let mockAIService = AIContestantService { systemPrompt, userPrompt, config, _, _ in
+            seenPromptsLock.lock()
+            capturedModels.append(config.model)
+            if systemPrompt.localizedCaseInsensitiveContains("Reykjavik") || userPrompt.localizedCaseInsensitiveContains("Reykjavik") {
+                leakedAnswer = true
+            }
+            seenPromptsLock.unlock()
+
+            // Model A (claude) passes; Model B (qwen4) knows it and buzzes!
+            if config.provider == .anthropic {
+                return #"{"will_buzz": false, "confidence": 0.15, "response": ""}"#
+            } else {
+                return #"{"will_buzz": true, "confidence": 0.92, "response": "What is Reykjavik?"}"#
+            }
+        }
+
+        let board = GameBoard(
+            title: "Real LLM Showdown",
+            description: "Tests uncrippled LLM play with zero answer peeking",
+            singleRound: [
+                TriviaCategory(title: "CAPITALS", clues: [
+                    Clue(value: 200, prompt: "This world's northernmost capital of a sovereign state sits in Iceland.", answer: "Reykjavik"),
+                    Clue(value: 400, prompt: "Capital of Japan.", answer: "Tokyo")
+                ])
+            ],
+            doubleRound: [TriviaCategory(title: "DOUBLE", clues: [Clue(value: 400, prompt: "H2O", answer: "Water")])],
+            finalClue: FinalClue(category: "FINAL", prompt: "2+2", answer: "4")
+        )
+
+        let engine = GameEngine(settings: settings, initialBoard: board, aiContestantService: mockAIService)
+        engine.aiTimingScale = 0.02
+
+        let human = try engine.registerOrReconnectPlayer(existingId: nil, name: "Shawn", colorHex: "#F5B700", signatureDataURL: nil).get()
+        let ai1 = try engine.addAIPlayer(difficulty: .club, llmProvider: .ollama, llmModel: "qwen4:35b-a3b").get()
+        let ai2 = try engine.addAIPlayer(difficulty: .champion, llmProvider: .anthropic, llmModel: "claude-sonnet-5-6").get()
+        XCTAssertEqual(ai1.aiModelShortLabel, "qwen4:35b-a3b")
+        XCTAssertEqual(ai2.aiModelShortLabel, "claude-sonnet-5-6")
+
+        engine.startGame()
+        engine.skipRoundIntro()
+        engine.selectClue(categoryIndex: 0, clueIndex: 0, byPlayerId: human.id)
+
+        // Wait for pre-thinking -> buzzers open -> qwen4 buzzes & scores while claude passed
+        var qwenScored = false
+        for _ in 0..<40 {
+            try await Task.sleep(for: .milliseconds(50))
+            if (engine.player(id: ai1.id)?.score ?? 0) == 200 {
+                qwenScored = true
+                break
+            }
+        }
+        XCTAssertTrue(qwenScored, "Qwen AI should buzz in and score using its real model output")
+        XCTAssertEqual(engine.player(id: ai2.id)?.score, 0, "Claude AI passed (will_buzz=false) and should not buzz")
+        XCTAssertFalse(leakedAnswer, "AI contestant prompt must NEVER contain the secret answer")
+        XCTAssertTrue(capturedModels.contains("qwen4:35b-a3b"))
+        XCTAssertTrue(capturedModels.contains("claude-sonnet-5-6"))
     }
 }

@@ -49,6 +49,7 @@ public final class GameEngine: ObservableObject {
     public let judgeService: JudgeService
     public let sttService: STTService
     public let voiceCommandParser: VoiceCommandParser
+    public let aiContestantService: AIContestantService
 
     /// Broadcast hook wired by LocalGameServer to push live state & SFX to all WebSocket clients.
     public var onBroadcastState: ((PublicGameSnapshot, String?, String?) -> Void)?
@@ -64,10 +65,11 @@ public final class GameEngine: ObservableObject {
     private var preShowWarmUpTask: Task<Void, Never>?
     private var aiActionTask: Task<Void, Never>?
     private var aiFinalTask: Task<Void, Never>?
-    private var aiPlannedAnswerByPlayerId: [String: (willBeCorrect: Bool, responseText: String)] = [:]
+    private var aiThoughtTasksByPlayerId: [String: Task<AIClueThought?, Never>] = [:]
+    private var aiResolvedThoughtsByPlayerId: [String: AIClueThought] = [:]
     /// Scales AI reaction/thinking delays (`1.0` for natural live pacing; lowered in unit tests).
     public var aiTimingScale: Double = 1.0
-    /// Optional deterministic override for unit tests (`true` = AI always knows clue, `false` = AI doesn't know).
+    /// Optional deterministic override used ONLY by offline zero-LLM fallback in unit tests.
     public var aiForcedKnowledgeOutcome: Bool? = nil
     private var warmedLocalModelKey: String?
     private var pausedRemainingMs: Int64?
@@ -92,6 +94,7 @@ public final class GameEngine: ObservableObject {
         judgeService: JudgeService = JudgeService(),
         sttService: STTService = STTService(),
         voiceCommandParser: VoiceCommandParser = VoiceCommandParser(),
+        aiContestantService: AIContestantService = AIContestantService(),
         savedSessionURL: URL? = nil,
         savedGamesDirectory: URL? = nil
     ) {
@@ -103,6 +106,7 @@ public final class GameEngine: ObservableObject {
         self.judgeService = judgeService
         self.sttService = sttService
         self.voiceCommandParser = voiceCommandParser
+        self.aiContestantService = aiContestantService
         let resolvedSessionURL = savedSessionURL
             ?? (settings.persistToDisk ? settings.appSupportDirectory.appendingPathComponent("saved_session.json") : nil)
         let resolvedSavesDir = savedGamesDirectory
@@ -389,7 +393,9 @@ public final class GameEngine: ObservableObject {
     public func addAIPlayer(
         difficulty: AIPlayerDifficulty = .club,
         name: String? = nil,
-        occupation: String? = nil
+        occupation: String? = nil,
+        llmProvider: LLMProviderKind? = nil,
+        llmModel: String? = nil
     ) -> Result<Player, EngineError> {
         guard players.count < settings.maxPlayers else {
             return .failure(.roomFull(settings.maxPlayers))
@@ -427,6 +433,21 @@ public final class GameEngine: ObservableObject {
             return palette[players.count % palette.count]
         }()
 
+        // If no explicit model was supplied, bind to the active configured LLM so the player's badge shows which real model is playing
+        let resolvedProvider: LLMProviderKind?
+        let resolvedModel: String?
+        if let llmProvider {
+            resolvedProvider = llmProvider
+            let trimmed = llmModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            resolvedModel = trimmed.isEmpty ? settings.makeLLMConfig(for: llmProvider).model : trimmed
+        } else if let defaultOpt = settings.availableAIModelOptions().first {
+            resolvedProvider = defaultOpt.provider
+            resolvedModel = defaultOpt.model
+        } else {
+            resolvedProvider = nil
+            resolvedModel = nil
+        }
+
         let aiPlayer = Player(
             name: chosenName,
             occupation: chosenOccupation,
@@ -434,13 +455,16 @@ public final class GameEngine: ObservableObject {
             score: 0,
             isConnected: true,
             isAI: true,
-            aiDifficulty: difficulty
+            aiDifficulty: difficulty,
+            aiLLMProvider: resolvedProvider,
+            aiLLMModel: resolvedModel
         )
         players.append(aiPlayer)
         if selectingPlayerId == nil {
             selectingPlayerId = aiPlayer.id
         }
-        log("Added AI contestant \(aiPlayer.name) (\(difficulty.displayName)).")
+        let modelTag = aiPlayer.aiModelShortLabel ?? "Offline Fallback"
+        log("Added AI contestant \(aiPlayer.name) (\(modelTag) · \(difficulty.shortBadge)).")
         broadcast()
         if phase == .lobby {
             warmUpStudioInBackground()
@@ -450,14 +474,25 @@ public final class GameEngine: ObservableObject {
 
     /// Fills open podiums up to `targetCount` (default 3 for a classic Jeopardy trio) with AI contestants
     /// so a solo human player can jump straight into a full 3-player game.
+    /// When multiple models are configured, assigns distinct models across the AI opponents automatically!
     @discardableResult
     public func fillWithAIPlayers(targetCount: Int = 3, difficulty: AIPlayerDifficulty = .club) -> [Player] {
         let cap = min(max(1, targetCount), settings.maxPlayers)
+        let modelPool = settings.availableAIModelOptions()
         var added: [Player] = []
+        var offset = players.filter(\.isAI).count
         while players.count < cap {
-            switch addAIPlayer(difficulty: difficulty) {
-            case .success(let p): added.append(p)
-            case .failure: break
+            let opt = modelPool.isEmpty ? nil : modelPool[offset % modelPool.count]
+            switch addAIPlayer(
+                difficulty: difficulty,
+                llmProvider: opt?.provider,
+                llmModel: opt?.model
+            ) {
+            case .success(let p):
+                added.append(p)
+                offset += 1
+            case .failure:
+                return added
             }
         }
         return added
@@ -466,8 +501,22 @@ public final class GameEngine: ObservableObject {
     public func setAIPlayerDifficulty(playerId: String, difficulty: AIPlayerDifficulty) {
         guard let idx = players.firstIndex(where: { $0.id == playerId && $0.isAI }) else { return }
         players[idx].aiDifficulty = difficulty
-        log("Set \(players[idx].name) AI difficulty to \(difficulty.displayName).")
+        log("Set \(players[idx].name) buzzer speed to \(difficulty.displayName).")
         broadcast()
+    }
+
+    public func setAIPlayerModel(playerId: String, provider: LLMProviderKind?, model: String?) {
+        guard let idx = players.firstIndex(where: { $0.id == playerId && $0.isAI }) else { return }
+        players[idx].aiLLMProvider = provider
+        let clean = model?.trimmingCharacters(in: .whitespacesAndNewlines)
+        players[idx].aiLLMModel = (clean?.isEmpty == false) ? clean : nil
+        let label = players[idx].aiModelShortLabel ?? "Auto (Active LLM)"
+        log("Set \(players[idx].name) model to \(label).")
+        broadcast()
+    }
+
+    public func resolveAILLMConfig(for ai: Player) -> LLMConfig? {
+        settings.resolveLLMConfig(forAIPlayer: ai)
     }
 
     // MARK: - Game Lifecycle
@@ -557,6 +606,7 @@ public final class GameEngine: ObservableObject {
 
     public func resetToLobby(keepPlayers: Bool = true) {
         cancelTimersAndSpeech()
+        cancelAIThoughtTasks()
         clearPauseState()
         clearSavedSession()
         hostAudio.cancelPrefetch()
@@ -1330,6 +1380,7 @@ public final class GameEngine: ObservableObject {
 
     private func restoreSession(_ saved: SavedGameSession, label: String) {
         cancelTimersAndSpeech()
+        cancelAIThoughtTasks()
         clearPauseState()
         sfx.stopLobbyMusic()
         sfx.stopThinkingMusic()
@@ -1486,7 +1537,7 @@ public final class GameEngine: ObservableObject {
         }
 
         let selectorName = player(id: selectingPlayerId)?.name ?? "Contestant"
-        aiPlannedAnswerByPlayerId = [:]
+        cancelAIThoughtTasks()
         hostBannerText = "\(selectorName), select a category and amount—by voice or tap."
         broadcast()
 
@@ -1776,7 +1827,7 @@ public final class GameEngine: ObservableObject {
         guard !clue.isUsed else { return }
 
         cancelTimersAndSpeech()
-        aiPlannedAnswerByPlayerId = [:]
+        cancelAIThoughtTasks()
         lastCompletedClue = nil
         highlightedCategoryIndex = nil
         highlightedClueIndex = nil
@@ -2009,6 +2060,10 @@ public final class GameEngine: ObservableObject {
         hostBannerText = "\(ctx.categoryTitle) — $\(ctx.effectiveWager)"
         log("Clue: [\(ctx.categoryTitle) $\(ctx.effectiveWager)] \(ctx.clue.prompt)")
         broadcast()
+
+        // Let AI contestants start genuinely thinking about the clue (category + prompt ONLY, never the answer)
+        // in parallel while the host reads it aloud, just like real human contestants!
+        startAIPreThinkingForActiveClue()
 
         speechFlowTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -2863,6 +2918,7 @@ public final class GameEngine: ObservableObject {
 
     public func beginFinalPeril() {
         cancelTimersAndSpeech()
+        cancelAIThoughtTasks()
         sfx.stopThinkingMusic()
         round = .final
         activeClue = nil
@@ -3400,6 +3456,14 @@ public final class GameEngine: ObservableObject {
 
     // MARK: - AI Contestant Engine
 
+    private func cancelAIThoughtTasks() {
+        for task in aiThoughtTasksByPlayerId.values {
+            task.cancel()
+        }
+        aiThoughtTasksByPlayerId.removeAll()
+        aiResolvedThoughtsByPlayerId.removeAll()
+    }
+
     public func aiVoiceConfig(for ai: Player) -> TTSConfig {
         TTSConfig.resolveAIContestantVoice(
             for: ai,
@@ -3426,18 +3490,120 @@ public final class GameEngine: ObservableObject {
         max(15, Int(Double(baseMs) * max(0.01, aiTimingScale)))
     }
 
+    /// Launches concurrent, genuine LLM inference for every AI contestant the moment a clue is revealed,
+    /// passing ONLY the category and clue prompt (never `clue.answer`).
+    private func startAIPreThinkingForActiveClue() {
+        guard let ctx = activeClue else { return }
+        let targetAIs: [Player]
+        if ctx.isDailyDouble, let ddPid = ctx.dailyDoublePlayerId {
+            targetAIs = players.filter { $0.id == ddPid && $0.isAI }
+        } else {
+            targetAIs = players.filter { $0.isAI && !ctx.attemptedPlayerIds.contains($0.id) }
+        }
+        guard !targetAIs.isEmpty else { return }
+
+        let service = aiContestantService
+        let categoryTitle = ctx.categoryTitle
+        let cluePrompt = ctx.clue.prompt
+        let clueValue = ctx.effectiveWager
+        let currentRound = round
+        let mustAnswer = ctx.isDailyDouble
+
+        for ai in targetAIs {
+            if aiThoughtTasksByPlayerId[ai.id] != nil || aiResolvedThoughtsByPlayerId[ai.id] != nil {
+                continue
+            }
+            guard let llmCfg = resolveAILLMConfig(for: ai) else { continue }
+            let aiName = ai.name
+            let aiId = ai.id
+            let task = Task<AIClueThought?, Never> {
+                let thought = await service.thinkAboutClue(
+                    playerName: aiName,
+                    category: categoryTitle,
+                    cluePrompt: cluePrompt,
+                    clueValue: clueValue,
+                    round: currentRound,
+                    mustAnswer: mustAnswer,
+                    llmConfig: llmCfg
+                )
+                await MainActor.run { [weak self] in
+                    if let thought {
+                        self?.aiResolvedThoughtsByPlayerId[aiId] = thought
+                    }
+                }
+                return thought
+            }
+            aiThoughtTasksByPlayerId[ai.id] = task
+        }
+    }
+
+    /// Computes a fair, human-beatable buzzer reaction time (in ms after buzzers open) based on the AI's
+    /// configured Buzzer Speed tier and its model's self-reported confidence.
+    public static func computeFairAIBuzzerDelayMs(
+        speed: AIPlayerDifficulty,
+        confidence: Double,
+        isRebound: Bool,
+        maxWindowMs: Int
+    ) -> Int {
+        let range = speed.reactionRangeMs
+        let span = Double(range.upperBound - range.lowerBound)
+        let clampedConf = min(1.0, max(0.0, confidence))
+        let confOffset = (1.0 - clampedConf) * span
+        let jitter = Double.random(in: -0.18...0.18) * span
+        let raw = Double(range.lowerBound) + confOffset + jitter
+        let clamped = Int(min(Double(range.upperBound), max(Double(range.lowerBound), raw)))
+        return min(maxWindowMs, clamped + (isRebound ? 280 : 0))
+    }
+
     private func scheduleAIBoardSelectionIfNeeded() {
         guard phase == .board, !isPaused,
               let selector = player(id: selectingPlayerId),
               selector.isAI else { return }
-        guard let pick = chooseAIBoardClue(for: selector) else { return }
+
+        var openSlots: [AIOpenBoardSlot] = []
+        for (cIdx, cat) in currentCategories.enumerated() {
+            for (qIdx, clue) in cat.clues.enumerated() where !clue.isUsed {
+                openSlots.append(AIOpenBoardSlot(
+                    categoryIndex: cIdx,
+                    clueIndex: qIdx,
+                    categoryTitle: cat.title,
+                    value: clue.value
+                ))
+            }
+        }
+        guard !openSlots.isEmpty else { return }
+
+        let llmCfg = resolveAILLMConfig(for: selector)
+        let service = aiContestantService
+        let currentRound = round
+        let lastCat = lastCategoryIndex
+        let topOpp = players.filter { $0.id != selector.id }.map(\.score).max() ?? 0
 
         aiActionTask?.cancel()
         aiActionTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            try? await Task.sleep(for: .milliseconds(self.aiScaledMs(700)))
+
+            let chosenPick: (catIndex: Int, clueIndex: Int)?
+            if let llmCfg {
+                let modelPick = await service.chooseBoardClue(
+                    playerName: selector.name,
+                    openSlots: openSlots,
+                    lastCategoryIndex: lastCat,
+                    round: currentRound,
+                    playerScore: selector.score,
+                    topOpponentScore: topOpp,
+                    llmConfig: llmCfg
+                )
+                chosenPick = modelPick.map { ($0.categoryIndex, $0.clueIndex) }
+                    ?? self.chooseAIBoardClueFallback(for: selector)
+            } else {
+                try? await Task.sleep(for: .milliseconds(self.aiScaledMs(650)))
+                chosenPick = self.chooseAIBoardClueFallback(for: selector)
+            }
+
             guard !Task.isCancelled, !self.isPaused, self.phase == .board,
-                  self.selectingPlayerId == selector.id else { return }
+                  self.selectingPlayerId == selector.id,
+                  let pick = chosenPick else { return }
 
             guard self.currentCategories.indices.contains(pick.catIndex),
                   self.currentCategories[pick.catIndex].clues.indices.contains(pick.clueIndex),
@@ -3456,7 +3622,7 @@ public final class GameEngine: ObservableObject {
                 await self.speakAsAIPlayer(selector, text: "\(catTitle) for \(clueValue).")
                 try? await Task.sleep(for: .milliseconds(self.aiScaledMs(180)))
             } else {
-                try? await Task.sleep(for: .milliseconds(self.aiScaledMs(850)))
+                try? await Task.sleep(for: .milliseconds(self.aiScaledMs(700)))
             }
             guard !Task.isCancelled, !self.isPaused, self.phase == .board,
                   self.selectingPlayerId == selector.id else { return }
@@ -3464,7 +3630,7 @@ public final class GameEngine: ObservableObject {
         }
     }
 
-    private func chooseAIBoardClue(for ai: Player) -> (catIndex: Int, clueIndex: Int)? {
+    private func chooseAIBoardClueFallback(for ai: Player) -> (catIndex: Int, clueIndex: Int)? {
         let diff = ai.aiDifficulty ?? .club
         var openByCategory: [(catIndex: Int, clueIndices: [Int])] = []
         for (cIdx, cat) in currentCategories.enumerated() {
@@ -3475,7 +3641,6 @@ public final class GameEngine: ObservableObject {
         }
         guard !openByCategory.isEmpty else { return nil }
 
-        // Champion AI occasionally hunts lower rows ($800/$1000 or $1600/$2000) for Daily Doubles (Forrest Bounce)
         if diff == .champion && Double.random(in: 0..<1) < 0.35 {
             let highRowCandidates = openByCategory.compactMap { entry -> (Int, Int)? in
                 if let high = entry.clueIndices.filter({ $0 >= 2 }).randomElement() {
@@ -3488,7 +3653,6 @@ public final class GameEngine: ObservableObject {
             }
         }
 
-        // Stay in the current category top-down most of the time (classic show flow)
         if let lastCat = lastCategoryIndex,
            let match = openByCategory.first(where: { $0.catIndex == lastCat }),
            let firstOpen = match.clueIndices.first,
@@ -3496,7 +3660,6 @@ public final class GameEngine: ObservableObject {
             return (match.catIndex, firstOpen)
         }
 
-        // Pick a category with open clues and start from its lowest available value
         guard let chosen = openByCategory.randomElement(),
               let firstOpen = chosen.clueIndices.first else { return nil }
         return (chosen.catIndex, firstOpen)
@@ -3509,12 +3672,32 @@ public final class GameEngine: ObservableObject {
               let ai = player(id: ddPid), ai.isAI else { return }
 
         let maxWager = currentMaxDailyDoubleWager ?? round.maxDailyDoubleMinimum
-        let wager = computeAIDailyDoubleWager(for: ai, maxWager: maxWager)
+        let llmCfg = resolveAILLMConfig(for: ai)
+        let service = aiContestantService
+        let categoryTitle = ctx.categoryTitle
+        let currentRound = round
+        let topOpp = players.filter { $0.id != ai.id }.map(\.score).max() ?? 0
 
         aiActionTask?.cancel()
         aiActionTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            try? await Task.sleep(for: .milliseconds(self.aiScaledMs(650)))
+            let wager: Int
+            if let llmCfg {
+                let modelWager = await service.chooseDailyDoubleWager(
+                    playerName: ai.name,
+                    category: categoryTitle,
+                    playerScore: ai.score,
+                    topOpponentScore: topOpp,
+                    maxWager: maxWager,
+                    round: currentRound,
+                    llmConfig: llmCfg
+                )
+                wager = modelWager ?? self.computeAIDailyDoubleWager(for: ai, maxWager: maxWager)
+            } else {
+                try? await Task.sleep(for: .milliseconds(self.aiScaledMs(650)))
+                wager = self.computeAIDailyDoubleWager(for: ai, maxWager: maxWager)
+            }
+
             guard !Task.isCancelled, !self.isPaused,
                   self.phase == .dailyDoubleWager,
                   self.activeClue?.dailyDoublePlayerId == ddPid else { return }
@@ -3546,14 +3729,14 @@ public final class GameEngine: ObservableObject {
             raw = max(200, Int((Double(maxWager) * frac / 100.0).rounded()) * 100)
         case .club:
             if ai.score > 0 && ai.score <= floorMin {
-                raw = ai.score // True Daily Double when modest!
+                raw = ai.score
             } else {
                 let frac = Double.random(in: 0.45...0.70)
                 raw = max(400, Int((Double(maxWager) * frac / 100.0).rounded()) * 100)
             }
         case .champion:
             if ai.score > 0 && (ai.score <= floorMin * 2 || topOpponent - ai.score >= floorMin * 2) {
-                raw = ai.score // Bold True Daily Double to catch up or build a lead!
+                raw = ai.score
             } else {
                 let frac = Double.random(in: 0.50...0.75)
                 raw = max(600, Int((Double(maxWager) * frac / 200.0).rounded()) * 200)
@@ -3567,45 +3750,64 @@ public final class GameEngine: ObservableObject {
         let eligibleAIs = players.filter { $0.isAI && !ctx.attemptedPlayerIds.contains($0.id) }
         guard !eligibleAIs.isEmpty else { return }
 
+        // Ensure pre-thinking tasks exist (e.g., if host clicked Force Open Buzzers immediately)
+        startAIPreThinkingForActiveClue()
+
         let isRebound = !ctx.attemptedPlayerIds.isEmpty
-        let maxWindowMs = max(700, settings.buzzWindowSeconds * 1000 - 350)
-
-        var bestCandidate: (player: Player, delayMs: Int, plan: (willBeCorrect: Bool, responseText: String))?
-        for ai in eligibleAIs {
-            let diff = ai.aiDifficulty ?? .club
-            let plan = planAIAnswer(
-                for: ai,
-                clue: ctx.clue,
-                categoryTitle: ctx.categoryTitle,
-                categoryIndex: ctx.categoryIndex,
-                clueIndex: ctx.clueIndex
-            )
-            let willBuzz: Bool
-            if plan.willBeCorrect {
-                willBuzz = true
-            } else if aiForcedKnowledgeOutcome == false {
-                willBuzz = false
-            } else {
-                willBuzz = Double.random(in: 0..<1) < diff.bluffBuzzRate
-            }
-            guard willBuzz else { continue }
-
-            let baseReaction = Int.random(in: diff.reactionRangeMs)
-            let delayMs = min(maxWindowMs, baseReaction + (isRebound ? 320 : 0))
-            if bestCandidate == nil || delayMs < bestCandidate!.delayMs {
-                bestCandidate = (ai, delayMs, plan)
-            }
-        }
-
-        guard let winner = bestCandidate else { return }
-        aiPlannedAnswerByPlayerId[winner.player.id] = winner.plan
+        let openedAt = ctx.buzzersOpenedAtEpochMs ?? Self.nowEpochMs()
+        let maxWindowMs = max(700, settings.buzzWindowSeconds * 1000 - 300)
 
         aiActionTask?.cancel()
         aiActionTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            try? await Task.sleep(for: .milliseconds(self.aiScaledMs(winner.delayMs)))
-            guard !Task.isCancelled, !self.isPaused, self.phase == .buzzersOpen else { return }
-            self.handleBuzz(playerId: winner.player.id)
+            await withTaskGroup(of: Void.self) { group in
+                for ai in eligibleAIs {
+                    let aiId = ai.id
+                    let speed = ai.aiDifficulty ?? .club
+                    let llmCfg = self.resolveAILLMConfig(for: ai)
+                    let preThought = self.aiResolvedThoughtsByPlayerId[aiId]
+                    let thoughtTask = self.aiThoughtTasksByPlayerId[aiId]
+
+                    group.addTask { @MainActor [weak self] in
+                        guard let self else { return }
+                        let thought: AIClueThought?
+                        if let cached = preThought {
+                            thought = cached
+                        } else if let t = thoughtTask {
+                            thought = await t.value
+                        } else if llmCfg != nil {
+                            thought = nil
+                        } else {
+                            // Zero-LLM offline fallback (only when NO LLM provider is configured anywhere)
+                            thought = self.offlineFallbackThought(
+                                for: ai,
+                                clue: ctx.clue,
+                                categoryTitle: ctx.categoryTitle,
+                                categoryIndex: ctx.categoryIndex,
+                                clueIndex: ctx.clueIndex
+                            )
+                        }
+
+                        guard !Task.isCancelled, !self.isPaused, self.phase == .buzzersOpen,
+                              let finalThought = thought, finalThought.willBuzz else { return }
+
+                        self.aiResolvedThoughtsByPlayerId[aiId] = finalThought
+                        let targetReactionMs = Self.computeFairAIBuzzerDelayMs(
+                            speed: speed,
+                            confidence: finalThought.confidence,
+                            isRebound: isRebound,
+                            maxWindowMs: maxWindowMs
+                        )
+                        let elapsedMs = Int(max(0, Self.nowEpochMs() - openedAt))
+                        let remainingMs = max(0, targetReactionMs - elapsedMs)
+                        if remainingMs > 0 {
+                            try? await Task.sleep(for: .milliseconds(self.aiScaledMs(remainingMs)))
+                        }
+                        guard !Task.isCancelled, !self.isPaused, self.phase == .buzzersOpen else { return }
+                        self.handleBuzz(playerId: aiId)
+                    }
+                }
+            }
         }
     }
 
@@ -3614,50 +3816,85 @@ public final class GameEngine: ObservableObject {
               let ctx = activeClue, ctx.activeBuzzerPlayerId == playerId,
               let ai = player(id: playerId), ai.isAI else { return }
 
-        let plan = aiPlannedAnswerByPlayerId.removeValue(forKey: playerId)
-            ?? planAIAnswer(
-                for: ai,
-                clue: ctx.clue,
-                categoryTitle: ctx.categoryTitle,
-                categoryIndex: ctx.categoryIndex,
-                clueIndex: ctx.clueIndex
-            )
+        let llmCfg = resolveAILLMConfig(for: ai)
+        let preThought = aiResolvedThoughtsByPlayerId[playerId]
+        let thoughtTask = aiThoughtTasksByPlayerId[playerId]
+        let service = aiContestantService
+        let categoryTitle = ctx.categoryTitle
+        let cluePrompt = ctx.clue.prompt
+        let clueValue = ctx.effectiveWager
+        let currentRound = round
 
         aiActionTask?.cancel()
         aiActionTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            try? await Task.sleep(for: .milliseconds(self.aiScaledMs(850)))
+
+            let thought: AIClueThought
+            if let cached = preThought {
+                thought = cached
+            } else if let t = thoughtTask, let resolved = await t.value {
+                thought = resolved
+            } else if let llmCfg,
+                      let live = await service.thinkAboutClue(
+                        playerName: ai.name,
+                        category: categoryTitle,
+                        cluePrompt: cluePrompt,
+                        clueValue: clueValue,
+                        round: currentRound,
+                        mustAnswer: true,
+                        llmConfig: llmCfg
+                      ) {
+                thought = live
+            } else {
+                thought = self.offlineFallbackThought(
+                    for: ai,
+                    clue: ctx.clue,
+                    categoryTitle: ctx.categoryTitle,
+                    categoryIndex: ctx.categoryIndex,
+                    clueIndex: ctx.clueIndex,
+                    mustAnswer: true
+                )
+            }
+
+            guard !Task.isCancelled, !self.isPaused,
+                  self.phase == .playerAnswering,
+                  self.activeClue?.activeBuzzerPlayerId == playerId else { return }
+
+            let leadInMs = self.settings.hostVoiceEnabled ? 300 : 500
+            try? await Task.sleep(for: .milliseconds(self.aiScaledMs(leadInMs)))
             guard !Task.isCancelled, !self.isPaused,
                   self.phase == .playerAnswering,
                   self.activeClue?.activeBuzzerPlayerId == playerId else { return }
 
             if var liveCtx = self.activeClue {
-                liveCtx.liveTranscript = plan.responseText
+                liveCtx.liveTranscript = thought.response
                 self.activeClue = liveCtx
-                self.hostBannerText = "\(ai.name): \"\(plan.responseText)\""
+                self.hostBannerText = "\(ai.name): \"\(thought.response)\""
                 self.broadcast()
             }
 
             if self.settings.hostVoiceEnabled {
-                await self.speakAsAIPlayer(ai, text: plan.responseText)
+                await self.speakAsAIPlayer(ai, text: thought.response)
                 try? await Task.sleep(for: .milliseconds(self.aiScaledMs(180)))
             } else {
-                try? await Task.sleep(for: .milliseconds(self.aiScaledMs(400)))
+                try? await Task.sleep(for: .milliseconds(self.aiScaledMs(350)))
             }
             guard !Task.isCancelled, !self.isPaused,
                   self.phase == .playerAnswering,
                   self.activeClue?.activeBuzzerPlayerId == playerId else { return }
-            self.evaluatePlayerResponse(playerId: playerId, audioData: nil, mimeType: nil, textAnswer: plan.responseText)
+            self.evaluatePlayerResponse(playerId: playerId, audioData: nil, mimeType: nil, textAnswer: thought.response)
         }
     }
 
-    private func planAIAnswer(
+    /// Used ONLY when NO local or cloud LLM is configured anywhere in Settings (100% offline fallback).
+    private func offlineFallbackThought(
         for ai: Player,
         clue: Clue,
         categoryTitle: String,
         categoryIndex: Int,
-        clueIndex: Int
-    ) -> (willBeCorrect: Bool, responseText: String) {
+        clueIndex: Int,
+        mustAnswer: Bool = false
+    ) -> AIClueThought {
         let diff = ai.aiDifficulty ?? .club
         let rowOffsets = [0.12, 0.06, 0.0, -0.09, -0.17]
         let rowAdj = clueIndex < rowOffsets.count ? rowOffsets[clueIndex] : -0.10
@@ -3666,11 +3903,12 @@ public final class GameEngine: ObservableObject {
 
         if knows {
             let formatted = Self.formatAIResponse(answer: clue.answer, prompt: clue.prompt, categoryTitle: categoryTitle)
-            return (true, formatted)
+            return AIClueThought(willBuzz: true, confidence: Double.random(in: 0.72...0.96), response: formatted)
         } else {
+            let willBluff = mustAnswer || (aiForcedKnowledgeOutcome == nil && Double.random(in: 0..<1) < diff.bluffBuzzRate)
             let decoy = pickPlausibleWrongAnswer(excluding: clue.answer, categoryIndex: categoryIndex)
             let formatted = Self.formatAIResponse(answer: decoy, prompt: clue.prompt, categoryTitle: categoryTitle)
-            return (false, formatted)
+            return AIClueThought(willBuzz: willBluff, confidence: Double.random(in: 0.35...0.60), response: formatted)
         }
     }
 
@@ -3715,15 +3953,40 @@ public final class GameEngine: ObservableObject {
         }
         guard !pendingAIs.isEmpty else { return }
 
+        let service = aiContestantService
+        let category = fc.category
+
         aiFinalTask?.cancel()
         aiFinalTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            for (idx, ai) in pendingAIs.enumerated() {
-                let delay = 1100 + idx * 650 + Int.random(in: 0...400)
-                try? await Task.sleep(for: .milliseconds(self.aiScaledMs(delay)))
-                guard !Task.isCancelled, !self.isPaused, self.phase == .finalCategoryWager else { return }
-                let wager = self.computeAIFinalWager(for: ai)
-                self.submitFinalWager(playerId: ai.id, wager: wager)
+            await withTaskGroup(of: Void.self) { group in
+                for (idx, ai) in pendingAIs.enumerated() {
+                    let llmCfg = self.resolveAILLMConfig(for: ai)
+                    let maxW = self.maxFinalWager(for: ai.id)
+                    let oppScores = self.players.filter { $0.id != ai.id }.map(\.score)
+                    let stagger = 900 + idx * 550
+                    group.addTask { @MainActor [weak self] in
+                        guard let self else { return }
+                        let wager: Int
+                        if let llmCfg {
+                            let modelWager = await service.chooseFinalWager(
+                                playerName: ai.name,
+                                category: category,
+                                playerScore: ai.score,
+                                opponentScores: oppScores,
+                                maxWager: maxW,
+                                llmConfig: llmCfg
+                            )
+                            try? await Task.sleep(for: .milliseconds(self.aiScaledMs(stagger)))
+                            wager = modelWager ?? self.computeAIFinalWager(for: ai)
+                        } else {
+                            try? await Task.sleep(for: .milliseconds(self.aiScaledMs(stagger + 350)))
+                            wager = self.computeAIFinalWager(for: ai)
+                        }
+                        guard !Task.isCancelled, !self.isPaused, self.phase == .finalCategoryWager else { return }
+                        self.submitFinalWager(playerId: ai.id, wager: wager)
+                    }
+                }
             }
         }
     }
@@ -3738,18 +4001,15 @@ public final class GameEngine: ObservableObject {
         let raw: Int
         if ai.score > 0 && ai.score > topOther && topOther > 0 {
             if ai.score > topOther * 2 {
-                // Runaway lock game: protect the guaranteed win!
                 let safeMax = max(0, ai.score - topOther * 2 - 1)
                 raw = min(safeMax, (safeMax / 100) * 100)
             } else if diff == .champion || diff == .club {
-                // Classic cover bet: 2 * secondPlace + 1 - myScore
                 let cover = max(0, topOther * 2 + 1 - ai.score)
                 raw = min(maxW, cover)
             } else {
                 raw = Int(Double(maxW) * 0.45)
             }
         } else if ai.score > 0 && topOther >= ai.score {
-            // Trailing: wager aggressively to overtake
             let frac: Double = (diff == .champion) ? 0.90 : (diff == .club ? 0.70 : 0.50)
             raw = Int((Double(maxW) * frac / 100.0).rounded()) * 100
         } else {
@@ -3767,34 +4027,59 @@ public final class GameEngine: ObservableObject {
         }
         guard !pendingAIs.isEmpty else { return }
 
+        let service = aiContestantService
+        let category = fc.category
+        let prompt = fc.prompt
+
         aiFinalTask?.cancel()
         aiFinalTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            for (idx, ai) in pendingAIs.enumerated() {
-                let delay = 2600 + idx * 1200 + Int.random(in: 0...900)
-                try? await Task.sleep(for: .milliseconds(self.aiScaledMs(delay)))
-                guard !Task.isCancelled, !self.isPaused,
-                      self.phase == .finalClueAnswering,
-                      let liveFC = self.finalContext else { return }
-                let diff = ai.aiDifficulty ?? .club
-                let knowProb = min(0.88, max(0.30, diff.baseKnowledgeRate - 0.08))
-                let knows = self.aiForcedKnowledgeOutcome ?? (Double.random(in: 0..<1) < knowProb)
-                let answerText: String
-                if knows {
-                    answerText = Self.formatAIResponse(
-                        answer: liveFC.answer,
-                        prompt: liveFC.prompt,
-                        categoryTitle: liveFC.category
-                    )
-                } else {
-                    let decoy = self.pickPlausibleWrongAnswer(excluding: liveFC.answer, categoryIndex: -1)
-                    answerText = Self.formatAIResponse(
-                        answer: decoy,
-                        prompt: liveFC.prompt,
-                        categoryTitle: liveFC.category
-                    )
+            await withTaskGroup(of: Void.self) { group in
+                for (idx, ai) in pendingAIs.enumerated() {
+                    let llmCfg = self.resolveAILLMConfig(for: ai)
+                    let minDelayMs = 2400 + idx * 1100
+                    group.addTask { @MainActor [weak self] in
+                        guard let self else { return }
+                        let answerText: String
+                        if let llmCfg {
+                            let startedAt = Self.nowEpochMs()
+                            let modelAns = await service.answerFinalClue(
+                                playerName: ai.name,
+                                category: category,
+                                cluePrompt: prompt,
+                                llmConfig: llmCfg
+                            )
+                            let elapsed = Int(max(0, Self.nowEpochMs() - startedAt))
+                            let remaining = max(0, self.aiScaledMs(minDelayMs) - elapsed)
+                            if remaining > 0 {
+                                try? await Task.sleep(for: .milliseconds(remaining))
+                            }
+                            answerText = modelAns ?? "What is ... I'm not sure?"
+                        } else {
+                            try? await Task.sleep(for: .milliseconds(self.aiScaledMs(minDelayMs)))
+                            guard let liveFC = self.finalContext else { return }
+                            let diff = ai.aiDifficulty ?? .club
+                            let knowProb = min(0.88, max(0.30, diff.baseKnowledgeRate - 0.08))
+                            let knows = self.aiForcedKnowledgeOutcome ?? (Double.random(in: 0..<1) < knowProb)
+                            if knows {
+                                answerText = Self.formatAIResponse(
+                                    answer: liveFC.answer,
+                                    prompt: liveFC.prompt,
+                                    categoryTitle: liveFC.category
+                                )
+                            } else {
+                                let decoy = self.pickPlausibleWrongAnswer(excluding: liveFC.answer, categoryIndex: -1)
+                                answerText = Self.formatAIResponse(
+                                    answer: decoy,
+                                    prompt: liveFC.prompt,
+                                    categoryTitle: liveFC.category
+                                )
+                            }
+                        }
+                        guard !Task.isCancelled, !self.isPaused, self.phase == .finalClueAnswering else { return }
+                        self.submitFinalResponse(playerId: ai.id, audioData: nil, mimeType: nil, textAnswer: answerText)
+                    }
                 }
-                self.submitFinalResponse(playerId: ai.id, audioData: nil, mimeType: nil, textAnswer: answerText)
             }
         }
     }

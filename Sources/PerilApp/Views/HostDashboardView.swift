@@ -596,9 +596,24 @@ public struct HostDashboardView: View {
                                 .foregroundStyle(softText.opacity(0.75))
                             Spacer()
                             Menu {
-                                Button("Add AI — Casual") { engine.addAIPlayer(difficulty: .casual) }
-                                Button("Add AI — Club Pro") { engine.addAIPlayer(difficulty: .club) }
-                                Button("Add AI — Champion") { engine.addAIPlayer(difficulty: .champion) }
+                                let modelOpts = settings.availableAIModelOptions()
+                                if modelOpts.isEmpty {
+                                    Button("Add AI Opponent (Offline Fallback)") {
+                                        engine.addAIPlayer(difficulty: .club)
+                                    }
+                                } else {
+                                    Section("Play Against a Real Model") {
+                                        ForEach(modelOpts) { opt in
+                                            Button("Add AI — \(opt.label)") {
+                                                engine.addAIPlayer(
+                                                    difficulty: .club,
+                                                    llmProvider: opt.provider,
+                                                    llmModel: opt.model
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                                 Divider()
                                 Button("Solo Mode: Fill to 3 Players") {
                                     engine.fillWithAIPlayers(targetCount: 3, difficulty: .club)
@@ -697,8 +712,12 @@ public struct HostDashboardView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                     if p.isAI {
-                        Text((p.aiDifficulty ?? .club).shortBadge)
+                        let resolvedModel = p.aiModelShortLabel ?? engine.resolveAILLMConfig(for: p)?.model ?? "Offline"
+                        let speedTag = (p.aiDifficulty ?? .club).shortBadge
+                        Text("\(resolvedModel) · \(speedTag)")
                             .font(.system(size: 8.5, weight: .black))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(StudioPalette.cyanGlow.opacity(0.24), in: Capsule())
@@ -752,7 +771,23 @@ public struct HostDashboardView: View {
             Menu {
                 Button("Give Board Control") { engine.hostGiveBoardControl(toPlayerId: p.id) }
                 if p.isAI {
-                    Menu("AI Difficulty (\((p.aiDifficulty ?? .club).displayName))") {
+                    let modelOpts = settings.availableAIModelOptions()
+                    if !modelOpts.isEmpty {
+                        Menu("AI Model (\(p.aiModelShortLabel ?? "Auto"))") {
+                            Button(p.aiLLMProvider == nil ? "✓ Auto (Active LLM)" : "Auto (Active LLM)") {
+                                engine.setAIPlayerModel(playerId: p.id, provider: nil, model: nil)
+                            }
+                            Divider()
+                            ForEach(modelOpts) { opt in
+                                let isCurrent = p.aiLLMProvider == opt.provider
+                                    && (p.aiLLMModel?.caseInsensitiveCompare(opt.model) == .orderedSame)
+                                Button(isCurrent ? "✓ \(opt.label)" : opt.label) {
+                                    engine.setAIPlayerModel(playerId: p.id, provider: opt.provider, model: opt.model)
+                                }
+                            }
+                        }
+                    }
+                    Menu("Buzzer Speed (\((p.aiDifficulty ?? .club).displayName))") {
                         ForEach(AIPlayerDifficulty.allCases) { diff in
                             Button(diff == p.aiDifficulty ? "✓ \(diff.displayName)" : diff.displayName) {
                                 engine.setAIPlayerDifficulty(playerId: p.id, difficulty: diff)

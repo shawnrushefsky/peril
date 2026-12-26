@@ -387,6 +387,8 @@ public struct ClientMessage: Codable, Sendable {
     public let windowed: Bool?
     public let saveSlotId: String?
     public let saveName: String?
+    public let aiProvider: String?
+    public let aiModel: String?
 }
 
 public struct HostDisplayInfo: Codable, Sendable, Equatable {

@@ -631,6 +631,75 @@ public final class SettingsStore: ObservableObject {
         makeLLMConfig(for: llmProvider)
     }
 
+    public struct AIModelOption: Identifiable, Sendable, Equatable {
+        public let provider: LLMProviderKind
+        public let model: String
+        public let label: String
+        public var id: String { "\(provider.rawValue)|\(model)" }
+    }
+
+    /// Returns all currently-configured provider+model choices available for AI contestants,
+    /// starting with the active Live Judge model and Smart Board Writer model.
+    public func availableAIModelOptions() -> [AIModelOption] {
+        var options: [AIModelOption] = []
+        var seen = Set<String>()
+
+        func appendIfConfigured(_ provider: LLMProviderKind, model: String) {
+            guard isProviderConfigured(provider) else { return }
+            let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanModel.isEmpty else { return }
+            let key = "\(provider.rawValue)|\(cleanModel.lowercased())"
+            guard seen.insert(key).inserted else { return }
+            let providerName: String = {
+                if provider == .openai && openAIAuthMode == .chatGPTOAuth { return "ChatGPT" }
+                if provider == .custom && useBasetenCLI { return "Baseten" }
+                return provider.shortLabel
+            }()
+            options.append(AIModelOption(provider: provider, model: cleanModel, label: "\(providerName) · \(cleanModel)"))
+        }
+
+        // 1. Active judge & smart board writer first
+        if hasConfiguredLLM {
+            let active = makeActiveLLMConfig()
+            appendIfConfigured(active.provider, model: active.model)
+        }
+        if let writer = makeBoardWriterLLMConfig() {
+            appendIfConfigured(writer.provider, model: writer.model)
+        }
+
+        // 2. Every other configured provider's default & smart model
+        // (Skip un-selected local servers whose default localhost URL wasn't installed/chosen so
+        // cloud-only or offline users aren't assigned an unreachable localhost Ollama/LM Studio model.)
+        for provider in LLMProviderKind.allCases where isProviderConfigured(provider) {
+            if provider.isLocal && provider != llmProvider {
+                let installedLocal = persistToDisk && Self.isLocalProviderInstalled(provider)
+                let chosenForWriter = (boardWriterMode == .custom && boardWriterProvider == provider)
+                guard installedLocal || chosenForWriter else { continue }
+            }
+            let cfg = makeLLMConfig(for: provider)
+            appendIfConfigured(provider, model: cfg.model)
+            appendIfConfigured(provider, model: provider.defaultBoardWriterModel)
+        }
+        return options
+    }
+
+    /// Resolves the LLM configuration used by a specific AI contestant.
+    /// Respects any per-player provider/model override; otherwise falls back to the active LLM or Board Writer LLM.
+    public func resolveLLMConfig(forAIPlayer player: Player) -> LLMConfig? {
+        if let explicitProvider = player.aiLLMProvider, isProviderConfigured(explicitProvider) {
+            let cfg = makeLLMConfig(for: explicitProvider, modelOverride: player.aiLLMModel)
+            if cfg.isConfigured { return cfg }
+        }
+        if hasConfiguredLLM {
+            let active = makeActiveLLMConfig()
+            if active.isConfigured { return active }
+        }
+        if let writer = makeBoardWriterLLMConfig(), writer.isConfigured {
+            return writer
+        }
+        return nil
+    }
+
     public var activeHostProfile: HostProfile {
         HostProfile(
             name: hostName,
@@ -740,24 +809,31 @@ public final class SettingsStore: ObservableObject {
         defaultAppSupportDirectory().appendingPathComponent("settings.json")
     }
 
-    public static func detectInstalledLocalJudgeProvider() -> LLMProviderKind? {
+    public static func isLocalProviderInstalled(_ provider: LLMProviderKind) -> Bool {
         let fm = FileManager.default
-        let ollamaPaths = [
-            "/Applications/Ollama.app",
-            "/usr/local/bin/ollama",
-            "/opt/homebrew/bin/ollama",
-            (NSHomeDirectory() as NSString).appendingPathComponent("Applications/Ollama.app")
-        ]
-        if ollamaPaths.contains(where: { fm.fileExists(atPath: $0) }) {
-            return .ollama
+        switch provider {
+        case .ollama:
+            let ollamaPaths = [
+                "/Applications/Ollama.app",
+                "/usr/local/bin/ollama",
+                "/opt/homebrew/bin/ollama",
+                (NSHomeDirectory() as NSString).appendingPathComponent("Applications/Ollama.app")
+            ]
+            return ollamaPaths.contains(where: { fm.fileExists(atPath: $0) })
+        case .lmStudio:
+            let lmStudioPaths = [
+                "/Applications/LM Studio.app",
+                (NSHomeDirectory() as NSString).appendingPathComponent("Applications/LM Studio.app")
+            ]
+            return lmStudioPaths.contains(where: { fm.fileExists(atPath: $0) })
+        default:
+            return false
         }
-        let lmStudioPaths = [
-            "/Applications/LM Studio.app",
-            (NSHomeDirectory() as NSString).appendingPathComponent("Applications/LM Studio.app")
-        ]
-        if lmStudioPaths.contains(where: { fm.fileExists(atPath: $0) }) {
-            return .lmStudio
-        }
+    }
+
+    public static func detectInstalledLocalJudgeProvider() -> LLMProviderKind? {
+        if isLocalProviderInstalled(.ollama) { return .ollama }
+        if isLocalProviderInstalled(.lmStudio) { return .lmStudio }
         return nil
     }
 
