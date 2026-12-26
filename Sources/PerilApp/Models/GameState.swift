@@ -432,7 +432,7 @@ public struct GameNarrativeTracker: Codable, Sendable, Equatable {
 
     /// Evaluates full-game narrative context for an upcoming verdict on `playerId` in `categoryTitle`,
     /// returning up to 2 high-signal, non-repeating broadcast observations + a compact scoreboard summary
-    /// + an optional ready-to-speak prewritten broadcast line for instant zero-LLM rulings.
+    /// + a structured `NarrativeMotifEvent` for board-bundled template rendering in Judge-Only Mode.
     public mutating func buildCommentaryContext(
         forPlayerId playerId: String,
         round: RoundKind,
@@ -441,9 +441,9 @@ public struct GameNarrativeTracker: Codable, Sendable, Equatable {
         completesCategory: Bool,
         remainingCluesInRound: Int,
         players: [Player]
-    ) -> (scoreboardSummary: String, beats: [String], prewrittenCorrectLine: String?) {
+    ) -> (scoreboardSummary: String, beats: [String], prewrittenCorrectLine: String?, primaryMotif: NarrativeMotifEvent?) {
         guard let player = players.first(where: { $0.id == playerId }) else {
-            return ("", [], nil)
+            return ("", [], nil, nil)
         }
         let pName = player.name
         let key = Self.categoryKey(round: round, categoryTitle: categoryTitle)
@@ -470,8 +470,8 @@ public struct GameNarrativeTracker: Codable, Sendable, Equatable {
             : "\(remainingCluesInRound) clue\(remainingCluesInRound == 1 ? "" : "s") left in \(round.displayTitle)"
         let scoreboardSummary = "\(round.displayTitle) (\(cluesLeftNote)): \(sortedStandings)"
 
-        // Candidate motifs with priority (higher wins), cooldown in outcomes, and optional instant spoken line
-        var candidates: [(priority: Int, tag: String, cooldown: Int, text: String, spokenCorrect: String?)] = []
+        // Candidate motifs with priority (higher wins), cooldown in outcomes, and structured template event
+        var candidates: [(priority: Int, tag: String, cooldown: Int, text: String, spokenCorrect: String?, motif: NarrativeMotifEvent)] = []
 
         func isOffCooldown(_ tag: String, cooldown: Int) -> Bool {
             guard let last = lastSurfacedOutcomeByMotif[tag] else { return true }
@@ -490,12 +490,20 @@ public struct GameNarrativeTracker: Codable, Sendable, Equatable {
                 let elsewhereNote = otherAttempts >= 2
                     ? "after going \(otherRight)-for-\(otherAttempts) in other categories"
                     : "after a quiet game in other categories"
+                let countStr = "\(projectedCatRight)-for-\(projectedCatAttempts)"
+                let spoken = "\(pName) is \(countStr) in \(categoryTitle) now."
                 candidates.append((
                     priority: 95,
                     tag: tag,
                     cooldown: 5,
-                    text: "If correct: \(pName) is thriving in '\(categoryTitle)' (\(projectedCatRight)-for-\(projectedCatAttempts) here) \(elsewhereNote).",
-                    spokenCorrect: "\(pName) is \(projectedCatRight)-for-\(projectedCatAttempts) in \(categoryTitle) now."
+                    text: "If correct: \(pName) is thriving in '\(categoryTitle)' (\(countStr) here) \(elsewhereNote).",
+                    spokenCorrect: spoken,
+                    motif: NarrativeMotifEvent(
+                        kind: .categorySpecialist,
+                        appliesToCorrect: true,
+                        variables: ["player": pName, "category": categoryTitle, "count": countStr],
+                        fallbackLine: spoken
+                    )
                 ))
             }
         }
@@ -504,25 +512,45 @@ public struct GameNarrativeTracker: Codable, Sendable, Equatable {
         if completesCategory && projectedCatRight >= 4 {
             let tag = "cat_sweep:\(playerId):\(key)"
             if isOffCooldown(tag, cooldown: 4) {
-                let phrase = projectedCatRight == 5
+                let isFullSweep = projectedCatRight == 5
+                let phrase = isFullSweep
                     ? "\(pName) just ran the entire '\(categoryTitle)' category (5 for 5!)"
                     : "\(pName) got 4 out of 5 in '\(categoryTitle)'"
-                let spoken = projectedCatRight == 5
+                let spoken = isFullSweep
                     ? "Five for five — \(pName) runs the category!"
                     : "Four out of five in \(categoryTitle) for \(pName)."
-                candidates.append((priority: 92, tag: tag, cooldown: 4, text: "If correct: \(phrase).", spokenCorrect: spoken))
+                candidates.append((
+                    priority: 92,
+                    tag: tag,
+                    cooldown: 4,
+                    text: "If correct: \(phrase).",
+                    spokenCorrect: spoken,
+                    motif: NarrativeMotifEvent(
+                        kind: isFullSweep ? .categorySweep : .categoryNearSweep,
+                        appliesToCorrect: true,
+                        variables: ["player": pName, "category": categoryTitle, "count": "\(projectedCatRight)"],
+                        fallbackLine: spoken
+                    )
+                ))
             }
         } else if projectedCatRight >= 3 && catRec.incorrect == 0 && !strongHere {
             // Covered below if not already covered by specialist
         } else if projectedCatRight == 3 && catRec.incorrect == 0 && !weakerElsewhere {
             let tag = "cat_perfect3:\(playerId):\(key)"
             if isOffCooldown(tag, cooldown: 6) {
+                let spoken = "Three for three in \(categoryTitle), \(pName)."
                 candidates.append((
                     priority: 76,
                     tag: tag,
                     cooldown: 6,
                     text: "If correct: \(pName) is a perfect 3-for-3 in '\(categoryTitle)'.",
-                    spokenCorrect: "Three for three in \(categoryTitle), \(pName)."
+                    spokenCorrect: spoken,
+                    motif: NarrativeMotifEvent(
+                        kind: .categoryPerfect3,
+                        appliesToCorrect: true,
+                        variables: ["player": pName, "category": categoryTitle, "count": "3"],
+                        fallbackLine: spoken
+                    )
                 ))
             }
         }
@@ -543,23 +571,37 @@ public struct GameNarrativeTracker: Codable, Sendable, Equatable {
                 let tag = "duel:\(min(playerId, rivalId)):\(max(playerId, rivalId))"
                 if isOffCooldown(tag, cooldown: 6) {
                     let lcNote = projectedLeadChanges >= 2 ? " (\(projectedLeadChanges) lead changes so far)" : ""
+                    let spoken = "Back and forth between \(pName) and \(rivalName)!"
                     candidates.append((
                         priority: 90,
                         tag: tag,
                         cooldown: 6,
                         text: "If correct: steady back-and-forth duel between \(pName) and \(rivalName)\(lcNote).",
-                        spokenCorrect: "Back and forth between \(pName) and \(rivalName)!"
+                        spokenCorrect: spoken,
+                        motif: NarrativeMotifEvent(
+                            kind: .backAndForthDuel,
+                            appliesToCorrect: true,
+                            variables: ["player": pName, "rival": rivalName, "count": "\(projectedLeadChanges)"],
+                            fallbackLine: spoken
+                        )
                     ))
                 }
             } else if takesLead && projectedLeadChanges >= 3 {
                 let tag = "lead_seesaw"
                 if isOffCooldown(tag, cooldown: 5) {
+                    let spoken = "Lead change number \(projectedLeadChanges) — \(pName) moves back in front."
                     candidates.append((
                         priority: 86,
                         tag: tag,
                         cooldown: 5,
                         text: "If correct: seesaw match — lead change #\(projectedLeadChanges) as \(pName) moves back in front.",
-                        spokenCorrect: "Lead change number \(projectedLeadChanges) — \(pName) moves back in front."
+                        spokenCorrect: spoken,
+                        motif: NarrativeMotifEvent(
+                            kind: .leadSeesaw,
+                            appliesToCorrect: true,
+                            variables: ["player": pName, "count": "\(projectedLeadChanges)"],
+                            fallbackLine: spoken
+                        )
                     ))
                 }
             }
@@ -570,23 +612,37 @@ public struct GameNarrativeTracker: Codable, Sendable, Equatable {
         if player.stats.correctCount == 0 && projectedIfRight > 0 && (totalOutcomesRecorded >= 5 || player.stats.incorrectCount >= 1) {
             let tag = "first_on_board:\(playerId)"
             if isOffCooldown(tag, cooldown: 20) {
+                let spoken = "\(pName) is on the board!"
                 candidates.append((
                     priority: 84,
                     tag: tag,
                     cooldown: 20,
                     text: "If correct: \(pName) gets on the board for the first time tonight.",
-                    spokenCorrect: "\(pName) is on the board!"
+                    spokenCorrect: spoken,
+                    motif: NarrativeMotifEvent(
+                        kind: .firstOnBoard,
+                        appliesToCorrect: true,
+                        variables: ["player": pName],
+                        fallbackLine: spoken
+                    )
                 ))
             }
         } else if priorMisses >= 2 {
             let tag = "cold_snap:\(playerId)"
             if isOffCooldown(tag, cooldown: 6) {
+                let spoken = "Back in the groove, \(pName)."
                 candidates.append((
                     priority: 78,
                     tag: tag,
                     cooldown: 6,
                     text: "If correct: \(pName) bounces back after \(priorMisses) straight misses.",
-                    spokenCorrect: "Back in the groove, \(pName)."
+                    spokenCorrect: spoken,
+                    motif: NarrativeMotifEvent(
+                        kind: .coldSnap,
+                        appliesToCorrect: true,
+                        variables: ["player": pName, "count": "\(priorMisses)"],
+                        fallbackLine: spoken
+                    )
                 ))
             }
         }
@@ -599,6 +655,7 @@ public struct GameNarrativeTracker: Codable, Sendable, Equatable {
                 let tag = "tight_race"
                 if isOffCooldown(tag, cooldown: 7) {
                     let gapPhrase = gapIfRight == 0 ? "all tied up at $\(projectedIfRight)" : "only $\(gapIfRight) separating \(pName) and \(rival.name)"
+                    let gapVar = gapIfRight == 0 ? "nothing" : "just $\(gapIfRight)"
                     let spoken = gapIfRight == 0
                         ? "All tied up at $\(projectedIfRight)!"
                         : "Just $\(gapIfRight) between \(pName) and \(rival.name)."
@@ -607,18 +664,31 @@ public struct GameNarrativeTracker: Codable, Sendable, Equatable {
                         tag: tag,
                         cooldown: 7,
                         text: "If correct: tight race — \(gapPhrase).",
-                        spokenCorrect: spoken
+                        spokenCorrect: spoken,
+                        motif: NarrativeMotifEvent(
+                            kind: .tightRace,
+                            appliesToCorrect: true,
+                            variables: ["player": pName, "rival": rival.name, "gap": gapVar, "score": "$\(projectedIfRight)"],
+                            fallbackLine: spoken
+                        )
                     ))
                 }
             } else if totalOutcomesRecorded >= 12 && projectedIfRight >= max(4000, rival.score * 2) && rival.score > 0 {
                 let tag = "pulling_away:\(playerId)"
                 if isOffCooldown(tag, cooldown: 10) {
+                    let spoken = "\(pName) is starting to pull away."
                     candidates.append((
                         priority: 72,
                         tag: tag,
                         cooldown: 10,
                         text: "If correct: \(pName) is pulling away with a commanding lead ($\(projectedIfRight) to $\(rival.score)).",
-                        spokenCorrect: "\(pName) is starting to pull away."
+                        spokenCorrect: spoken,
+                        motif: NarrativeMotifEvent(
+                            kind: .pullingAway,
+                            appliesToCorrect: true,
+                            variables: ["player": pName, "rival": rival.name, "score": "$\(projectedIfRight)"],
+                            fallbackLine: spoken
+                        )
                     ))
                 }
             }
@@ -628,12 +698,19 @@ public struct GameNarrativeTracker: Codable, Sendable, Equatable {
         if catRec.correct == 0 && (catRec.incorrect + 1) >= 2 && otherRight >= 3 && Double(otherRight) / Double(max(1, otherAttempts)) >= 0.65 {
             let tag = "cat_kryptonite:\(playerId):\(key)"
             if isOffCooldown(tag, cooldown: 6) {
+                let fallback = "\(categoryTitle) has been a rough spot for \(pName)."
                 candidates.append((
                     priority: 82,
                     tag: tag,
                     cooldown: 6,
                     text: "If incorrect: '\(categoryTitle)' has been a rough spot for \(pName) (0-for-\(catRec.attempts + 1) here) despite going \(otherRight)-for-\(otherAttempts) elsewhere.",
-                    spokenCorrect: nil
+                    spokenCorrect: nil,
+                    motif: NarrativeMotifEvent(
+                        kind: .categoryKryptonite,
+                        appliesToCorrect: false,
+                        variables: ["player": pName, "category": categoryTitle, "count": "0-for-\(catRec.attempts + 1)"],
+                        fallbackLine: fallback
+                    )
                 ))
             }
         }
@@ -642,12 +719,19 @@ public struct GameNarrativeTracker: Codable, Sendable, Equatable {
         if players.count >= 2 && currentScore > topOtherScore && projectedIfWrong < topOtherScore, let rival = topOther {
             let tag = "lead_drop:\(playerId)"
             if isOffCooldown(tag, cooldown: 6) {
+                let fallback = "That miss drops \(pName) behind \(rival.name)."
                 candidates.append((
                     priority: 75,
                     tag: tag,
                     cooldown: 6,
                     text: "If incorrect: that miss drops \(pName) behind \(rival.name).",
-                    spokenCorrect: nil
+                    spokenCorrect: nil,
+                    motif: NarrativeMotifEvent(
+                        kind: .leadDrop,
+                        appliesToCorrect: false,
+                        variables: ["player": pName, "rival": rival.name],
+                        fallbackLine: fallback
+                    )
                 ))
             }
         }
@@ -656,12 +740,19 @@ public struct GameNarrativeTracker: Codable, Sendable, Equatable {
         if remainingCluesInRound == 3 {
             let tag = "round_pacing:\(round.rawValue)"
             if isOffCooldown(tag, cooldown: 10) {
+                let spoken = "Just three clues left in \(round.displayTitle)."
                 candidates.append((
                     priority: 65,
                     tag: tag,
                     cooldown: 10,
                     text: "Pacing: only 3 clues left in \(round.displayTitle).",
-                    spokenCorrect: "Just three clues left in the round."
+                    spokenCorrect: spoken,
+                    motif: NarrativeMotifEvent(
+                        kind: .roundPacing,
+                        appliesToCorrect: true,
+                        variables: ["round": round.displayTitle],
+                        fallbackLine: spoken
+                    )
                 ))
             }
         }
@@ -671,7 +762,7 @@ public struct GameNarrativeTracker: Codable, Sendable, Equatable {
         for item in chosen {
             lastSurfacedOutcomeByMotif[item.tag] = totalOutcomesRecorded
         }
-        return (scoreboardSummary, chosen.map(\.text), chosen.compactMap(\.spokenCorrect).first)
+        return (scoreboardSummary, chosen.map(\.text), chosen.compactMap(\.spokenCorrect).first, chosen.first?.motif)
     }
 }
 

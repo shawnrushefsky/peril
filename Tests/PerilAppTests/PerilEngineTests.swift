@@ -4385,4 +4385,216 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertTrue(decodedSub.isRevealed)
         XCTAssertTrue(decodedSub.isWagerRevealed, "Legacy revealed FinalSubmission should default isWagerRevealed to isRevealed")
     }
+
+    @MainActor
+    func testBundledTemplatedDialogueAndJudgeOnlyMode() async throws {
+        // 1. Placeholder renderer substitutes all template variables cleanly (case-insensitive)
+        let rendered = DialogueTemplateRenderer.render(
+            "Aye, {Player}! That puts {player} ahead of {rival} in {category} at {score}.",
+            variables: ["player": "Siobhan", "rival": "Bob", "category": "OCEANS", "score": "$2,400"]
+        )
+        XCTAssertEqual(rendered, "Aye, Siobhan! That puts Siobhan ahead of Bob in OCEANS at $2,400.")
+
+        // 2. BoardDialogueHelpers bundles full templated pools inside GameBoard JSON and decodes legacy JSON cleanly
+        let pirateHost = HostProfile(preset: .pirate)
+        let bundledScript = BoardDialogueHelpers(
+            openingIntro: "Ahoy and welcome to Peril — hoist the colors and check tonight's categories!",
+            doubleRoundIntro: "Double Peril ahoy! {selector} takes the helm first.",
+            finalPerilTeaser: "One final wager settles the high seas.",
+            categoryQuips: ["HIGH SEAS": "Smooth sailing, {player}!"],
+            correctPool: [
+                "Aye, {player} — dead on course!",
+                "Brilliant plunder, {player}!"
+            ],
+            incorrectReboundPool: [
+                "Nay, {player} — off the chart!",
+                "Wide of the harbor, {player} — any other hands?"
+            ],
+            incorrectFinalPool: [
+                "Nay, {player} — the true treasure was {answer}."
+            ],
+            noWinnerPool: [
+                "All hands stumped! We were looking for {answer}."
+            ],
+            phrasingWarningPool: [
+                "I'll grant it once, {player} — phrase as a question next time!"
+            ],
+            beMoreSpecificPool: [
+                "Chart it sharper, {player} — be more specific!"
+            ],
+            cutoffRescuePool: [
+                "Speak over the gale, {player} — finish your answer!"
+            ],
+            outOfNegativesPool: [
+                "Aye, {player} — back above the waterline at {score}!"
+            ],
+            narrativeTemplates: [
+                "duel": "Cannon for cannon between {player} and {rival}!",
+                "cat_kryptonite": "{category} has been rocky waters for {player}."
+            ],
+            personaSignature: pirateHost.personaSourceSignature
+        )
+
+        // JSON round-trip preserves every templated pool
+        let encoded = try JSONEncoder().encode(bundledScript)
+        let decoded = try JSONDecoder().decode(BoardDialogueHelpers.self, from: encoded)
+        XCTAssertEqual(decoded, bundledScript)
+        XCTAssertTrue(decoded.hasTemplatedDialoguePools)
+
+        // Legacy JSON with only doubleRoundIntro still decodes cleanly
+        let legacyHelpers = try JSONDecoder().decode(
+            BoardDialogueHelpers.self,
+            from: Data(#"{"doubleRoundIntro":"Double values ahead."}"#.utf8)
+        )
+        XCTAssertEqual(legacyHelpers.doubleRoundIntro, "Double values ahead.")
+        XCTAssertTrue(legacyHelpers.correctPool.isEmpty)
+
+        // 3. Judge-Only system prompt strips all host persona / banter instructions (verdict + confidence ONLY!)
+        let judge = JudgeService()
+        let judgeOnlyPrompt = judge.buildJudgeOnlySystemPrompt(
+            phrasingRule: "Question phrasing required.",
+            matchContext: JudgeMatchContext(allowBeMoreSpecific: true, allowCutoffRetry: true),
+            includeTranscriptField: false
+        )
+        XCTAssertTrue(judgeOnlyPrompt.contains("Do NOT write host commentary"))
+        XCTAssertFalse(judgeOnlyPrompt.contains("host_response"))
+        XCTAssertTrue(judgeOnlyPrompt.contains("\"verdict\""))
+
+        // 4. DialogueTemplateRenderer resolves every verdict from the board's bundled smart-model script
+        let duelMotif = NarrativeMotifEvent(
+            kind: .backAndForthDuel,
+            appliesToCorrect: true,
+            variables: ["player": "Alice", "rival": "Bob"],
+            fallbackLine: "Back and forth between Alice and Bob!"
+        )
+        let correctLine0 = DialogueTemplateRenderer.resolveHostResponse(
+            verdict: .correct,
+            playerName: "Alice",
+            expectedAnswer: "Venus",
+            categoryTitle: "HIGH SEAS",
+            hostProfile: pirateHost,
+            matchContext: JudgeMatchContext(
+                narrativeMotif: duelMotif,
+                boardDialogueHelpers: bundledScript,
+                rotationSeed: 0
+            ),
+            rotationSeed: 0
+        )
+        XCTAssertTrue(correctLine0.contains("Aye, Alice — dead on course!"))
+        XCTAssertTrue(correctLine0.contains("Cannon for cannon between Alice and Bob!"))
+
+        // Rotation advances cleanly without repeating consecutive pool items
+        let correctLine1 = DialogueTemplateRenderer.resolveHostResponse(
+            verdict: .correct,
+            playerName: "Bob",
+            expectedAnswer: "Mars",
+            categoryTitle: "HIGH SEAS",
+            hostProfile: pirateHost,
+            matchContext: JudgeMatchContext(boardDialogueHelpers: bundledScript, rotationSeed: 1),
+            rotationSeed: 1
+        )
+        XCTAssertEqual(correctLine1, "Brilliant plunder, Bob!")
+
+        // Clue-specific prewritten hostCorrectLine takes priority with {player} substituted
+        let clueSpecific = DialogueTemplateRenderer.resolveHostResponse(
+            verdict: .correct,
+            playerName: "Alice",
+            expectedAnswer: "Venus",
+            categoryTitle: "ASTRONOMY",
+            hostProfile: pirateHost,
+            matchContext: JudgeMatchContext(
+                clueCorrectLine: "Spot on, {player} — Venus spins backward!",
+                boardDialogueHelpers: bundledScript
+            )
+        )
+        XCTAssertEqual(clueSpecific, "Spot on, Alice — Venus spins backward!")
+
+        // Incorrect with open rebound MUST NEVER reveal {answer} or tidbit, and renders incorrect motif cleanly
+        let krypMotif = NarrativeMotifEvent(
+            kind: .categoryKryptonite,
+            appliesToCorrect: false,
+            variables: ["player": "Bob", "category": "OPERA"],
+            fallbackLine: "OPERA has been rough for Bob."
+        )
+        let reboundMiss = DialogueTemplateRenderer.resolveHostResponse(
+            verdict: .incorrect,
+            playerName: "Bob",
+            expectedAnswer: "SecretAnswerXYZ",
+            categoryTitle: "OPERA",
+            hostProfile: pirateHost,
+            matchContext: JudgeMatchContext(
+                canRebound: true,
+                clueTidbit: "SecretTidbitXYZ",
+                narrativeMotif: krypMotif,
+                boardDialogueHelpers: bundledScript
+            ),
+            rotationSeed: 0
+        )
+        XCTAssertFalse(reboundMiss.contains("SecretAnswerXYZ"))
+        XCTAssertFalse(reboundMiss.contains("SecretTidbitXYZ"))
+        XCTAssertTrue(reboundMiss.contains("Nay, Bob"))
+        XCTAssertTrue(reboundMiss.contains("OPERA has been rocky waters for Bob."))
+
+        // Incorrect with NO rebound reveals {answer} + verified tidbit cleanly
+        let finalMiss = DialogueTemplateRenderer.resolveHostResponse(
+            verdict: .incorrect,
+            playerName: "Bob",
+            expectedAnswer: "Venus",
+            categoryTitle: "ASTRONOMY",
+            hostProfile: pirateHost,
+            matchContext: JudgeMatchContext(
+                canRebound: false,
+                clueTidbit: "It rotates backward.",
+                boardDialogueHelpers: bundledScript
+            )
+        )
+        XCTAssertTrue(finalMiss.contains("true treasure was Venus"))
+        XCTAssertTrue(finalMiss.contains("It rotates backward."))
+
+        // 5. End-to-end Judge-Only Mode resolves exact matches, intros, and no-winner reveals in <0.15s with ZERO LLM calls
+        let deadLocal = LLMConfig(provider: .ollama, apiKey: "", model: "qwen3:8b", customBaseURL: "http://127.0.0.1:1")
+        let t0 = Date()
+        let fastExact = await judge.evaluateAnswer(
+            category: "HIGH SEAS",
+            cluePrompt: "This planet rotates backward.",
+            expectedAnswer: "Venus",
+            acceptableAnswers: [],
+            playerName: "Alice",
+            playerTranscript: "What is Venus?",
+            round: .single,
+            strictness: .authentic,
+            playerAlreadyUsedWarning: false,
+            hostProfile: pirateHost,
+            matchContext: JudgeMatchContext(
+                boardDialogueHelpers: bundledScript,
+                rotationSeed: 0
+            ),
+            fastExactMatchEnabled: true,
+            judgeOnlyMode: true,
+            llmConfig: deadLocal
+        )
+        let fastNoWinner = await judge.generateNoWinnerReveal(
+            category: "HIGH SEAS",
+            cluePrompt: "This planet rotates backward.",
+            expectedAnswer: "Venus",
+            hostProfile: pirateHost,
+            clueNoWinnerLine: "All hands stumped — it was Venus, the backward-spinning planet!",
+            boardDialogueHelpers: bundledScript,
+            judgeOnlyMode: true,
+            llmConfig: deadLocal
+        )
+        let fastIntro = await judge.generateHostIntro(
+            hostProfile: pirateHost,
+            boardTitle: "Pirate Showdown",
+            playerNames: ["Alice", "Bob"],
+            boardDialogueHelpers: bundledScript,
+            judgeOnlyMode: true,
+            llmConfig: deadLocal
+        )
+        XCTAssertLessThan(Date().timeIntervalSince(t0), 0.15)
+        XCTAssertEqual(fastExact.verdict, .correct)
+        XCTAssertEqual(fastExact.hostResponse, "Aye, Alice — dead on course!")
+        XCTAssertEqual(fastNoWinner, "All hands stumped — it was Venus, the backward-spinning planet!")
+        XCTAssertTrue(fastIntro.contains("hoist the colors"))
+    }
 }

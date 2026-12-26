@@ -555,7 +555,16 @@ public final class MCPServerHandler {
                 openingIntro: helpersRaw?["opening_intro"] as? String,
                 doubleRoundIntro: helpersRaw?["double_round_intro"] as? String,
                 finalPerilTeaser: helpersRaw?["final_peril_teaser"] as? String,
-                categoryQuips: categoryQuips
+                categoryQuips: categoryQuips,
+                correctPool: (helpersRaw?["correct_pool"] as? [String]) ?? [],
+                incorrectReboundPool: (helpersRaw?["incorrect_rebound_pool"] as? [String]) ?? [],
+                incorrectFinalPool: (helpersRaw?["incorrect_final_pool"] as? [String]) ?? [],
+                noWinnerPool: (helpersRaw?["no_winner_pool"] as? [String]) ?? [],
+                phrasingWarningPool: (helpersRaw?["phrasing_warning_pool"] as? [String]) ?? [],
+                beMoreSpecificPool: (helpersRaw?["be_more_specific_pool"] as? [String]) ?? [],
+                cutoffRescuePool: (helpersRaw?["cutoff_rescue_pool"] as? [String]) ?? [],
+                outOfNegativesPool: (helpersRaw?["out_of_negatives_pool"] as? [String]) ?? [],
+                narrativeTemplates: (helpersRaw?["narrative_templates"] as? [String: String]) ?? [:]
             )
 
             let board = GameBoard(
@@ -737,6 +746,7 @@ public final class MCPServerHandler {
                 mode: mode,
                 trulyRandom: isRandom,
                 bankCandidates: candidates,
+                hostProfile: settings.activeHostProfile,
                 config: llmCfg,
                 onProgress: { _ in }
             )
@@ -1144,13 +1154,17 @@ public final class MCPServerHandler {
                 let alts = (qObj["acceptable_answers"] as? [String]) ?? []
                 let isDD = (qObj["is_daily_double"] as? Bool) ?? false
                 let tidbit = (qObj["host_tidbit"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let correctLine = (qObj["host_correct_line"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let noWinnerLine = (qObj["host_no_winner_line"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
                 return Clue(
                     value: values[qIdx],
                     prompt: prompt,
                     answer: answer,
                     acceptableAnswers: alts,
                     isDailyDouble: isDD,
-                    hostTidbit: (tidbit?.isEmpty == false) ? tidbit : nil
+                    hostTidbit: (tidbit?.isEmpty == false) ? tidbit : nil,
+                    hostCorrectLine: (correctLine?.isEmpty == false) ? correctLine : nil,
+                    hostNoWinnerLine: (noWinnerLine?.isEmpty == false) ? noWinnerLine : nil
                 )
             }
             let ruleNote = ((cObj["rule_note"] as? String) ?? (cObj["subtitle"] as? String))?.trimmingCharacters(in: .whitespacesAndNewlines)

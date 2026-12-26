@@ -77,6 +77,11 @@ public struct Clue: Identifiable, Codable, Sendable, Equatable {
     /// Optional pre-authored, factually verified trivia tidbit written by the smart Board Writer model
     /// so smaller/faster local live judges can deliver crisp, hallucination-free Jeopardy! micro-banter.
     public var hostTidbit: String?
+    /// Optional pre-authored templated host confirmation written by the smart Board Writer model
+    /// (supports `{player}`, e.g. "Yes, {player} — the only planet that rotates backward.").
+    public var hostCorrectLine: String?
+    /// Optional pre-authored triple-stumper / final reveal line written by the smart Board Writer model.
+    public var hostNoWinnerLine: String?
 
     public init(
         id: String = UUID().uuidString,
@@ -87,7 +92,9 @@ public struct Clue: Identifiable, Codable, Sendable, Equatable {
         isDailyDouble: Bool = false,
         isUsed: Bool = false,
         media: ClueMedia? = nil,
-        hostTidbit: String? = nil
+        hostTidbit: String? = nil,
+        hostCorrectLine: String? = nil,
+        hostNoWinnerLine: String? = nil
     ) {
         self.id = id
         self.value = value
@@ -99,6 +106,10 @@ public struct Clue: Identifiable, Codable, Sendable, Equatable {
         self.media = media
         let cleanTidbit = hostTidbit?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.hostTidbit = (cleanTidbit?.isEmpty == false) ? cleanTidbit : nil
+        let cleanCorrect = hostCorrectLine?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.hostCorrectLine = (cleanCorrect?.isEmpty == false) ? cleanCorrect : nil
+        let cleanNoWinner = hostNoWinnerLine?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.hostNoWinnerLine = (cleanNoWinner?.isEmpty == false) ? cleanNoWinner : nil
     }
 }
 
@@ -240,47 +251,374 @@ public struct FinalClue: Codable, Sendable, Equatable {
     }
 }
 
-/// Optional pre-authored broadcast dialogue helpers created by the smart Board Writer model
-/// so faster/smaller local live judges sound sharp, witty, and factually accurate with zero extra latency.
+/// Bundled templated broadcast dialogue script authored by the smart Board Writer model
+/// and stored directly inside `GameBoard`, so fast/small live models can do ONLY judging
+/// (`{"verdict": ..., "confidence": ...}`) while all spoken host lines come from crisp `{player}` templates!
 public struct BoardDialogueHelpers: Codable, Sendable, Equatable {
     /// Optional crisp 1-sentence host opening welcome tailored to the board's vibe (roster-neutral, never names categories).
     public var openingIntro: String?
-    /// Crisp 1-sentence host segue into Double Peril tailored to the board's vibe (never names categories).
+    /// Crisp 1-sentence host segue into Double Peril tailored to the board's vibe (supports `{selector}`, never names categories).
     public var doubleRoundIntro: String?
     /// Crisp 1-sentence Final Peril stage-setter tailored to the board's finale.
     public var finalPerilTeaser: String?
-    /// Optional extra category-level dry quips keyed by UPPERCASED category title.
+    /// Optional extra category-level dry quips keyed by UPPERCASED category title (supports `{player}`).
     public var categoryQuips: [String: String]
+    /// Varied crisp confirmations with `{player}` (e.g. "Right you are, {player}.").
+    public var correctPool: [String]
+    /// Varied spoiler-free miss lines when rebounds remain with `{player}` (e.g. "No, sorry, {player}.").
+    public var incorrectReboundPool: [String]
+    /// Varied miss + answer reveal templates when no rebounds remain with `{player}` & `{answer}`.
+    public var incorrectFinalPool: [String]
+    /// Varied triple-stumper answer reveals with `{answer}`.
+    public var noWinnerPool: [String]
+    /// Single Peril phrasing reminder templates with `{player}`.
+    public var phrasingWarningPool: [String]
+    /// "Be more specific" follow-up templates with `{player}`.
+    public var beMoreSpecificPool: [String]
+    /// Premature mic cutoff rescue templates with `{player}`.
+    public var cutoffRescuePool: [String]
+    /// Out-of-the-negatives celebration templates with `{player}` & `{score}`.
+    public var outOfNegativesPool: [String]
+    /// Full-game narrative commentary templates keyed by `NarrativeMotifKind.rawValue`
+    /// using `{player}`, `{rival}`, `{category}`, `{count}`, `{gap}`, `{score}`, `{round}`.
+    public var narrativeTemplates: [String: String]
+    /// `HostProfile.personaSourceSignature` this dialogue script was authored for (nil = classic broadcast style).
+    public var personaSignature: String?
 
     public init(
         openingIntro: String? = nil,
         doubleRoundIntro: String? = nil,
         finalPerilTeaser: String? = nil,
-        categoryQuips: [String: String] = [:]
+        categoryQuips: [String: String] = [:],
+        correctPool: [String] = [],
+        incorrectReboundPool: [String] = [],
+        incorrectFinalPool: [String] = [],
+        noWinnerPool: [String] = [],
+        phrasingWarningPool: [String] = [],
+        beMoreSpecificPool: [String] = [],
+        cutoffRescuePool: [String] = [],
+        outOfNegativesPool: [String] = [],
+        narrativeTemplates: [String: String] = [:],
+        personaSignature: String? = nil
     ) {
         let cleanOpening = openingIntro?.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanDouble = doubleRoundIntro?.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanFinal = finalPerilTeaser?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSig = personaSignature?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.openingIntro = (cleanOpening?.isEmpty == false) ? cleanOpening : nil
         self.doubleRoundIntro = (cleanDouble?.isEmpty == false) ? cleanDouble : nil
         self.finalPerilTeaser = (cleanFinal?.isEmpty == false) ? cleanFinal : nil
-        var normalized: [String: String] = [:]
+        self.personaSignature = (cleanSig?.isEmpty == false) ? cleanSig : nil
+
+        var normalizedQuips: [String: String] = [:]
         for (k, v) in categoryQuips {
             let ck = k.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
             let cv = v.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !ck.isEmpty && !cv.isEmpty {
-                normalized[ck] = cv
-            }
+            if !ck.isEmpty && !cv.isEmpty { normalizedQuips[ck] = cv }
         }
-        self.categoryQuips = normalized
+        self.categoryQuips = normalizedQuips
+
+        func cleanPool(_ items: [String]) -> [String] {
+            var seen = Set<String>()
+            var out: [String] = []
+            for item in items {
+                let c = item.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !c.isEmpty && seen.insert(c).inserted { out.append(c) }
+            }
+            return out
+        }
+
+        self.correctPool = cleanPool(correctPool)
+        self.incorrectReboundPool = cleanPool(incorrectReboundPool)
+        self.incorrectFinalPool = cleanPool(incorrectFinalPool)
+        self.noWinnerPool = cleanPool(noWinnerPool)
+        self.phrasingWarningPool = cleanPool(phrasingWarningPool)
+        self.beMoreSpecificPool = cleanPool(beMoreSpecificPool)
+        self.cutoffRescuePool = cleanPool(cutoffRescuePool)
+        self.outOfNegativesPool = cleanPool(outOfNegativesPool)
+
+        var normalizedNarratives: [String: String] = [:]
+        for (k, v) in narrativeTemplates {
+            let ck = k.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let cv = v.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !ck.isEmpty && !cv.isEmpty { normalizedNarratives[ck] = cv }
+        }
+        self.narrativeTemplates = normalizedNarratives
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case openingIntro, doubleRoundIntro, finalPerilTeaser, categoryQuips
+        case correctPool, incorrectReboundPool, incorrectFinalPool, noWinnerPool
+        case phrasingWarningPool, beMoreSpecificPool, cutoffRescuePool, outOfNegativesPool
+        case narrativeTemplates, personaSignature
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            openingIntro: try c.decodeIfPresent(String.self, forKey: .openingIntro),
+            doubleRoundIntro: try c.decodeIfPresent(String.self, forKey: .doubleRoundIntro),
+            finalPerilTeaser: try c.decodeIfPresent(String.self, forKey: .finalPerilTeaser),
+            categoryQuips: try c.decodeIfPresent([String: String].self, forKey: .categoryQuips) ?? [:],
+            correctPool: try c.decodeIfPresent([String].self, forKey: .correctPool) ?? [],
+            incorrectReboundPool: try c.decodeIfPresent([String].self, forKey: .incorrectReboundPool) ?? [],
+            incorrectFinalPool: try c.decodeIfPresent([String].self, forKey: .incorrectFinalPool) ?? [],
+            noWinnerPool: try c.decodeIfPresent([String].self, forKey: .noWinnerPool) ?? [],
+            phrasingWarningPool: try c.decodeIfPresent([String].self, forKey: .phrasingWarningPool) ?? [],
+            beMoreSpecificPool: try c.decodeIfPresent([String].self, forKey: .beMoreSpecificPool) ?? [],
+            cutoffRescuePool: try c.decodeIfPresent([String].self, forKey: .cutoffRescuePool) ?? [],
+            outOfNegativesPool: try c.decodeIfPresent([String].self, forKey: .outOfNegativesPool) ?? [],
+            narrativeTemplates: try c.decodeIfPresent([String: String].self, forKey: .narrativeTemplates) ?? [:],
+            personaSignature: try c.decodeIfPresent(String.self, forKey: .personaSignature)
+        )
     }
 
     public var isEmpty: Bool {
-        openingIntro == nil && doubleRoundIntro == nil && finalPerilTeaser == nil && categoryQuips.isEmpty
+        openingIntro == nil
+            && doubleRoundIntro == nil
+            && finalPerilTeaser == nil
+            && categoryQuips.isEmpty
+            && correctPool.isEmpty
+            && incorrectReboundPool.isEmpty
+            && incorrectFinalPool.isEmpty
+            && noWinnerPool.isEmpty
+            && narrativeTemplates.isEmpty
+    }
+
+    public var hasTemplatedDialoguePools: Bool {
+        !correctPool.isEmpty && !incorrectReboundPool.isEmpty
+    }
+
+    public func matchesPersona(_ hostProfile: HostProfile) -> Bool {
+        if let sig = personaSignature, !sig.isEmpty {
+            return sig.lowercased() == hostProfile.personaSourceSignature.lowercased()
+                || (sig.lowercased().hasPrefix("\(hostProfile.preset.rawValue)|") && hostProfile.preset == .classic && hostProfile.usesStandardBroadcastStyle)
+        }
+        return hostProfile.usesStandardBroadcastStyle || hostProfile.preset == .classic
     }
 
     public func quip(forCategory title: String) -> String? {
         categoryQuips[title.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()]
+    }
+
+    /// Handcrafted persona-matched templated dialogue script used as fallback for bundled/offline boards
+    /// or any template slots omitted during generation, enabling 100% Judge-Only Mode for all 7 host personas.
+    public static func defaultScript(for hostProfile: HostProfile) -> BoardDialogueHelpers {
+        let baseNarratives: [String: String] = [
+            "takes_lead": "That puts {player} in the lead!",
+            "streak": "That's {count} in a row for {player}!",
+            "cat_sweep": "Five for five — {player} runs {category}!",
+            "cat_near_sweep": "Four out of five in {category} for {player}.",
+            "cat_perfect3": "Three for three in {category}, {player}.",
+            "cat_specialist": "{player} is thriving in {category} at {count}!",
+            "duel": "Steady back and forth between {player} and {rival}!",
+            "lead_seesaw": "Lead change number {count} — {player} moves back in front.",
+            "first_on_board": "{player} is on the board!",
+            "cold_snap": "Back in the groove, {player}.",
+            "tight_race": "Tight race — {gap} separating {player} and {rival}.",
+            "pulling_away": "{player} is starting to pull away.",
+            "cat_kryptonite": "{category} has been a rough spot for {player}.",
+            "lead_drop": "That miss drops {player} behind {rival}.",
+            "round_pacing": "Just three clues left in {round}."
+        ]
+
+        switch hostProfile.preset {
+        case .classic, .custom:
+            return BoardDialogueHelpers(
+                correctPool: [
+                    "Yes, {player}.",
+                    "Correct, {player}.",
+                    "Right you are, {player}.",
+                    "That's it, {player}.",
+                    "Good, {player} — your board.",
+                    "You got it, {player}.",
+                    "Spot on — go again, {player}."
+                ],
+                incorrectReboundPool: [
+                    "No, sorry, {player}.",
+                    "Not quite, {player}.",
+                    "Sorry, {player} — anyone else?",
+                    "No, that's not it, {player}.",
+                    "Incorrect, {player}."
+                ],
+                incorrectFinalPool: [
+                    "No, sorry, {player} — we were looking for {answer}.",
+                    "Not quite, {player}. We needed {answer}.",
+                    "Sorry, {player} — the correct response is {answer}."
+                ],
+                noWinnerPool: [
+                    "Nobody? We were looking for {answer}.",
+                    "Time's up — that one was {answer}.",
+                    "Tough clue — we needed {answer}."
+                ],
+                phrasingWarningPool: [
+                    "We'll give you that one, {player} — just remember your phrasing next time.",
+                    "That's right, {player}, though don't forget to phrase it as a question next time."
+                ],
+                beMoreSpecificPool: [
+                    "Be more specific, {player}.",
+                    "Can you be more specific, {player}?"
+                ],
+                cutoffRescuePool: [
+                    "Go ahead, {player} — finish your answer.",
+                    "Keep going, {player} — mic is still open."
+                ],
+                outOfNegativesPool: [
+                    "Yes, {player} — out of the red and up to {score}!",
+                    "Right you are, {player} — back in the black at {score}!"
+                ],
+                narrativeTemplates: baseNarratives,
+                personaSignature: hostProfile.personaSourceSignature
+            )
+        case .ghost:
+            return BoardDialogueHelpers(
+                correctPool: [
+                    "Splendidly answered from beyond the veil, {player}.",
+                    "Correct, {player} — a hauntingly sharp response.",
+                    "Quite right, {player}. The board remains yours.",
+                    "Well played, mortal {player}."
+                ],
+                incorrectReboundPool: [
+                    "Alas, {player} — a chilling miss.",
+                    "Not quite, {player}. Dare another mortal try?",
+                    "No, {player} — the spirits shake their heads."
+                ],
+                incorrectFinalPool: [
+                    "Alas, {player} — we sought {answer}.",
+                    "No, {player}. The spectral answer was {answer}."
+                ],
+                noWinnerPool: [
+                    "Dead silence! We were looking for {answer}.",
+                    "No takers from the living — that one was {answer}."
+                ],
+                phrasingWarningPool: [
+                    "I shall grant it, {player}, though Victorian etiquette demands a question next time."
+                ],
+                beMoreSpecificPool: ["Be more specific, {player}."],
+                cutoffRescuePool: ["Speak up from the shadows, {player} — finish your thought."],
+                outOfNegativesPool: ["Splendid, {player} — you've risen out of the red to {score}!"],
+                narrativeTemplates: baseNarratives,
+                personaSignature: hostProfile.personaSourceSignature
+            )
+        case .pirate:
+            return BoardDialogueHelpers(
+                correctPool: [
+                    "Aye, {player} — right on course!",
+                    "Dead right, {player}! The helm is yours.",
+                    "Well navigated, {player}.",
+                    "Spot on, {player} — claim your treasure!"
+                ],
+                incorrectReboundPool: [
+                    "Nay, {player} — off course there.",
+                    "Afraid not, {player}. Any other hands on deck?",
+                    "Missed the mark, {player}."
+                ],
+                incorrectFinalPool: [
+                    "Nay, {player} — the chart called for {answer}.",
+                    "Off course, {player} — we were after {answer}."
+                ],
+                noWinnerPool: [
+                    "All hands stumped! We were looking for {answer}.",
+                    "Becalmed on that one — it was {answer}."
+                ],
+                phrasingWarningPool: [
+                    "Aye, I'll grant the booty, {player} — just phrase it as a question next time!"
+                ],
+                beMoreSpecificPool: ["Chart it sharper, {player} — be more specific!"],
+                cutoffRescuePool: ["Speak clear over the wind, {player} — finish that!"],
+                outOfNegativesPool: ["Aye, {player} — back above the waterline at {score}!"],
+                narrativeTemplates: baseNarratives,
+                personaSignature: hostProfile.personaSourceSignature
+            )
+        case .rhyming:
+            return BoardDialogueHelpers(
+                correctPool: [
+                    "Right you are, {player}, sharp and true — the board belongs once more to you!",
+                    "Correct, {player}, you hit the mark — you've lit tonight's trivia spark!",
+                    "Well done, {player}, that answer's gold — pick the next clue, brave and bold!"
+                ],
+                incorrectReboundPool: [
+                    "Not quite right, {player}, sorry to say — does another player know the way?",
+                    "No, {player}, that missed the beat — who else is ready to compete?"
+                ],
+                incorrectFinalPool: [
+                    "Sorry, {player}, that's not the key — {answer} is what we hoped to see.",
+                    "Not quite, {player}, though nice try — {answer} was the answer nigh."
+                ],
+                noWinnerPool: [
+                    "Silence falls across the stage — {answer} was on the page!",
+                    "Time has ticked and slipped away — {answer} won the day!"
+                ],
+                phrasingWarningPool: [
+                    "We'll count it, {player}, this single time — phrase as a question next in line!"
+                ],
+                beMoreSpecificPool: ["A bit too broad, {player}, let's be clear — give us a sharper answer here!"],
+                cutoffRescuePool: ["Cut off too soon, {player}, don't despair — finish your answer on the air!"],
+                outOfNegativesPool: ["Well done, {player}, no more in red — you're at {score} with the board ahead!"],
+                narrativeTemplates: baseNarratives,
+                personaSignature: hostProfile.personaSourceSignature
+            )
+        case .noir:
+            return BoardDialogueHelpers(
+                correctPool: [
+                    "That checks out, {player}.",
+                    "Right on the money, {player}. Your lead.",
+                    "Clean hit, {player}. Pick your next lead.",
+                    "Case closed, {player}."
+                ],
+                incorrectReboundPool: [
+                    "Cold trail, {player}.",
+                    "Not buying it, {player}. Anybody else?",
+                    "Wrong suspect, {player}."
+                ],
+                incorrectFinalPool: [
+                    "Dead end, {player} — we were looking for {answer}.",
+                    "No dice, {player}. The real answer was {answer}."
+                ],
+                noWinnerPool: [
+                    "Nobody cracked it — the answer was {answer}.",
+                    "Cold case. We were looking for {answer}."
+                ],
+                phrasingWarningPool: [
+                    "I'll let it slide once, {player} — next time give it to me as a question."
+                ],
+                beMoreSpecificPool: ["Narrow it down, {player} — be more specific."],
+                cutoffRescuePool: ["Don't trail off, {player} — finish your statement."],
+                outOfNegativesPool: ["That's the ticket, {player} — out of the red and sitting at {score}."],
+                narrativeTemplates: baseNarratives,
+                personaSignature: hostProfile.personaSourceSignature
+            )
+        case .shakespeare:
+            return BoardDialogueHelpers(
+                correctPool: [
+                    "Well struck, {player}! The stage is thine.",
+                    "True words, {player} — most nobly answered.",
+                    "Aye, {player}, thou hast the truth of it.",
+                    "Bravo, {player}! Command the board anew."
+                ],
+                incorrectReboundPool: [
+                    "Alas, {player}, 'tis wide of the mark.",
+                    "Nay, {player} — shall another challenger speak?",
+                    "Not so, good {player}."
+                ],
+                incorrectFinalPool: [
+                    "Alas, {player} — the answer we sought was {answer}.",
+                    "Nay, {player}; 'twas {answer} all along."
+                ],
+                noWinnerPool: [
+                    "All tongues are still! The answer was {answer}.",
+                    "A riddle uncracked — we sought {answer}."
+                ],
+                phrasingWarningPool: [
+                    "We grant thee mercy once, {player} — frame thy next reply as a question!"
+                ],
+                beMoreSpecificPool: ["Speak with finer aim, {player} — be more specific!"],
+                cutoffRescuePool: ["Stay thy exit, {player} — complete thy verse!"],
+                outOfNegativesPool: ["Well struck, {player}! Out of the red and risen to {score}!"],
+                narrativeTemplates: baseNarratives,
+                personaSignature: hostProfile.personaSourceSignature
+            )
+        }
     }
 }
 

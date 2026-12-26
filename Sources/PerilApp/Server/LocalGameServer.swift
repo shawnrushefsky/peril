@@ -1065,6 +1065,7 @@ public final class LocalGameServer: ObservableObject {
                         mode: effectiveMode,
                         trulyRandom: effectiveRandom,
                         bankCandidates: candidates,
+                        hostProfile: self.settings.activeHostProfile,
                         config: llmCfg
                     ) { status in
                         Task { @MainActor [weak self] in
@@ -1092,6 +1093,7 @@ public final class LocalGameServer: ObservableObject {
                         mode: effectiveMode,
                         trulyRandom: effectiveRandom,
                         bankCandidates: candidates,
+                        hostProfile: self.settings.activeHostProfile,
                         config: llmCfg
                     ) { status in
                         Task { @MainActor [weak self] in

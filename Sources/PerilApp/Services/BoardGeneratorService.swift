@@ -57,6 +57,18 @@ public final class BoardGeneratorService: Sendable {
         self.llmClient = llmClient
     }
 
+    private struct GeneratedDialogueScriptPayload: Codable {
+        let correctPool: [String]?
+        let incorrectReboundPool: [String]?
+        let incorrectFinalPool: [String]?
+        let noWinnerPool: [String]?
+        let phrasingWarningPool: [String]?
+        let beMoreSpecificPool: [String]?
+        let cutoffRescuePool: [String]?
+        let outOfNegativesPool: [String]?
+        let narrativeTemplates: [String: String]?
+    }
+
     private struct GeneratedRoundPayload: Codable {
         struct GenCategory: Codable {
             let title: String
@@ -72,11 +84,15 @@ public final class BoardGeneratorService: Sendable {
             let acceptableAnswers: [String]?
             let media: ClueMedia?
             let hostTidbit: String?
+            let hostCorrectLine: String?
+            let hostNoWinnerLine: String?
         }
         let boardTitle: String?
         let boardDescription: String?
         let openingIntro: String?
         let doubleRoundIntro: String?
+        let finalPerilTeaser: String?
+        let dialogueScript: GeneratedDialogueScriptPayload?
         let categories: [GenCategory]
     }
 
@@ -115,8 +131,55 @@ public final class BoardGeneratorService: Sendable {
         let openingIntro: String?
         let doubleRoundIntro: String?
         let finalPerilTeaser: String?
+        let dialogueScript: GeneratedDialogueScriptPayload?
         let finalBankId: String?
         let finalClue: FinalClue?
+    }
+
+    private static func buildBundledDialogueHelpers(
+        openingIntro: String?,
+        doubleRoundIntro: String?,
+        finalPerilTeaser: String?,
+        script: GeneratedDialogueScriptPayload?,
+        categories: [TriviaCategory],
+        hostProfile: HostProfile
+    ) -> BoardDialogueHelpers {
+        let defaults = BoardDialogueHelpers.defaultScript(for: hostProfile)
+        func cleanArray(_ raw: [String]?, maxLen: Int = 160, fallback: [String]) -> [String] {
+            let sanitized = (raw ?? []).compactMap { Self.sanitizeHostSnippet($0, maxLength: maxLen) }
+            return sanitized.isEmpty ? fallback : sanitized
+        }
+        var narratives = defaults.narrativeTemplates
+        if let rawNarr = script?.narrativeTemplates {
+            for (k, v) in rawNarr {
+                if let cleanV = Self.sanitizeHostSnippet(v, maxLength: 140) {
+                    narratives[k.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()] = cleanV
+                }
+            }
+        }
+        let categoryQuips = Dictionary(
+            categories.compactMap { cat -> (String, String)? in
+                guard let q = cat.hostQuip, !q.isEmpty else { return nil }
+                return (cat.title, q)
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+        return BoardDialogueHelpers(
+            openingIntro: Self.sanitizeHostSnippet(openingIntro, maxLength: 180),
+            doubleRoundIntro: Self.sanitizeHostSnippet(doubleRoundIntro, maxLength: 160),
+            finalPerilTeaser: Self.sanitizeHostSnippet(finalPerilTeaser, maxLength: 160),
+            categoryQuips: categoryQuips,
+            correctPool: cleanArray(script?.correctPool, fallback: defaults.correctPool),
+            incorrectReboundPool: cleanArray(script?.incorrectReboundPool, fallback: defaults.incorrectReboundPool),
+            incorrectFinalPool: cleanArray(script?.incorrectFinalPool, fallback: defaults.incorrectFinalPool),
+            noWinnerPool: cleanArray(script?.noWinnerPool, fallback: defaults.noWinnerPool),
+            phrasingWarningPool: cleanArray(script?.phrasingWarningPool, fallback: defaults.phrasingWarningPool),
+            beMoreSpecificPool: cleanArray(script?.beMoreSpecificPool, fallback: defaults.beMoreSpecificPool),
+            cutoffRescuePool: cleanArray(script?.cutoffRescuePool, fallback: defaults.cutoffRescuePool),
+            outOfNegativesPool: cleanArray(script?.outOfNegativesPool, fallback: defaults.outOfNegativesPool),
+            narrativeTemplates: narratives,
+            personaSignature: hostProfile.personaSourceSignature
+        )
     }
 
     public func generateBoard(
@@ -129,6 +192,7 @@ public final class BoardGeneratorService: Sendable {
         initialAvoidCategoryTitles: [String] = [],
         initialAvoidAnswers: [String] = [],
         initialExcludedBankIds: Set<String> = [],
+        hostProfile: HostProfile = HostProfile(),
         config: LLMConfig?,
         onProgress: @escaping @Sendable (String) -> Void
     ) async throws -> GameBoard {
@@ -166,6 +230,7 @@ public final class BoardGeneratorService: Sendable {
                 extraInstructions: extraInstructions,
                 initialAvoidCategoryTitles: initialAvoidCategoryTitles,
                 initialAvoidAnswers: initialAvoidAnswers,
+                hostProfile: hostProfile,
                 config: config,
                 onProgress: onProgress
             )
@@ -182,6 +247,7 @@ public final class BoardGeneratorService: Sendable {
             initialAvoidCategoryTitles: initialAvoidCategoryTitles,
             initialAvoidAnswers: initialAvoidAnswers,
             initialExcludedBankIds: initialExcludedBankIds,
+            hostProfile: hostProfile,
             config: config,
             onProgress: onProgress
         )
@@ -199,6 +265,7 @@ public final class BoardGeneratorService: Sendable {
         mode: BoardGenerationMode = .hybridCurated,
         trulyRandom: Bool = false,
         bankCandidates: [BankClue] = [],
+        hostProfile: HostProfile = HostProfile(),
         config: LLMConfig?,
         onProgress: @escaping @Sendable (String) -> Void
     ) async throws -> [GameBoard] {
@@ -253,6 +320,7 @@ public final class BoardGeneratorService: Sendable {
                 initialAvoidCategoryTitles: usedCategoryTitles,
                 initialAvoidAnswers: usedAnswerLabels,
                 initialExcludedBankIds: usedBankIds,
+                hostProfile: hostProfile,
                 config: config
             ) { subStatus in
                 onProgress("Game \(gameNum)/\(count) (\(episode.chapterTitle)): \(subStatus)")
@@ -431,6 +499,7 @@ public final class BoardGeneratorService: Sendable {
         initialAvoidCategoryTitles: [String] = [],
         initialAvoidAnswers: [String] = [],
         initialExcludedBankIds: Set<String> = [],
+        hostProfile: HostProfile = HostProfile(),
         config: LLMConfig,
         onProgress: @escaping @Sendable (String) -> Void
     ) async throws -> GameBoard {
@@ -457,6 +526,7 @@ public final class BoardGeneratorService: Sendable {
             excludedBankIds: initialExcludedBankIds,
             excludedAnswers: initialExcludedAnswerKeys,
             avoidAnswerLabels: initialAvoidAnswers,
+            hostProfile: hostProfile,
             config: config
         )
 
@@ -487,6 +557,7 @@ public final class BoardGeneratorService: Sendable {
             excludedBankIds: singleResult.usedBankIds,
             excludedAnswers: singleResult.usedAnswerKeys,
             avoidAnswerLabels: singleAnswerLabels,
+            hostProfile: hostProfile,
             config: config
         )
 
@@ -523,6 +594,7 @@ public final class BoardGeneratorService: Sendable {
         var finalOpeningIntro: String?
         var finalDoubleIntro: String?
         var finalTeaser: String?
+        var finalScript: GeneratedDialogueScriptPayload?
         var bankCount = singleResult.bankClueCount + doubleResult.bankClueCount
         var aiCount = singleResult.aiClueCount + doubleResult.aiClueCount
 
@@ -553,6 +625,7 @@ public final class BoardGeneratorService: Sendable {
                 extraInstructions: extraInstructions,
                 avoidCategoryTitles: Array(usedCatTitles),
                 avoidAnswers: allBoardAnswers,
+                hostProfile: hostProfile,
                 config: config
             )
             aiCount += 1
@@ -562,6 +635,7 @@ public final class BoardGeneratorService: Sendable {
             finalOpeningIntro = finalMeta.openingIntro
             finalDoubleIntro = finalMeta.doubleRoundIntro
             finalTeaser = finalMeta.finalPerilTeaser
+            finalScript = finalMeta.dialogueScript
         }
 
         placeDailyDoubles(in: &singleCats, count: 1)
@@ -586,23 +660,13 @@ public final class BoardGeneratorService: Sendable {
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .first(where: { !$0.isEmpty }) ?? fallbackDesc
 
-        let resolvedOpeningIntro = [doubleResult.openingIntro, finalOpeningIntro]
-            .compactMap { Self.sanitizeHostSnippet($0, maxLength: 180) }
-            .first
-        let resolvedDoubleIntro = [doubleResult.doubleRoundIntro, finalDoubleIntro]
-            .compactMap { Self.sanitizeHostSnippet($0, maxLength: 160) }
-            .first
-        let dialogueHelpers = BoardDialogueHelpers(
-            openingIntro: resolvedOpeningIntro,
-            doubleRoundIntro: resolvedDoubleIntro,
-            finalPerilTeaser: Self.sanitizeHostSnippet(finalTeaser, maxLength: 160),
-            categoryQuips: Dictionary(
-                (singleCats + doubleCats).compactMap { cat -> (String, String)? in
-                    guard let q = cat.hostQuip, !q.isEmpty else { return nil }
-                    return (cat.title, q)
-                },
-                uniquingKeysWith: { first, _ in first }
-            )
+        let dialogueHelpers = Self.buildBundledDialogueHelpers(
+            openingIntro: [finalOpeningIntro, doubleResult.openingIntro].compactMap { $0 }.first,
+            doubleRoundIntro: [finalDoubleIntro, doubleResult.doubleRoundIntro].compactMap { $0 }.first,
+            finalPerilTeaser: [finalTeaser, doubleResult.finalPerilTeaser].compactMap { $0 }.first,
+            script: finalScript ?? doubleResult.dialogueScript,
+            categories: singleCats + doubleCats,
+            hostProfile: hostProfile
         )
 
         return GameBoard(
@@ -628,6 +692,8 @@ public final class BoardGeneratorService: Sendable {
         let boardDescription: String?
         let openingIntro: String?
         let doubleRoundIntro: String?
+        let finalPerilTeaser: String?
+        let dialogueScript: GeneratedDialogueScriptPayload?
     }
 
     private func curateRound(
@@ -644,6 +710,7 @@ public final class BoardGeneratorService: Sendable {
         excludedBankIds: Set<String> = [],
         excludedAnswers: Set<String> = [],
         avoidAnswerLabels: [String] = [],
+        hostProfile: HostProfile = HostProfile(),
         config: LLMConfig
     ) async throws -> CuratedRoundOutcome {
         let values = round.baseValues
@@ -701,8 +768,20 @@ public final class BoardGeneratorService: Sendable {
             ? """
               "boardTitle": "Catchy 2-5 word episode title for the whole show (NOT generic like 'Truly Random Peril')",
               "boardDescription": "Crisp, playful 1-sentence TV-guide preview mentioning a few of tonight's Single & Double Peril categories (no clue counts or AI clichés)",
-              "openingIntro": "Optional crisp 1-sentence host welcome kicking off the episode (roster-neutral, NEVER name or spoil any category titles)",
-              "doubleRoundIntro": "Optional crisp 1-sentence host segue kicking off Double Peril without naming any categories",
+              "openingIntro": "Crisp 1-sentence host welcome kicking off the episode in character as \(hostProfile.name) (roster-neutral, NEVER name or spoil any category titles)",
+              "doubleRoundIntro": "Crisp 1-sentence host segue kicking off Double Peril without naming any categories (may include {selector})",
+              "finalPerilTeaser": "Crisp 1-sentence stage-setter for Final Peril",
+              "dialogueScript": {
+                "correctPool": ["6-8 varied crisp confirmations with {player}"],
+                "incorrectReboundPool": ["5-6 spoiler-free miss lines with {player}"],
+                "incorrectFinalPool": ["3-4 miss + {answer} reveal lines with {player}"],
+                "noWinnerPool": ["3-4 triple-stumper reveal lines with {answer}"],
+                "phrasingWarningPool": ["2 phrasing reminder lines with {player}"],
+                "beMoreSpecificPool": ["2 follow-up prompts with {player}"],
+                "cutoffRescuePool": ["2 mic-cutoff prompts with {player}"],
+                "outOfNegativesPool": ["2 out-of-the-red celebrations with {player} and {score}"],
+                "narrativeTemplates": {"takes_lead": "...", "streak": "...", "cat_sweep": "...", "cat_specialist": "...", "duel": "...", "lead_seesaw": "...", "first_on_board": "...", "cold_snap": "...", "tight_race": "...", "pulling_away": "...", "cat_kryptonite": "...", "lead_drop": "...", "round_pacing": "..."}
+              },
             """
             : ""
 
@@ -723,9 +802,11 @@ public final class BoardGeneratorService: Sendable {
           * For a musical/sound clue, you may set `"media": {"kind":"audio","caption":"LISTEN TO THIS","audioPrompt":"<5-second instrumental/sound description>","melodyNotes":"<optional public-domain note string like 'G4:0.2,G4:0.2,G4:0.2,Eb4:0.85'>","melodyInstrument":"piano|strings|brass|organ|chimes"}` and begin with `"Listen to this..."`.
           * Leave `"media": null` on all other clues.
         - If a category is wordplay or letter-constrained (e.g. "\"PER\"-FECT WORDS", "BEFORE & AFTER", "4-LETTER WORDS"), include a crisp "subtitle" explaining the rule for the host to announce during category intros (e.g. "Each correct response contains the letters P, E, R."). Otherwise omit "subtitle" or set it to null.
-        - HOST DIALOGUE HELPERS (to help a smaller/faster live judge sound like a sharp primetime host):
-          * `hostQuip` (per category, optional): a crisp 3–8 word dry aside for when a contestant dominates or runs that category (e.g. "Passport stamped.", "You clearly owned the VHS.").
-          * `hostTidbit` (per clue, ONLY on ~6–8 standout clues in this round — set `null` on routine clues!): a genuinely surprising, factually verified 5–14 word trivia nugget about the answer (e.g. "The only planet that rotates backward."). Never pad routine clues.
+        - BUNDLED HOST DIALOGUE SCRIPT (so the fast/local live model only does judging while your scripted lines run the show! Host voice: \(hostProfile.name) — \(hostProfile.preset.displayName); style: \(hostProfile.personality)):
+          * `hostQuip` (per category, optional): a crisp 3–8 word dry aside (may include `{player}`, e.g. "Passport stamped, {player}.").
+          * `hostTidbit` (per clue, ONLY on ~6–8 standout clues in this round — set `null` on routine clues!): a genuinely surprising, factually verified 5–14 word trivia nugget about the answer.
+          * `hostCorrectLine` (per clue, ONLY on those ~6–8 standout clues — set `null` on routine clues!): ready-to-speak confirmation with `{player}` weaving in the verified tidbit (e.g. "Yes, {player} — the only planet that rotates backward.").
+          * `hostNoWinnerLine` (per clue, ONLY on those ~6–8 standout clues — set `null` on routine clues!): ready-to-speak triple-stumper reveal naming the answer + tidbit.
         Return ONLY valid JSON:
         {
         \(titleMetaFields)
@@ -735,7 +816,7 @@ public final class BoardGeneratorService: Sendable {
               "subtitle": null,
               "hostQuip": "Optional 3-8 word dry host aside or null",
               "clues": [
-                {"bankId": "<id or null>", "value": \(values[0]), "prompt": "<optional polished clue>", "answer": "<only if bankId is null>", "acceptableAnswers": [], "media": null, "hostTidbit": null}
+                {"bankId": "<id or null>", "value": \(values[0]), "prompt": "<optional polished clue>", "answer": "<only if bankId is null>", "acceptableAnswers": [], "media": null, "hostTidbit": null, "hostCorrectLine": null, "hostNoWinnerLine": null}
               ]
             }
           ]
@@ -825,7 +906,9 @@ public final class BoardGeneratorService: Sendable {
                                 answer: verified.answer,
                                 acceptableAnswers: g.acceptableAnswers ?? [],
                                 media: Self.sanitizeGeneratedMedia(g.media),
-                                hostTidbit: Self.sanitizeHostSnippet(g.hostTidbit, maxLength: 140)
+                                hostTidbit: Self.sanitizeHostSnippet(g.hostTidbit, maxLength: 140),
+                                hostCorrectLine: Self.sanitizeHostSnippet(g.hostCorrectLine, maxLength: 160),
+                                hostNoWinnerLine: Self.sanitizeHostSnippet(g.hostNoWinnerLine, maxLength: 160)
                             )
                         }
                     } else if allowOriginalGapFill,
@@ -841,7 +924,9 @@ public final class BoardGeneratorService: Sendable {
                                 answer: a,
                                 acceptableAnswers: g.acceptableAnswers ?? [],
                                 media: Self.sanitizeGeneratedMedia(g.media),
-                                hostTidbit: Self.sanitizeHostSnippet(g.hostTidbit, maxLength: 140)
+                                hostTidbit: Self.sanitizeHostSnippet(g.hostTidbit, maxLength: 140),
+                                hostCorrectLine: Self.sanitizeHostSnippet(g.hostCorrectLine, maxLength: 160),
+                                hostNoWinnerLine: Self.sanitizeHostSnippet(g.hostNoWinnerLine, maxLength: 160)
                             )
                         }
                     }
@@ -895,7 +980,9 @@ public final class BoardGeneratorService: Sendable {
             boardTitle: payload.boardTitle,
             boardDescription: payload.boardDescription,
             openingIntro: payload.openingIntro,
-            doubleRoundIntro: payload.doubleRoundIntro
+            doubleRoundIntro: payload.doubleRoundIntro,
+            finalPerilTeaser: payload.finalPerilTeaser,
+            dialogueScript: payload.dialogueScript
         )
     }
 
@@ -934,6 +1021,7 @@ public final class BoardGeneratorService: Sendable {
         extraInstructions: String,
         initialAvoidCategoryTitles: [String] = [],
         initialAvoidAnswers: [String] = [],
+        hostProfile: HostProfile = HostProfile(),
         config: LLMConfig,
         onProgress: @escaping @Sendable (String) -> Void
     ) async throws -> GameBoard {
@@ -949,6 +1037,7 @@ public final class BoardGeneratorService: Sendable {
             archetypes: episodeBlueprint.singleRound,
             avoidCategoryTitles: initialAvoidCategoryTitles,
             avoidAnswers: initialAvoidAnswers,
+            hostProfile: hostProfile,
             config: config
         )
 
@@ -965,12 +1054,13 @@ public final class BoardGeneratorService: Sendable {
             archetypes: episodeBlueprint.doubleRound,
             avoidCategoryTitles: singleTitles,
             avoidAnswers: singleAnswers,
+            hostProfile: hostProfile,
             config: config
         )
 
         let allTitles = singleTitles + doubleCategories.map(\.title)
         let allAnswers = singleAnswers + doubleCategories.flatMap(\.clues).map(\.answer)
-        onProgress("Writing Final Peril & placing Daily Doubles...")
+        onProgress("Writing Final Peril & show dialogue script...")
 
         let finalMeta = try await generateFinal(
             theme: trulyRandom ? "Eclectic General Trivia" : theme,
@@ -979,23 +1069,20 @@ public final class BoardGeneratorService: Sendable {
             extraInstructions: extraInstructions,
             avoidCategoryTitles: allTitles,
             avoidAnswers: allAnswers,
+            hostProfile: hostProfile,
             config: config
         )
 
         placeDailyDoubles(in: &singleCategories, count: 1)
         placeDailyDoubles(in: &doubleCategories, count: 2)
 
-        let helpers = BoardDialogueHelpers(
-            openingIntro: Self.sanitizeHostSnippet(finalMeta.openingIntro, maxLength: 180),
-            doubleRoundIntro: Self.sanitizeHostSnippet(finalMeta.doubleRoundIntro, maxLength: 160),
-            finalPerilTeaser: Self.sanitizeHostSnippet(finalMeta.finalPerilTeaser, maxLength: 160),
-            categoryQuips: Dictionary(
-                (singleCategories + doubleCategories).compactMap { cat -> (String, String)? in
-                    guard let q = cat.hostQuip, !q.isEmpty else { return nil }
-                    return (cat.title, q)
-                },
-                uniquingKeysWith: { first, _ in first }
-            )
+        let helpers = Self.buildBundledDialogueHelpers(
+            openingIntro: finalMeta.openingIntro,
+            doubleRoundIntro: finalMeta.doubleRoundIntro,
+            finalPerilTeaser: finalMeta.finalPerilTeaser,
+            script: finalMeta.dialogueScript,
+            categories: singleCategories + doubleCategories,
+            hostProfile: hostProfile
         )
 
         return GameBoard(
@@ -1020,6 +1107,7 @@ public final class BoardGeneratorService: Sendable {
         archetypes: [CategoryArchetype] = [],
         avoidCategoryTitles: [String] = [],
         avoidAnswers: [String] = [],
+        hostProfile: HostProfile = HostProfile(),
         config: LLMConfig
     ) async throws -> [TriviaCategory] {
         let values = round.baseValues
@@ -1051,9 +1139,11 @@ public final class BoardGeneratorService: Sendable {
           * For a musical/sound clue, set `"media": {"kind":"audio","caption":"LISTEN TO THIS","audioPrompt":"<5-second instrumental/sound description>","melodyNotes":"<optional public-domain melody like 'G4:0.2,G4:0.2,G4:0.2,Eb4:0.85'>","melodyInstrument":"piano|strings|brass|organ|chimes"}` and begin with `"Listen to this..."`.
           * Leave `"media": null` on all other clues.
         - If a category uses wordplay or letter rules (like quoted letters, Before & After, or Rhyme Time), include a concise "subtitle" explaining the rule for the host to announce during category intros (spell out short letter sequences with commas, e.g. "P, E, R").
-        - HOST DIALOGUE HELPERS (to help a smaller/faster live judge sound like a sharp primetime host):
-          * `hostQuip` (per category, optional): a crisp 3–8 word dry aside for when a contestant dominates or runs that category (e.g. "Passport stamped.", "You clearly owned the VHS.").
-          * `hostTidbit` (per clue, ONLY on ~6–8 standout clues in this round — set `null` on routine clues!): a genuinely surprising, factually verified 5–14 word trivia nugget about the answer (e.g. "The only planet that rotates backward."). Never pad routine clues.
+        - BUNDLED HOST DIALOGUE HELPERS (so the fast/local live model only does judging! Host voice: \(hostProfile.name) — \(hostProfile.preset.displayName); style: \(hostProfile.personality)):
+          * `hostQuip` (per category, optional): a crisp 3–8 word dry aside (may include `{player}`, e.g. "Passport stamped, {player}.").
+          * `hostTidbit` (per clue, ONLY on ~6–8 standout clues in this round — set `null` on routine clues!): a genuinely surprising, factually verified 5–14 word trivia nugget about the answer.
+          * `hostCorrectLine` (per clue, ONLY on those ~6–8 standout clues — set `null` on routine clues!): ready-to-speak confirmation using `{player}` weaving in the verified tidbit.
+          * `hostNoWinnerLine` (per clue, ONLY on those ~6–8 standout clues — set `null` on routine clues!): ready-to-speak triple-stumper reveal naming the answer + tidbit.
         Return ONLY valid JSON matching:
         {
           "categories": [
@@ -1062,7 +1152,7 @@ public final class BoardGeneratorService: Sendable {
               "subtitle": null,
               "hostQuip": "Optional 3-8 word dry host aside or null",
               "clues": [
-                {"value": \(values[0]), "prompt": "...", "answer": "...", "acceptableAnswers": ["..."], "media": null, "hostTidbit": null}
+                {"value": \(values[0]), "prompt": "...", "answer": "...", "acceptableAnswers": ["..."], "media": null, "hostTidbit": null, "hostCorrectLine": null, "hostNoWinnerLine": null}
               ]
             }
           ]
@@ -1113,7 +1203,9 @@ public final class BoardGeneratorService: Sendable {
                         answer: c.answer ?? cat.title,
                         acceptableAnswers: c.acceptableAnswers ?? [],
                         media: Self.sanitizeGeneratedMedia(c.media),
-                        hostTidbit: Self.sanitizeHostSnippet(c.hostTidbit, maxLength: 140)
+                        hostTidbit: Self.sanitizeHostSnippet(c.hostTidbit, maxLength: 140),
+                        hostCorrectLine: Self.sanitizeHostSnippet(c.hostCorrectLine, maxLength: 160),
+                        hostNoWinnerLine: Self.sanitizeHostSnippet(c.hostNoWinnerLine, maxLength: 160)
                     )
                 } else {
                     return Clue(
@@ -1237,8 +1329,9 @@ public final class BoardGeneratorService: Sendable {
         extraInstructions: String,
         avoidCategoryTitles: [String] = [],
         avoidAnswers: [String] = [],
+        hostProfile: HostProfile = HostProfile(),
         config: LLMConfig
-    ) async throws -> (title: String?, description: String?, openingIntro: String?, doubleRoundIntro: String?, finalPerilTeaser: String?, finalClue: FinalClue) {
+    ) async throws -> (title: String?, description: String?, openingIntro: String?, doubleRoundIntro: String?, finalPerilTeaser: String?, dialogueScript: GeneratedDialogueScriptPayload?, finalClue: FinalClue) {
         let themeRule: String
         if trulyRandom {
             themeRule = """
@@ -1253,18 +1346,48 @@ public final class BoardGeneratorService: Sendable {
         }
 
         let systemPrompt = """
-        Write a memorable Final Peril clue plus a catchy 2-5 word show title, crisp 1-sentence TV-guide episode description (no clue counts or AI clichés), and three optional 1-sentence host dialogue helpers (`openingIntro` welcoming players to the episode without mentioning player counts or naming categories, `doubleRoundIntro` kicking off Double Peril without naming categories, and `finalPerilTeaser` setting the stage for Final Peril).
+        Write a memorable Final Peril clue, a catchy 2-5 word show title, a crisp 1-sentence TV-guide episode description (no clue counts or AI clichés), AND a complete bundled templated host dialogue script (`dialogueScript`) written in character as \(hostProfile.name) (\(hostProfile.preset.displayName)) so the fast live model only has to do judging!
+        Host voice guidance:
+        \(hostProfile.effectivePersonaInstructions)
         \(themeRule)
         - The Final Peril clue MUST be written as a declarative Jeopardy statement (never a question ending in "?"), be challenging and iconic, and have an unmistakable single answer that was NOT already used earlier in the game.
         - CRITICAL: NEVER include the Final Peril answer (or any distinctive word/surname from it) inside the Final Peril "category" OR inside its "prompt"!
+        - For `dialogueScript`, use exact placeholders `{player}`, `{rival}`, `{category}`, `{answer}`, `{score}`, `{count}`, `{gap}`, `{round}` (keep every line brisk, spoken-word natural, 3–14 words max, zero AI clichés; NEVER leak `{answer}` inside `incorrectReboundPool`).
         Return ONLY valid JSON:
         {
           "title": "Catchy Episode Title",
           "description": "Playful 1-sentence episode preview",
-          "openingIntro": "Optional 1-sentence opening welcome (roster-neutral, never name categories)",
-          "doubleRoundIntro": "Optional 1-sentence Double Peril kickoff without naming categories",
-          "finalPerilTeaser": "Optional 1-sentence Final Peril stage setter",
+          "openingIntro": "Crisp 1-sentence opening welcome in character (roster-neutral, NEVER name categories)",
+          "doubleRoundIntro": "Crisp 1-sentence Double Peril kickoff without naming categories (may use {selector})",
+          "finalPerilTeaser": "Crisp 1-sentence Final Peril stage setter",
           "topicAlignmentCheck": "1-sentence verification that finalClue.category fits the episode theme AND finalClue.prompt + answer directly belong to finalClue.category",
+          "dialogueScript": {
+            "correctPool": ["6-8 varied crisp confirmations using {player}"],
+            "incorrectReboundPool": ["5-6 spoiler-free miss lines using {player} — NEVER include {answer}"],
+            "incorrectFinalPool": ["3-4 miss + {answer} reveal lines using {player} and {answer}"],
+            "noWinnerPool": ["3-4 triple-stumper reveal lines using {answer}"],
+            "phrasingWarningPool": ["2 Single Peril phrasing reminders using {player}"],
+            "beMoreSpecificPool": ["2 specificity prompts using {player}"],
+            "cutoffRescuePool": ["2 mic-cutoff prompts using {player}"],
+            "outOfNegativesPool": ["2 out-of-the-red celebrations using {player} and {score}"],
+            "narrativeTemplates": {
+              "takes_lead": "Short line with {player}",
+              "streak": "Short line with {player} and {count}",
+              "cat_sweep": "Short line with {player} and {category}",
+              "cat_near_sweep": "Short line with {player} and {category}",
+              "cat_perfect3": "Short line with {player} and {category}",
+              "cat_specialist": "Short line with {player}, {category}, and {count}",
+              "duel": "Short line with {player} and {rival}",
+              "lead_seesaw": "Short line with {player} and {count}",
+              "first_on_board": "Short line with {player}",
+              "cold_snap": "Short line with {player}",
+              "tight_race": "Short line with {player}, {rival}, and {gap}",
+              "pulling_away": "Short line with {player}",
+              "cat_kryptonite": "Short line with {player} and {category}",
+              "lead_drop": "Short line with {player} and {rival}",
+              "round_pacing": "Short line with {round}"
+            }
+          },
           "finalClue": {
             "category": "ALL CAPS CATEGORY",
             "prompt": "Declarative clue statement...",
@@ -1289,7 +1412,7 @@ public final class BoardGeneratorService: Sendable {
             userPrompt: userPrompt,
             config: config,
             temperature: 0.65,
-            maxTokens: 1024
+            maxTokens: 2400
         )
 
         guard let data = jsonStr.data(using: .utf8),
@@ -1315,7 +1438,7 @@ public final class BoardGeneratorService: Sendable {
                 fc.answer = fixedClue.answer
             }
         }
-        return (parsed.title, parsed.description, parsed.openingIntro, parsed.doubleRoundIntro, parsed.finalPerilTeaser, fc)
+        return (parsed.title, parsed.description, parsed.openingIntro, parsed.doubleRoundIntro, parsed.finalPerilTeaser, parsed.dialogueScript, fc)
     }
 
     private func placeDailyDoubles(in categories: inout [TriviaCategory], count: Int) {

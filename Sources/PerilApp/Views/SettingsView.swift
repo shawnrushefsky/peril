@@ -752,6 +752,10 @@ public struct SettingsView: View {
             }
 
             Section("Judging Speed") {
+                Toggle("Judge-Only Fast Mode (Use Board-Bundled Templated Dialogue)", isOn: $settings.judgeOnlyMode)
+                Text("The smart Board Writer pre-writes all host dialogue with {player} templates bundled right into the board, so the fast/local live model only outputs a compact verdict JSON (~5–8× faster, zero hallucinated banter).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 Toggle("Ultra-Fast Judging (Single-Shot Direct Audio + Instant Exact Matches)", isOn: $settings.fastJudgingEnabled)
                 Text("With Gemini or Baseten audio-capable models (e.g. meta-models/muse-spark-open), skips the separate STT round-trip by sending contestant WAV clips directly to the judge (~1.5–2s faster). Also resolves crystal-clear exact matches immediately.")
                     .font(.caption)

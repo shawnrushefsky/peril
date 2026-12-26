@@ -933,6 +933,8 @@ public final class GameEngine: ObservableObject {
                     playerNames: playerNames,
                     contestantsAlreadyIntroduced: !contestantBeats.isEmpty,
                     prewrittenIntro: self.selectedBoard.dialogueHelpers?.openingIntro,
+                    boardDialogueHelpers: self.selectedBoard.dialogueHelpers,
+                    judgeOnlyMode: self.settings.judgeOnlyMode,
                     llmConfig: llmCfg,
                     maxWaitSeconds: (llmCfg?.provider.isLocal == true) ? 6.0 : nil
                 )
@@ -1026,9 +1028,13 @@ public final class GameEngine: ObservableObject {
         let contestantBeats = (targetRound == .single) ? Player.buildContestantIntroSequence(players: players) : []
         let doubleIntroBanner: String = {
             if let customDouble = selectedBoard.dialogueHelpers?.doubleRoundIntro, !customDouble.isEmpty {
-                let punctuated = (customDouble.hasSuffix(".") || customDouble.hasSuffix("!") || customDouble.hasSuffix("?"))
-                    ? customDouble
-                    : "\(customDouble)."
+                let rendered = DialogueTemplateRenderer.render(customDouble, variables: ["selector": selectorName, "player": selectorName])
+                if rendered.localizedCaseInsensitiveContains(selectorName) {
+                    return rendered
+                }
+                let punctuated = (rendered.hasSuffix(".") || rendered.hasSuffix("!") || rendered.hasSuffix("?"))
+                    ? rendered
+                    : "\(rendered)."
                 return "\(punctuated) \(selectorName) selects first."
             }
             return "It's time for Double Peril! Values are doubled, and \(selectorName) selects first."
@@ -1041,11 +1047,16 @@ public final class GameEngine: ObservableObject {
         playSFX(.boardFill)
         broadcast()
 
-        // Pre-generate contestant roll call + remaining category intros + player-personalized rulings + round clues in background
+        // Pre-generate contestant roll call + remaining category intros + player-templated rulings + round clues in background
         let ttsCfg = currentTTSConfig()
         if settings.hostVoiceEnabled {
             var roundQueue = contestantBeats.map(\.line)
             roundQueue.append(contentsOf: categories.map(\.spokenIntroduction))
+            roundQueue.append(contentsOf: DialogueTemplateRenderer.prewarmableTemplatedLines(
+                boardHelpers: selectedBoard.dialogueHelpers,
+                hostProfile: hostProfile,
+                playerNames: playerNames
+            ))
             roundQueue.append(contentsOf: hostProfile.prewarmableStudioLines(playerNames: playerNames))
             roundQueue.append(contentsOf: buildRoundPrefetchQueue(includeCategoryIntros: false, categories: categories))
             let spokenQueue = roundQueue.map { spokenTextForTTS($0) }
@@ -1080,6 +1091,8 @@ public final class GameEngine: ObservableObject {
                     playerNames: playerNames,
                     contestantsAlreadyIntroduced: !contestantBeats.isEmpty,
                     prewrittenIntro: self.selectedBoard.dialogueHelpers?.openingIntro,
+                    boardDialogueHelpers: self.selectedBoard.dialogueHelpers,
+                    judgeOnlyMode: self.settings.judgeOnlyMode,
                     llmConfig: llmCfg,
                     maxWaitSeconds: (llmCfg?.provider.isLocal == true) ? 2.5 : nil
                 )
@@ -2272,7 +2285,10 @@ public final class GameEngine: ObservableObject {
         let promptText = ctx.clue.prompt
         let answerText = ctx.clue.answer
         let tidbitText = ctx.clue.hostTidbit
-        let hasDialogueHelpers = selectedBoard.dialogueHelpers != nil
+        let noWinnerLine = ctx.clue.hostNoWinnerLine
+        let boardHelpers = selectedBoard.dialogueHelpers
+        let judgeOnly = settings.judgeOnlyMode
+        let rotSeed = narrativeTracker.totalOutcomesRecorded + ctx.categoryIndex * 5 + ctx.clueIndex
         let delayMs = max(1200, (windowSecs * 1000) / 2)
         noWinnerPrefetchTask?.cancel()
         noWinnerPrefetchTask = Task { @MainActor [weak self] in
@@ -2284,7 +2300,11 @@ public final class GameEngine: ObservableObject {
                 expectedAnswer: answerText,
                 hostProfile: hostProfile,
                 clueTidbit: tidbitText,
-                boardHasDialogueHelpers: hasDialogueHelpers,
+                clueNoWinnerLine: noWinnerLine,
+                boardDialogueHelpers: boardHelpers,
+                boardHasDialogueHelpers: boardHelpers != nil,
+                judgeOnlyMode: judgeOnly,
+                rotationSeed: rotSeed,
                 llmConfig: llmCfg
             )
             guard !Task.isCancelled, self.phase == .buzzersOpen else { return }
@@ -2465,6 +2485,7 @@ public final class GameEngine: ObservableObject {
         let llmCfg = currentLLMConfig()
         let hostProfile = settings.activeHostProfile
         let fastMode = settings.fastJudgingEnabled
+        let judgeOnly = settings.judgeOnlyMode
         let currentRound = round
         let strictness = settings.questionStrictness
         let hints = [ctx.categoryTitle, ctx.clue.answer] + ctx.clue.acceptableAnswers + ["What is", "Who is", "Where is"]
@@ -2509,6 +2530,7 @@ public final class GameEngine: ObservableObject {
                     playerAlreadyUsedWarning: alreadyWarned,
                     hostProfile: hostProfile,
                     matchContext: matchContext,
+                    judgeOnlyMode: judgeOnly,
                     config: activeLLM
                 ) {
                     guard !Task.isCancelled, self.phase == .judging else { return }
@@ -2594,6 +2616,7 @@ public final class GameEngine: ObservableObject {
                 hostProfile: hostProfile,
                 matchContext: matchContext,
                 fastExactMatchEnabled: fastMode,
+                judgeOnlyMode: judgeOnly,
                 llmConfig: llmCfg
             )
 
@@ -2648,9 +2671,14 @@ public final class GameEngine: ObservableObject {
             scoreboardSummary: narrative.scoreboardSummary,
             narrativeBeats: narrative.beats,
             clueTidbit: ctx.clue.hostTidbit,
+            clueCorrectLine: ctx.clue.hostCorrectLine,
+            clueNoWinnerLine: ctx.clue.hostNoWinnerLine,
             categoryHostQuip: selectedBoard.hostQuip(forCategory: ctx.categoryTitle),
             prewrittenNarrativeLine: narrative.prewrittenCorrectLine,
-            boardHasDialogueHelpers: selectedBoard.dialogueHelpers != nil
+            narrativeMotif: narrative.primaryMotif,
+            boardDialogueHelpers: selectedBoard.dialogueHelpers,
+            boardHasDialogueHelpers: selectedBoard.dialogueHelpers != nil,
+            rotationSeed: narrativeTracker.totalOutcomesRecorded + ctx.categoryIndex * 5 + ctx.clueIndex
         )
     }
 
@@ -2842,7 +2870,10 @@ public final class GameEngine: ObservableObject {
         let prompt = ctx.clue.prompt
         let answer = ctx.clue.answer
         let tidbit = ctx.clue.hostTidbit
-        let hasDialogueHelpers = selectedBoard.dialogueHelpers != nil
+        let noWinnerLine = ctx.clue.hostNoWinnerLine
+        let boardHelpers = selectedBoard.dialogueHelpers
+        let judgeOnly = settings.judgeOnlyMode
+        let rotSeed = narrativeTracker.totalOutcomesRecorded + ctx.categoryIndex * 5 + ctx.clueIndex
 
         speechFlowTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -2852,7 +2883,11 @@ public final class GameEngine: ObservableObject {
                 expectedAnswer: answer,
                 hostProfile: hostProfile,
                 clueTidbit: tidbit,
-                boardHasDialogueHelpers: hasDialogueHelpers,
+                clueNoWinnerLine: noWinnerLine,
+                boardDialogueHelpers: boardHelpers,
+                boardHasDialogueHelpers: boardHelpers != nil,
+                judgeOnlyMode: judgeOnly,
+                rotationSeed: rotSeed,
                 llmConfig: llmCfg
             )
             guard !Task.isCancelled, self.phase == .clueResult else { return }
@@ -3225,6 +3260,7 @@ public final class GameEngine: ObservableObject {
         let llmCfg = currentLLMConfig()
         let hostProfile = settings.activeHostProfile
         let fastMode = settings.fastJudgingEnabled
+        let judgeOnly = settings.judgeOnlyMode
         let strictness = settings.questionStrictness
         let finalClue = selectedBoard.finalClue
 
@@ -3260,6 +3296,7 @@ public final class GameEngine: ObservableObject {
                             playerAlreadyUsedWarning: true,
                             hostProfile: hostProfile,
                             fastExactMatchEnabled: fastMode,
+                            judgeOnlyMode: judgeOnly,
                             llmConfig: llmCfg
                         )
                         return (pid, judged)

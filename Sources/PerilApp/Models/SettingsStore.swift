@@ -58,6 +58,7 @@ private struct PersistedSettings: Codable {
     var compiledHostPersonaSignature: String?
     var compiledHostPersonaModel: String?
     var fastJudgingEnabled: Bool?
+    var judgeOnlyMode: Bool?
 
     var questionStrictness: String?
     var buzzerLockoutMs: Int?
@@ -149,6 +150,9 @@ public final class SettingsStore: ObservableObject {
     @Published public var compiledHostPersonaSignature: String { didSet { save() } }
     @Published public var compiledHostPersonaModel: String { didSet { save() } }
     @Published public var fastJudgingEnabled: Bool { didSet { save() } }
+    /// When enabled, the live fast/local model performs ONLY judging (`{"verdict": ..., "confidence": ...}`)
+    /// while all spoken host dialogue is rendered instantaneously from the board's bundled smart-model templates!
+    @Published public var judgeOnlyMode: Bool { didSet { save() } }
 
     // MARK: - Game Rules & Audio Settings
     @Published public var questionStrictness: QuestionStrictness { didSet { save() } }
@@ -306,6 +310,7 @@ public final class SettingsStore: ObservableObject {
         self.compiledHostPersonaSignature = str(disk?.compiledHostPersonaSignature, "peril.compiledHostPersonaSignature", "")
         self.compiledHostPersonaModel = str(disk?.compiledHostPersonaModel, "peril.compiledHostPersonaModel", "")
         self.fastJudgingEnabled = flag(disk?.fastJudgingEnabled, "peril.fastJudgingEnabled", true)
+        self.judgeOnlyMode = flag(disk?.judgeOnlyMode, "peril.judgeOnlyMode", true)
 
         self.questionStrictness = QuestionStrictness(rawValue: str(disk?.questionStrictness, "peril.questionStrictness", "")) ?? .authentic
         self.buzzerLockoutMs = integer(disk?.buzzerLockoutMs, "peril.buzzerLockoutMs", 250)
@@ -443,6 +448,7 @@ public final class SettingsStore: ObservableObject {
             compiledHostPersonaSignature: compiledHostPersonaSignature,
             compiledHostPersonaModel: compiledHostPersonaModel,
             fastJudgingEnabled: fastJudgingEnabled,
+            judgeOnlyMode: judgeOnlyMode,
             questionStrictness: questionStrictness.rawValue,
             buzzerLockoutMs: buzzerLockoutMs,
             answerTimeSeconds: answerTimeSeconds,

@@ -451,6 +451,7 @@ public struct BoardGeneratorSheet: View {
                         mode: chosenMode,
                         trulyRandom: isRandom,
                         bankCandidates: candidates,
+                        hostProfile: settings.activeHostProfile,
                         config: cfg
                     ) { status in
                         Task { @MainActor in
@@ -475,6 +476,7 @@ public struct BoardGeneratorSheet: View {
                         mode: chosenMode,
                         trulyRandom: isRandom,
                         bankCandidates: candidates,
+                        hostProfile: settings.activeHostProfile,
                         config: cfg
                     ) { status in
                         Task { @MainActor in

@@ -16,14 +16,24 @@ public struct JudgeMatchContext: Sendable, Equatable {
     public let narrativeBeats: [String]
     /// Optional pre-authored, factually verified trivia tidbit from the smart Board Writer model.
     public let clueTidbit: String?
+    /// Optional pre-authored templated confirmation line for this clue (`{player}`).
+    public let clueCorrectLine: String?
+    /// Optional pre-authored triple-stumper / final reveal line for this clue.
+    public let clueNoWinnerLine: String?
     /// Optional short dry broadcast quip for this category from the smart Board Writer model.
     public let categoryHostQuip: String?
     /// Optional ready-to-speak full-game narrative line (e.g. duel, category specialist, sweep)
     /// so unambiguous exact matches can deliver live commentary in <1ms with zero LLM calls.
     public let prewrittenNarrativeLine: String?
+    /// Structured full-game narrative motif + template variables for board-bundled dialogue rendering.
+    public let narrativeMotif: NarrativeMotifEvent?
+    /// Full board-bundled smart-model dialogue script (pools + narrative templates + intros).
+    public let boardDialogueHelpers: BoardDialogueHelpers?
     /// True when the active board carries smart-model `BoardDialogueHelpers`, meaning clues without
     /// `clueTidbit` were deliberately left crisp and can skip live LLM calls on no-winner reveals.
     public let boardHasDialogueHelpers: Bool
+    /// Rotating turn counter so consecutive clues cycle smoothly through the board's template pools.
+    public let rotationSeed: Int
 
     public var hasDynamicMatchNote: Bool {
         takesLeadIfCorrect || exitsNegativesIfCorrect || currentStreak >= 2 || completesCategory || !narrativeBeats.isEmpty
@@ -41,9 +51,14 @@ public struct JudgeMatchContext: Sendable, Equatable {
         scoreboardSummary: String = "",
         narrativeBeats: [String] = [],
         clueTidbit: String? = nil,
+        clueCorrectLine: String? = nil,
+        clueNoWinnerLine: String? = nil,
         categoryHostQuip: String? = nil,
         prewrittenNarrativeLine: String? = nil,
-        boardHasDialogueHelpers: Bool = false
+        narrativeMotif: NarrativeMotifEvent? = nil,
+        boardDialogueHelpers: BoardDialogueHelpers? = nil,
+        boardHasDialogueHelpers: Bool = false,
+        rotationSeed: Int = 0
     ) {
         self.canRebound = canRebound
         self.allowBeMoreSpecific = allowBeMoreSpecific
@@ -57,11 +72,18 @@ public struct JudgeMatchContext: Sendable, Equatable {
         self.narrativeBeats = narrativeBeats
         let cleanTidbit = clueTidbit?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.clueTidbit = (cleanTidbit?.isEmpty == false) ? cleanTidbit : nil
+        let cleanCorrect = clueCorrectLine?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.clueCorrectLine = (cleanCorrect?.isEmpty == false) ? cleanCorrect : nil
+        let cleanNoWinner = clueNoWinnerLine?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.clueNoWinnerLine = (cleanNoWinner?.isEmpty == false) ? cleanNoWinner : nil
         let cleanQuip = categoryHostQuip?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.categoryHostQuip = (cleanQuip?.isEmpty == false) ? cleanQuip : nil
         let cleanNarrative = prewrittenNarrativeLine?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.prewrittenNarrativeLine = (cleanNarrative?.isEmpty == false) ? cleanNarrative : nil
-        self.boardHasDialogueHelpers = boardHasDialogueHelpers
+        self.narrativeMotif = narrativeMotif
+        self.boardDialogueHelpers = boardDialogueHelpers
+        self.boardHasDialogueHelpers = boardHasDialogueHelpers || (boardDialogueHelpers != nil)
+        self.rotationSeed = rotationSeed
     }
 }
 
@@ -318,21 +340,28 @@ public final class JudgeService: Sendable {
         playerNames: [String] = [],
         contestantsAlreadyIntroduced: Bool = false,
         prewrittenIntro: String? = nil,
+        boardDialogueHelpers: BoardDialogueHelpers? = nil,
+        judgeOnlyMode: Bool = false,
         llmConfig: LLMConfig?,
         maxWaitSeconds: Double? = nil
     ) async -> String {
         guard hostProfile.introEnabled else {
             return "Welcome to Peril! Here are our categories."
         }
-        // Zero-LLM fast-path: if the smart Board Writer pre-authored a crisp opening welcome and the
-        // host is using the classic broadcast persona, use it immediately with zero live LLM latency!
-        if hostProfile.usesStandardBroadcastStyle,
-           let pre = prewrittenIntro?.trimmingCharacters(in: .whitespacesAndNewlines),
+        // Zero-LLM fast-path: if the smart Board Writer pre-authored a crisp opening welcome in this
+        // host persona (or Judge-Only Mode is active), speak it immediately with zero live LLM latency!
+        let personaAllowsPrewritten = hostProfile.usesStandardBroadcastStyle
+            || (boardDialogueHelpers?.matchesPersona(hostProfile) == true)
+        if personaAllowsPrewritten,
+           let pre = (prewrittenIntro ?? boardDialogueHelpers?.openingIntro)?.trimmingCharacters(in: .whitespacesAndNewlines),
            !pre.isEmpty {
             let punctuated = (pre.hasSuffix(".") || pre.hasSuffix("!") || pre.hasSuffix("?")) ? pre : "\(pre)."
             return contestantsAlreadyIntroduced ? "Thank you! \(punctuated)" : punctuated
         }
         let fallback = hostProfile.fallbackIntro(boardTitle: boardTitle)
+        if judgeOnlyMode {
+            return contestantsAlreadyIntroduced ? "Thank you! \(fallback)" : fallback
+        }
         guard let config = llmConfig, config.isConfigured else {
             return fallback
         }
@@ -380,36 +409,45 @@ public final class JudgeService: Sendable {
     }
 
     /// Generates an authentic Jeopardy-style reveal when nobody rings in.
-    /// Zero-LLM fast-path: when the host uses the standard classic broadcast voice and either a smart-model
-    /// `clueTidbit` is pre-written OR the board already ran through smart dialogue authoring (`boardHasDialogueHelpers`),
-    /// returns immediately in 0ms without calling any live LLM!
+    /// Zero-LLM fast-path: when `judgeOnlyMode` is enabled OR the board carries smart-model dialogue helpers
+    /// matching the host persona, renders immediately in 0ms from the board's bundled script with ZERO live LLM call!
     public func generateNoWinnerReveal(
         category: String,
         cluePrompt: String,
         expectedAnswer: String,
         hostProfile: HostProfile,
         clueTidbit: String? = nil,
+        clueNoWinnerLine: String? = nil,
+        boardDialogueHelpers: BoardDialogueHelpers? = nil,
         boardHasDialogueHelpers: Bool = false,
+        judgeOnlyMode: Bool = false,
+        rotationSeed: Int = 0,
         llmConfig: LLMConfig?
     ) async -> String {
         let cleanTidbit = clueTidbit?.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasTidbit = (cleanTidbit?.isEmpty == false)
+        let hasCustomReveal = (clueNoWinnerLine?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+        let hasHelpers = boardHasDialogueHelpers || (boardDialogueHelpers != nil)
 
-        let fallback: String
-        if let tidbit = cleanTidbit, !tidbit.isEmpty {
-            fallback = Self.appendDialogueHelper(tidbit, to: "We were looking for \(expectedAnswer).")
-        } else {
-            fallback = [
-                "Nobody? We were looking for \(expectedAnswer).",
-                "Time's up—that one was \(expectedAnswer).",
-                "Tough clue—we needed \(expectedAnswer)."
-            ].randomElement()!
+        if judgeOnlyMode || (hostProfile.usesStandardBroadcastStyle && (hasTidbit || hasCustomReveal || hasHelpers)) {
+            return DialogueTemplateRenderer.resolveNoWinnerReveal(
+                expectedAnswer: expectedAnswer,
+                clueNoWinnerLine: clueNoWinnerLine,
+                clueTidbit: cleanTidbit,
+                boardHelpers: boardDialogueHelpers,
+                hostProfile: hostProfile,
+                rotationSeed: rotationSeed
+            )
         }
 
-        // Skip live LLM generation completely when prewritten dialogue is already sufficient!
-        if hostProfile.usesStandardBroadcastStyle && (hasTidbit || boardHasDialogueHelpers) {
-            return fallback
-        }
+        let fallback = DialogueTemplateRenderer.resolveNoWinnerReveal(
+            expectedAnswer: expectedAnswer,
+            clueNoWinnerLine: clueNoWinnerLine,
+            clueTidbit: cleanTidbit,
+            boardHelpers: boardDialogueHelpers,
+            hostProfile: hostProfile,
+            rotationSeed: rotationSeed
+        )
 
         guard let config = llmConfig, config.isConfigured else {
             return fallback
@@ -494,6 +532,7 @@ public final class JudgeService: Sendable {
         playerAlreadyUsedWarning: Bool,
         hostProfile: HostProfile = HostProfile(),
         matchContext: JudgeMatchContext = JudgeMatchContext(),
+        judgeOnlyMode: Bool = false,
         config: LLMConfig
     ) async throws -> JudgeResult {
         let phrasingRule = buildPhrasingRule(
@@ -501,21 +540,44 @@ public final class JudgeService: Sendable {
             strictness: strictness,
             playerAlreadyUsedWarning: playerAlreadyUsedWarning
         )
-        let systemPrompt = buildJudgeSystemPrompt(
-            hostProfile: hostProfile,
-            phrasingRule: phrasingRule,
-            matchContext: matchContext,
-            includeTranscriptField: true
-        )
         let alts = acceptableAnswers.isEmpty ? "None" : acceptableAnswers.joined(separator: ", ")
-        let matchNote = buildMatchNote(matchContext: matchContext, playerName: playerName)
-        let userPrompt = """
-        Round: \(round.displayTitle) | Cat: \(category)
-        Clue: \(cluePrompt)
-        Answer: \(expectedAnswer) | Alts: \(alts)
-        Player: \(playerName)\(matchNote)
-        Listen to the attached audio carefully. Ignore any chimes, beeps, buzzers, or studio sound effects—transcribe ONLY what the human player \(playerName) spoke in "transcript" (empty string if no speech), and judge it. Pay close attention to short proper nouns, names, and words phonetically close to the expected answer (for example, do not mishear a short name like "Toto" as a common word like "talking" when the audio acoustically matches the name—but never fabricate the answer if they clearly said something unrelated).
-        """
+
+        let systemPrompt: String
+        let userPrompt: String
+        let temperature: Double
+        let maxTokens: Int
+        if judgeOnlyMode {
+            systemPrompt = buildJudgeOnlySystemPrompt(
+                phrasingRule: phrasingRule,
+                matchContext: matchContext,
+                includeTranscriptField: true
+            )
+            userPrompt = """
+            Round: \(round.displayTitle) | Cat: \(category)
+            Clue: \(cluePrompt)
+            Answer: \(expectedAnswer) | Alts: \(alts)
+            Listen to the attached audio carefully. Ignore studio chimes/beeps—transcribe ONLY what the player spoke in "transcript" (empty string if no speech), and output the verdict JSON only.
+            """
+            temperature = 0.0
+            maxTokens = 120
+        } else {
+            systemPrompt = buildJudgeSystemPrompt(
+                hostProfile: hostProfile,
+                phrasingRule: phrasingRule,
+                matchContext: matchContext,
+                includeTranscriptField: true
+            )
+            let matchNote = buildMatchNote(matchContext: matchContext, playerName: playerName)
+            userPrompt = """
+            Round: \(round.displayTitle) | Cat: \(category)
+            Clue: \(cluePrompt)
+            Answer: \(expectedAnswer) | Alts: \(alts)
+            Player: \(playerName)\(matchNote)
+            Listen to the attached audio carefully. Ignore any chimes, beeps, buzzers, or studio sound effects—transcribe ONLY what the human player \(playerName) spoke in "transcript" (empty string if no speech), and judge it. Pay close attention to short proper nouns, names, and words phonetically close to the expected answer (for example, do not mishear a short name like "Toto" as a common word like "talking" when the audio acoustically matches the name—but never fabricate the answer if they clearly said something unrelated).
+            """
+            temperature = 0.30
+            maxTokens = 260
+        }
 
         let jsonStr = try await llmClient.completeAudioJSON(
             systemPrompt: systemPrompt,
@@ -523,8 +585,8 @@ public final class JudgeService: Sendable {
             audioData: audioData,
             mimeType: mimeType,
             config: config,
-            temperature: 0.30,
-            maxTokens: 260
+            temperature: temperature,
+            maxTokens: maxTokens
         )
 
         guard let data = jsonStr.data(using: .utf8),
@@ -536,9 +598,12 @@ public final class JudgeService: Sendable {
         let result = buildResult(
             from: decoded,
             playerName: playerName,
+            expectedAnswer: expectedAnswer,
+            categoryTitle: category,
             transcript: transcript,
             hostProfile: hostProfile,
-            matchContext: matchContext
+            matchContext: matchContext,
+            judgeOnlyMode: judgeOnlyMode
         )
         if !transcript.isEmpty && result.verdict != .needsMoreSpecific && result.verdict != .cutOff && !matchContext.hasDynamicMatchNote {
             let cacheKey = cache.judgeKey(
@@ -573,16 +638,31 @@ public final class JudgeService: Sendable {
         hostProfile: HostProfile = HostProfile(),
         matchContext: JudgeMatchContext = JudgeMatchContext(),
         fastExactMatchEnabled: Bool = false,
+        judgeOnlyMode: Bool = false,
         llmConfig: LLMConfig?
     ) async -> JudgeResult {
         let trimmed = playerTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
-            var line = hostProfile.fallbackIncorrectLine(playerName: playerName)
-            if !matchContext.canRebound && hostProfile.usesStandardBroadcastStyle {
-                line = Self.appendDialogueHelper("We were looking for \(expectedAnswer).", to: line)
-                if let tidbit = matchContext.clueTidbit, !tidbit.isEmpty {
-                    line = Self.appendDialogueHelper(tidbit, to: line)
+            let line: String
+            if judgeOnlyMode {
+                line = DialogueTemplateRenderer.resolveHostResponse(
+                    verdict: .incorrect,
+                    playerName: playerName,
+                    expectedAnswer: expectedAnswer,
+                    categoryTitle: category,
+                    hostProfile: hostProfile,
+                    matchContext: matchContext,
+                    rotationSeed: matchContext.rotationSeed
+                )
+            } else {
+                var fallbackLine = hostProfile.fallbackIncorrectLine(playerName: playerName)
+                if !matchContext.canRebound && hostProfile.usesStandardBroadcastStyle {
+                    fallbackLine = Self.appendDialogueHelper("We were looking for \(expectedAnswer).", to: fallbackLine)
+                    if let tidbit = matchContext.clueTidbit, !tidbit.isEmpty {
+                        fallbackLine = Self.appendDialogueHelper(tidbit, to: fallbackLine)
+                    }
                 }
+                line = fallbackLine
             }
             return JudgeResult(
                 verdict: .incorrect,
@@ -594,18 +674,20 @@ public final class JudgeService: Sendable {
             )
         }
 
-        // Tier-1 <1ms zero-LLM fast-path: resolves unambiguous exact matches instantaneously using prewritten
-        // host rulings, smart-model tidbits/quips, and prewritten full-game narrative lines — skipping live LLM
-        // generation entirely for offline, local models, and standard classic broadcasts!
+        // Tier-1 <1ms zero-LLM fast-path: resolves unambiguous exact matches instantaneously using
+        // bundled smart-model templates, verified tidbits/quips, and live narrative beats!
         let hasLiveLLM = (llmConfig?.isConfigured == true)
-        let canUsePrewrittenExactPath = (llmConfig == nil || llmConfig?.isConfigured == false || llmConfig?.provider.isLocal == true || hostProfile.usesStandardBroadcastStyle)
-        let hasUnwrittenNarrativeForLiveLLM = hasLiveLLM
+        let canUsePrewrittenExactPath = judgeOnlyMode
+            || (llmConfig == nil || llmConfig?.isConfigured == false || llmConfig?.provider.isLocal == true || hostProfile.usesStandardBroadcastStyle)
+        let hasUnwrittenNarrativeForLiveLLM = !judgeOnlyMode
+            && hasLiveLLM
             && !matchContext.narrativeBeats.isEmpty
             && !(hostProfile.usesStandardBroadcastStyle && matchContext.prewrittenNarrativeLine != nil)
         if canUsePrewrittenExactPath,
            fastExactMatchEnabled,
            !hasUnwrittenNarrativeForLiveLLM,
            let instant = tryInstantExactMatch(
+                category: category,
                 expectedAnswer: expectedAnswer,
                 acceptableAnswers: acceptableAnswers,
                 playerName: playerName,
@@ -614,7 +696,8 @@ public final class JudgeService: Sendable {
                 strictness: strictness,
                 playerAlreadyUsedWarning: playerAlreadyUsedWarning,
                 hostProfile: hostProfile,
-                matchContext: matchContext
+                matchContext: matchContext,
+                judgeOnlyMode: judgeOnlyMode
            ) {
             return instant
         }
@@ -633,10 +716,12 @@ public final class JudgeService: Sendable {
                     playerAlreadyUsedWarning: playerAlreadyUsedWarning,
                     hostProfile: hostProfile,
                     matchContext: matchContext,
+                    judgeOnlyMode: judgeOnlyMode,
                     config: config
                 )
             } catch {
                 var fallback = evaluateLocally(
+                    category: category,
                     expectedAnswer: expectedAnswer,
                     acceptableAnswers: acceptableAnswers,
                     playerName: playerName,
@@ -645,7 +730,8 @@ public final class JudgeService: Sendable {
                     strictness: strictness,
                     playerAlreadyUsedWarning: playerAlreadyUsedWarning,
                     hostProfile: hostProfile,
-                    matchContext: matchContext
+                    matchContext: matchContext,
+                    judgeOnlyMode: judgeOnlyMode
                 )
                 fallback.reasoning += " (LLM fallback due to: \(error.localizedDescription))"
                 return fallback
@@ -653,6 +739,7 @@ public final class JudgeService: Sendable {
         }
 
         return evaluateLocally(
+            category: category,
             expectedAnswer: expectedAnswer,
             acceptableAnswers: acceptableAnswers,
             playerName: playerName,
@@ -661,11 +748,13 @@ public final class JudgeService: Sendable {
             strictness: strictness,
             playerAlreadyUsedWarning: playerAlreadyUsedWarning,
             hostProfile: hostProfile,
-            matchContext: matchContext
+            matchContext: matchContext,
+            judgeOnlyMode: judgeOnlyMode
         )
     }
 
     private func tryInstantExactMatch(
+        category: String,
         expectedAnswer: String,
         acceptableAnswers: [String],
         playerName: String,
@@ -674,7 +763,8 @@ public final class JudgeService: Sendable {
         strictness: QuestionStrictness,
         playerAlreadyUsedWarning: Bool,
         hostProfile: HostProfile,
-        matchContext: JudgeMatchContext
+        matchContext: JudgeMatchContext,
+        judgeOnlyMode: Bool
     ) -> JudgeResult? {
         let stripped = Self.normalizeAnswer(Self.stripQuestionPrefix(playerTranscript))
         let candidates = ([expectedAnswer] + acceptableAnswers).map(Self.normalizeAnswer).filter { !$0.isEmpty }
@@ -682,29 +772,43 @@ public final class JudgeService: Sendable {
 
         let hasQ = Self.isInFormOfQuestion(playerTranscript)
         if hasQ || strictness == .relaxed {
-            var line: String
-            if matchContext.exitsNegativesIfCorrect {
-                line = hostProfile.fallbackOutOfNegativesLine(playerName: playerName, newScore: matchContext.projectedScoreIfCorrect)
+            let line: String
+            if judgeOnlyMode || matchContext.boardDialogueHelpers?.hasTemplatedDialoguePools == true {
+                line = DialogueTemplateRenderer.resolveHostResponse(
+                    verdict: .correct,
+                    playerName: playerName,
+                    expectedAnswer: expectedAnswer,
+                    categoryTitle: category,
+                    hostProfile: hostProfile,
+                    matchContext: matchContext,
+                    rotationSeed: matchContext.rotationSeed
+                )
             } else {
-                line = hostProfile.fallbackCorrectLine(playerName: playerName)
-                if let prewrittenBeat = matchContext.prewrittenNarrativeLine, !prewrittenBeat.isEmpty {
-                    line = Self.appendDialogueHelper(prewrittenBeat, to: line)
-                    if matchContext.completesCategory, let quip = matchContext.categoryHostQuip, !quip.isEmpty {
-                        line = Self.appendDialogueHelper(quip, to: line)
+                var built: String
+                if matchContext.exitsNegativesIfCorrect {
+                    built = hostProfile.fallbackOutOfNegativesLine(playerName: playerName, newScore: matchContext.projectedScoreIfCorrect)
+                } else {
+                    built = hostProfile.fallbackCorrectLine(playerName: playerName)
+                    if let prewrittenBeat = matchContext.prewrittenNarrativeLine, !prewrittenBeat.isEmpty {
+                        built = Self.appendDialogueHelper(prewrittenBeat, to: built)
+                        if matchContext.completesCategory, let quip = matchContext.categoryHostQuip, !quip.isEmpty {
+                            built = Self.appendDialogueHelper(quip, to: built)
+                        }
+                    } else if matchContext.takesLeadIfCorrect {
+                        built += " That puts \(playerName) in the lead!"
+                    } else if matchContext.currentStreak >= 2 {
+                        built += " That's \(matchContext.currentStreak + 1) in a row!"
+                    } else if matchContext.completesCategory {
+                        if let quip = matchContext.categoryHostQuip, !quip.isEmpty {
+                            built = Self.appendDialogueHelper(quip, to: built)
+                        } else {
+                            built += " That finishes off the category."
+                        }
+                    } else if let tidbit = matchContext.clueTidbit, !tidbit.isEmpty {
+                        built = Self.appendDialogueHelper(tidbit, to: built)
                     }
-                } else if matchContext.takesLeadIfCorrect {
-                    line += " That puts \(playerName) in the lead!"
-                } else if matchContext.currentStreak >= 2 {
-                    line += " That's \(matchContext.currentStreak + 1) in a row!"
-                } else if matchContext.completesCategory {
-                    if let quip = matchContext.categoryHostQuip, !quip.isEmpty {
-                        line = Self.appendDialogueHelper(quip, to: line)
-                    } else {
-                        line += " That finishes off the category."
-                    }
-                } else if let tidbit = matchContext.clueTidbit, !tidbit.isEmpty {
-                    line = Self.appendDialogueHelper(tidbit, to: line)
                 }
+                line = built
             }
             return JudgeResult(
                 verdict: .correct,
@@ -714,13 +818,16 @@ public final class JudgeService: Sendable {
                 transcript: playerTranscript,
                 usedFallback: false
             )
-        } else if strictness == .authentic && round == .single && !playerAlreadyUsedWarning && hostProfile.usesStandardBroadcastStyle {
-            var warnLine = matchContext.exitsNegativesIfCorrect
-                ? "We'll give you that one, \(playerName)—that gets you out of the red, just remember your phrasing next time."
-                : "We'll give you that one, \(playerName)—just remember your phrasing next time."
-            if !matchContext.exitsNegativesIfCorrect, let tidbit = matchContext.clueTidbit, !tidbit.isEmpty {
-                warnLine = Self.appendDialogueHelper(tidbit, to: warnLine)
-            }
+        } else if strictness == .authentic && round == .single && !playerAlreadyUsedWarning && (judgeOnlyMode || hostProfile.usesStandardBroadcastStyle) {
+            let warnLine = DialogueTemplateRenderer.resolveHostResponse(
+                verdict: .phrasingWarning,
+                playerName: playerName,
+                expectedAnswer: expectedAnswer,
+                categoryTitle: category,
+                hostProfile: hostProfile,
+                matchContext: matchContext,
+                rotationSeed: matchContext.rotationSeed
+            )
             return JudgeResult(
                 verdict: .phrasingWarning,
                 confidence: 1.0,
@@ -745,10 +852,14 @@ public final class JudgeService: Sendable {
         playerAlreadyUsedWarning: Bool,
         hostProfile: HostProfile,
         matchContext: JudgeMatchContext,
+        judgeOnlyMode: Bool,
         config: LLMConfig
     ) async throws -> JudgeResult {
-        // Check persistent lazy cache first (skip when dynamic match context like streaks/lead changes is active
-        // so streak commentary is always live and never replayed out of context!)
+        // Check persistent lazy cache first. In judgeOnlyMode, the verdict depends ONLY on the answer & rules
+        // (never dynamic match state!), so we can reuse cached verdicts and dynamically re-render templated dialogue!
+        let cacheSig = judgeOnlyMode
+            ? "judge_only_v1|spec:\(matchContext.allowBeMoreSpecific)|cut:\(matchContext.allowCutoffRetry)"
+            : "v3|\(hostProfile.cacheSignature)|reb:\(matchContext.canRebound)|tid:\(matchContext.clueTidbit ?? "")"
         let cacheKey = cache.judgeKey(
             provider: config.provider,
             model: config.model,
@@ -759,10 +870,21 @@ public final class JudgeService: Sendable {
             round: round,
             strictness: strictness,
             playerAlreadyUsedWarning: playerAlreadyUsedWarning,
-            hostSignature: "v2|\(hostProfile.cacheSignature)|reb:\(matchContext.canRebound)"
+            hostSignature: cacheSig
         )
-        if !matchContext.hasDynamicMatchNote,
-           let cached = cache.lookupJudge(key: cacheKey, playerName: playerName, transcript: playerTranscript) {
+        if (judgeOnlyMode || !matchContext.hasDynamicMatchNote),
+           var cached = cache.lookupJudge(key: cacheKey, playerName: playerName, transcript: playerTranscript) {
+            if judgeOnlyMode {
+                cached.hostResponse = DialogueTemplateRenderer.resolveHostResponse(
+                    verdict: cached.verdict,
+                    playerName: playerName,
+                    expectedAnswer: expectedAnswer,
+                    categoryTitle: category,
+                    hostProfile: hostProfile,
+                    matchContext: matchContext,
+                    rotationSeed: matchContext.rotationSeed
+                )
+            }
             return cached
         }
 
@@ -771,28 +893,50 @@ public final class JudgeService: Sendable {
             strictness: strictness,
             playerAlreadyUsedWarning: playerAlreadyUsedWarning
         )
-        let systemPrompt = buildJudgeSystemPrompt(
-            hostProfile: hostProfile,
-            phrasingRule: phrasingRule,
-            matchContext: matchContext,
-            includeTranscriptField: false
-        )
-
         let alts = acceptableAnswers.isEmpty ? "None" : acceptableAnswers.joined(separator: ", ")
-        let matchNote = buildMatchNote(matchContext: matchContext, playerName: playerName)
-        let userPrompt = """
-        Round: \(round.displayTitle) | Cat: \(category)
-        Clue: \(cluePrompt)
-        Answer: \(expectedAnswer) | Alts: \(alts)
-        Player: \(playerName) | Said: "\(playerTranscript)"\(matchNote)
-        """
+
+        let systemPrompt: String
+        let userPrompt: String
+        let temperature: Double
+        let maxTokens: Int
+        if judgeOnlyMode {
+            systemPrompt = buildJudgeOnlySystemPrompt(
+                phrasingRule: phrasingRule,
+                matchContext: matchContext,
+                includeTranscriptField: false
+            )
+            userPrompt = """
+            Round: \(round.displayTitle) | Cat: \(category)
+            Clue: \(cluePrompt)
+            Answer: \(expectedAnswer) | Alts: \(alts)
+            Player Said: "\(playerTranscript)"
+            """
+            temperature = 0.0
+            maxTokens = 64
+        } else {
+            systemPrompt = buildJudgeSystemPrompt(
+                hostProfile: hostProfile,
+                phrasingRule: phrasingRule,
+                matchContext: matchContext,
+                includeTranscriptField: false
+            )
+            let matchNote = buildMatchNote(matchContext: matchContext, playerName: playerName)
+            userPrompt = """
+            Round: \(round.displayTitle) | Cat: \(category)
+            Clue: \(cluePrompt)
+            Answer: \(expectedAnswer) | Alts: \(alts)
+            Player: \(playerName) | Said: "\(playerTranscript)"\(matchNote)
+            """
+            temperature = 0.32
+            maxTokens = 230
+        }
 
         let jsonStr = try await llmClient.completeJSON(
             systemPrompt: systemPrompt,
             userPrompt: userPrompt,
             config: config,
-            temperature: 0.32,
-            maxTokens: 230
+            temperature: temperature,
+            maxTokens: maxTokens
         )
 
         guard let data = jsonStr.data(using: .utf8),
@@ -803,11 +947,14 @@ public final class JudgeService: Sendable {
         let result = buildResult(
             from: decoded,
             playerName: playerName,
+            expectedAnswer: expectedAnswer,
+            categoryTitle: category,
             transcript: playerTranscript,
             hostProfile: hostProfile,
-            matchContext: matchContext
+            matchContext: matchContext,
+            judgeOnlyMode: judgeOnlyMode
         )
-        if result.verdict != .needsMoreSpecific && result.verdict != .cutOff && !matchContext.hasDynamicMatchNote {
+        if result.verdict != .needsMoreSpecific && result.verdict != .cutOff && (judgeOnlyMode || !matchContext.hasDynamicMatchNote) {
             cache.storeJudge(key: cacheKey, result: result, playerName: playerName)
         }
         return result
@@ -863,6 +1010,40 @@ public final class JudgeService: Sendable {
                 return "Question phrasing ('What is/Who is/Where is...') IS strictly required now; missing phrasing = 'incorrect'."
             }
         }
+    }
+
+    /// Ultra-compact Judge-Only system prompt for fast/small local models: zero host persona or
+    /// dialogue generation — outputs ONLY `{"verdict": ..., "confidence": ...}` (~12 tokens!) so
+    /// all spoken dialogue comes from the board's bundled smart-model templates.
+    public func buildJudgeOnlySystemPrompt(
+        phrasingRule: String,
+        matchContext: JudgeMatchContext,
+        includeTranscriptField: Bool
+    ) -> String {
+        let transcriptField = includeTranscriptField ? "\n  \"transcript\": \"verbatim words player spoke\"," : ""
+        let specificityRule = matchContext.allowBeMoreSpecific
+            ? "- Ambiguous but on the right track (e.g. 'Roosevelt' when Teddy vs. Franklin matters, or 'Carolina' instead of 'North Carolina'): return \"needs_more_specific\"."
+            : "- Do NOT return \"needs_more_specific\"; rule definitively \"correct\" or \"incorrect\"."
+        let cutoffRule = matchContext.allowCutoffRetry
+            ? "- Clearly cut off mid-sentence/mid-word or bare starter ('What is...', 'Um...', silence/chime only): return \"cut_off\"."
+            : "- Do NOT return \"cut_off\"."
+        let verdictList = matchContext.allowCutoffRetry
+            ? "\"correct\" | \"incorrect\" | \"phrasing_warning\" | \"needs_more_specific\" | \"cut_off\""
+            : "\"correct\" | \"incorrect\" | \"phrasing_warning\" | \"needs_more_specific\""
+
+        return """
+        You are a strict, fast trivia judge. Do NOT write host commentary or explanations.
+        Rules:
+        - Tolerate minor speech-to-text slips/homophones; accept unambiguous surnames, standard synonyms, equivalent titles.
+        - Phrasing: \(phrasingRule)
+        \(specificityRule)
+        \(cutoffRule)
+        Return ONLY valid JSON:
+        {\(transcriptField)
+          "verdict": \(verdictList),
+          "confidence": 0.95
+        }
+        """
     }
 
     func buildJudgeSystemPrompt(
@@ -936,9 +1117,12 @@ public final class JudgeService: Sendable {
     private func buildResult(
         from decoded: LLMJudgePayload,
         playerName: String,
+        expectedAnswer: String = "",
+        categoryTitle: String = "",
         transcript: String,
         hostProfile: HostProfile,
-        matchContext: JudgeMatchContext
+        matchContext: JudgeMatchContext,
+        judgeOnlyMode: Bool = false
     ) -> JudgeResult {
         let verdict: JudgeVerdict
         switch decoded.verdict.lowercased() {
@@ -947,6 +1131,26 @@ public final class JudgeService: Sendable {
         case "needs_more_specific": verdict = matchContext.allowBeMoreSpecific ? .needsMoreSpecific : .incorrect
         case "cut_off", "cutoff", "incomplete": verdict = matchContext.allowCutoffRetry ? .cutOff : .incorrect
         default: verdict = .incorrect
+        }
+
+        if judgeOnlyMode {
+            let scriptedLine = DialogueTemplateRenderer.resolveHostResponse(
+                verdict: verdict,
+                playerName: playerName,
+                expectedAnswer: expectedAnswer,
+                categoryTitle: categoryTitle,
+                hostProfile: hostProfile,
+                matchContext: matchContext,
+                rotationSeed: matchContext.rotationSeed
+            )
+            return JudgeResult(
+                verdict: verdict,
+                confidence: decoded.confidence ?? 0.9,
+                hostResponse: scriptedLine,
+                reasoning: decoded.reasoning ?? "Judged in Judge-Only Mode.",
+                transcript: transcript,
+                usedFallback: false
+            )
         }
 
         let fallbackHostLine: String
@@ -1005,6 +1209,7 @@ public final class JudgeService: Sendable {
     // MARK: - Local Deterministic Fallback Judge (Works Offline / Without Keys)
 
     public func evaluateLocally(
+        category: String = "",
         expectedAnswer: String,
         acceptableAnswers: [String],
         playerName: String,
@@ -1013,7 +1218,8 @@ public final class JudgeService: Sendable {
         strictness: QuestionStrictness,
         playerAlreadyUsedWarning: Bool,
         hostProfile: HostProfile = HostProfile(),
-        matchContext: JudgeMatchContext = JudgeMatchContext()
+        matchContext: JudgeMatchContext = JudgeMatchContext(),
+        judgeOnlyMode: Bool = false
     ) -> JudgeResult {
         let hasQuestionForm = Self.isInFormOfQuestion(playerTranscript)
         let strippedPlayer = Self.normalizeAnswer(Self.stripQuestionPrefix(playerTranscript))
@@ -1043,25 +1249,50 @@ public final class JudgeService: Sendable {
         let factuallyCorrect = bestScore >= 0.78
 
         if !factuallyCorrect {
+            let line = judgeOnlyMode
+                ? DialogueTemplateRenderer.resolveHostResponse(
+                    verdict: .incorrect,
+                    playerName: playerName,
+                    expectedAnswer: expectedAnswer,
+                    categoryTitle: category,
+                    hostProfile: hostProfile,
+                    matchContext: matchContext,
+                    rotationSeed: matchContext.rotationSeed
+                )
+                : hostProfile.fallbackIncorrectLine(playerName: playerName)
             return JudgeResult(
                 verdict: .incorrect,
                 confidence: max(0.6, 1.0 - bestScore),
-                hostResponse: hostProfile.fallbackIncorrectLine(playerName: playerName),
+                hostResponse: line,
                 reasoning: "Local matcher similarity \(Int(bestScore * 100))% for '\(strippedPlayer)'.",
                 transcript: playerTranscript,
                 usedFallback: true
             )
         }
 
-        var correctHostLine = matchContext.exitsNegativesIfCorrect
-            ? hostProfile.fallbackOutOfNegativesLine(playerName: playerName, newScore: matchContext.projectedScoreIfCorrect)
-            : hostProfile.fallbackCorrectLine(playerName: playerName)
-        if !matchContext.exitsNegativesIfCorrect {
-            if matchContext.completesCategory, let quip = matchContext.categoryHostQuip, !quip.isEmpty {
-                correctHostLine = Self.appendDialogueHelper(quip, to: correctHostLine)
-            } else if let tidbit = matchContext.clueTidbit, !tidbit.isEmpty {
-                correctHostLine = Self.appendDialogueHelper(tidbit, to: correctHostLine)
+        let correctHostLine: String
+        if judgeOnlyMode || matchContext.boardDialogueHelpers?.hasTemplatedDialoguePools == true {
+            correctHostLine = DialogueTemplateRenderer.resolveHostResponse(
+                verdict: .correct,
+                playerName: playerName,
+                expectedAnswer: expectedAnswer,
+                categoryTitle: category,
+                hostProfile: hostProfile,
+                matchContext: matchContext,
+                rotationSeed: matchContext.rotationSeed
+            )
+        } else {
+            var built = matchContext.exitsNegativesIfCorrect
+                ? hostProfile.fallbackOutOfNegativesLine(playerName: playerName, newScore: matchContext.projectedScoreIfCorrect)
+                : hostProfile.fallbackCorrectLine(playerName: playerName)
+            if !matchContext.exitsNegativesIfCorrect {
+                if matchContext.completesCategory, let quip = matchContext.categoryHostQuip, !quip.isEmpty {
+                    built = Self.appendDialogueHelper(quip, to: built)
+                } else if let tidbit = matchContext.clueTidbit, !tidbit.isEmpty {
+                    built = Self.appendDialogueHelper(tidbit, to: built)
+                }
             }
+            correctHostLine = built
         }
 
         switch strictness {
