@@ -7,6 +7,8 @@ public struct TVBoardView: View {
     @ObservedObject public var engine: GameEngine
     private let tvManager: TVWindowManager?
     private let audioOutput: AudioOutputManager?
+    private let interactivePlayerId: String?
+    private let onSelectClue: ((Int, Int) -> Void)?
 
     @State private var isHoveringStage: Bool = false
 
@@ -20,11 +22,15 @@ public struct TVBoardView: View {
     public init(
         engine: GameEngine,
         tvManager: TVWindowManager? = nil,
-        audioOutput: AudioOutputManager? = nil
+        audioOutput: AudioOutputManager? = nil,
+        interactivePlayerId: String? = nil,
+        onSelectClue: ((Int, Int) -> Void)? = nil
     ) {
         self.engine = engine
         self.tvManager = tvManager
         self.audioOutput = audioOutput
+        self.interactivePlayerId = interactivePlayerId
+        self.onSelectClue = onSelectClue
     }
 
     public var body: some View {
@@ -468,7 +474,21 @@ public struct TVBoardView: View {
                         if row < cat.clues.count {
                             let clue = cat.clues[row]
                             let isHighlighted = (engine.highlightedCategoryIndex == col && engine.highlightedClueIndex == row)
-                            clueTileView(clue: clue, isHighlighted: isHighlighted, width: cellWidth, height: rowHeight)
+                            let canClick = !clue.isUsed
+                                && !engine.isPaused
+                                && onSelectClue != nil
+                                && (interactivePlayerId == nil || engine.selectingPlayerId == interactivePlayerId)
+                            if canClick, let onSelectClue {
+                                Button {
+                                    onSelectClue(col, row)
+                                } label: {
+                                    clueTileView(clue: clue, isHighlighted: isHighlighted, width: cellWidth, height: rowHeight)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Select \(cat.title) for $\(clue.value)")
+                            } else {
+                                clueTileView(clue: clue, isHighlighted: isHighlighted, width: cellWidth, height: rowHeight)
+                            }
                         }
                     }
                 }
@@ -549,7 +569,10 @@ public struct TVBoardView: View {
                 }
 
                 if let p = ddPlayer {
-                    Text("\(p.name) — Speak or lock in your wager on your phone (up to $\(engine.currentMaxDailyDoubleWager ?? 1000))")
+                    let ddHint = (interactivePlayerId == p.id)
+                        ? "\(p.name) — Speak or lock in your wager below (up to $\(engine.currentMaxDailyDoubleWager ?? 1000))"
+                        : "\(p.name) — Speak or lock in your wager (up to $\(engine.currentMaxDailyDoubleWager ?? 1000))"
+                    Text(ddHint)
                         .font(.system(size: 26 * scale, weight: .semibold))
                         .foregroundStyle(Color(red: 0.85, green: 0.90, blue: 1.0))
                         .multilineTextAlignment(.center)

@@ -39,6 +39,8 @@ public struct HostDashboardView: View {
     @State private var simVoiceInput: String = ""
     @State private var simAnswerInput: String = ""
     @State private var tournamentGames: Int = 1
+    @State private var isDesktopPlayMode: Bool = false
+    @State private var desktopPlayerId: String? = nil
 
     private let gold = StudioPalette.gold
     private let emerald = StudioPalette.emerald
@@ -61,13 +63,36 @@ public struct HostDashboardView: View {
                     )
                     .frame(height: 1.5)
 
-                HSplitView {
-                    leftSidebar
-                        .frame(minWidth: 280, maxWidth: 340, maxHeight: .infinity, alignment: .top)
-                    mainStageConsole
-                        .frame(minWidth: 580, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                if isDesktopPlayMode {
+                    DesktopPlayView(
+                        engine: engine,
+                        settings: settings,
+                        boardStore: boardStore,
+                        desktopPlayerId: $desktopPlayerId,
+                        tournamentGames: tournamentGames,
+                        onStartGame: { startCurrentBoard(openTVWindow: false) },
+                        onOpenBoardBuilder: {
+                            generatorAutoStartVoice = false
+                            showGenerator = true
+                        },
+                        onOpenSaveSheet: {
+                            saveSlotNameInput = engine.defaultSaveSlotName
+                            showSaveSheet = true
+                        },
+                        onSwitchToHostConsole: {
+                            isDesktopPlayMode = false
+                        }
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    HSplitView {
+                        leftSidebar
+                            .frame(minWidth: 280, maxWidth: 340, maxHeight: .infinity, alignment: .top)
+                        mainStageConsole
+                            .frame(minWidth: 580, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .preferredColorScheme(.dark)
@@ -280,6 +305,35 @@ public struct HostDashboardView: View {
             .tint(tvManager.isTVWindowOpen ? emerald : gold)
             .fixedSize()
             .help("Host delivery speed (changes live mid-game with zero extra TTS credits)")
+
+            // Native Desktop Play Mode toggle (play right on this Mac with Spacebar + Mac mic, no TV/phones needed!)
+            Button {
+                if !isDesktopPlayMode {
+                    ensureDesktopPlayerExists(fillAIsIfSolo: false)
+                }
+                isDesktopPlayMode.toggle()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: isDesktopPlayMode ? "slider.horizontal.3" : "laptopcomputer")
+                        .font(.system(size: 11, weight: .bold))
+                    Text(isDesktopPlayMode ? "Host Console" : "Play on Mac")
+                        .font(.system(size: 11.5, weight: .bold))
+                }
+                .foregroundStyle(isDesktopPlayMode ? gold : StudioPalette.cyanGlow)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(
+                    (isDesktopPlayMode ? gold : StudioPalette.cyanGlow).opacity(0.16),
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule().stroke((isDesktopPlayMode ? gold : StudioPalette.cyanGlow).opacity(0.45), lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .help(isDesktopPlayMode
+                ? "Switch back to the full Host Console"
+                : "Play directly on this Mac with Spacebar buzzer & built-in mic (no TV or phones required)")
 
             Spacer()
 
@@ -1045,38 +1099,32 @@ public struct HostDashboardView: View {
                     .frame(width: 265)
                     .help("Play a single game or a multi-game Champion of Champions total-point tournament")
 
-                    Button {
-                        tvManager.openTVWindow(engine: engine)
-                        let series = boardStore.seriesBoards(for: engine.selectedBoard)
-                        let queueIds: [String]
-                        let seriesTitle: String?
-                        if tournamentGames > 1 && series.count >= 2 {
-                            // Ensure the tournament always begins at Part 1 if a series is selected
-                            if let part1 = series.first, engine.selectedBoard.id != part1.id {
-                                engine.selectBoard(part1)
-                            }
-                            queueIds = series.prefix(tournamentGames).map(\.id)
-                            seriesTitle = engine.selectedBoard.seriesTitle
-                        } else {
-                            queueIds = []
-                            seriesTitle = nil
+                    HStack(spacing: 8) {
+                        Button {
+                            ensureDesktopPlayerExists(fillAIsIfSolo: true)
+                            isDesktopPlayMode = true
+                            startCurrentBoard(openTVWindow: false)
+                        } label: {
+                            Label("Play Solo on Mac", systemImage: "laptopcomputer")
+                                .font(.system(size: 14, weight: .bold, design: .rounded))
                         }
-                        engine.startGame(
-                            tournamentGames: tournamentGames,
-                            queuedBoardIds: queueIds,
-                            seriesTitle: seriesTitle
-                        )
-                    } label: {
-                        Label(
-                            tournamentGames > 1 ? "Start \(tournamentGames)-Game Tournament" : "Start Game & Open TV",
-                            systemImage: tournamentGames > 1 ? "trophy.fill" : "play.fill"
-                        )
-                            .font(.system(size: 15, weight: .black, design: .rounded))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
+                        .buttonStyle(StudioGlassButtonStyle(accent: StudioPalette.cyanGlow))
+                        .help("Start immediately on this Mac with AI opponents, Spacebar buzzer, and built-in mic (no TV or phones needed)")
+
+                        Button {
+                            startCurrentBoard(openTVWindow: true)
+                        } label: {
+                            Label(
+                                tournamentGames > 1 ? "Start \(tournamentGames)-Game Tournament" : "Start Game & Open TV",
+                                systemImage: tournamentGames > 1 ? "trophy.fill" : "play.fill"
+                            )
+                                .font(.system(size: 15, weight: .black, design: .rounded))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                        }
+                        .buttonStyle(StudioGoldButtonStyle())
+                        .disabled(engine.players.isEmpty)
                     }
-                    .buttonStyle(StudioGoldButtonStyle())
-                    .disabled(engine.players.isEmpty)
                 }
             }
             .padding(14)
@@ -1919,6 +1967,52 @@ public struct HostDashboardView: View {
             .fixedSize()
             .help("Choose which contestant to credit as correct for $\(ctx.effectiveWager)")
         }
+    }
+
+    private func ensureDesktopPlayerExists(fillAIsIfSolo: Bool) {
+        if let pid = desktopPlayerId, engine.player(id: pid) != nil {
+            // Already registered
+        } else if let existingHuman = engine.players.first(where: { !$0.isAI }) {
+            desktopPlayerId = existingHuman.id
+        } else {
+            let first = NSFullUserName().split(separator: " ").first.map(String.init) ?? ""
+            let name = first.isEmpty ? "Player 1" : String(first.prefix(20))
+            if case .success(let p) = engine.registerOrReconnectPlayer(
+                existingId: nil,
+                name: name,
+                colorHex: "#F5B700",
+                signatureDataURL: nil
+            ) {
+                desktopPlayerId = p.id
+            }
+        }
+        if fillAIsIfSolo && engine.players.count < 3 {
+            engine.fillWithAIPlayers(targetCount: 3, difficulty: .club)
+        }
+    }
+
+    private func startCurrentBoard(openTVWindow: Bool) {
+        if openTVWindow {
+            tvManager.openTVWindow(engine: engine)
+        }
+        let series = boardStore.seriesBoards(for: engine.selectedBoard)
+        let queueIds: [String]
+        let seriesTitle: String?
+        if tournamentGames > 1 && series.count >= 2 {
+            if let part1 = series.first, engine.selectedBoard.id != part1.id {
+                engine.selectBoard(part1)
+            }
+            queueIds = series.prefix(tournamentGames).map(\.id)
+            seriesTitle = engine.selectedBoard.seriesTitle
+        } else {
+            queueIds = []
+            seriesTitle = nil
+        }
+        engine.startGame(
+            tournamentGames: tournamentGames,
+            queuedBoardIds: queueIds,
+            seriesTitle: seriesTitle
+        )
     }
 
     private func importBoardJSON() {

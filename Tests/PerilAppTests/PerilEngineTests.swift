@@ -3215,4 +3215,44 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertTrue(capturedModels.contains("qwen4:35b-a3b"))
         XCTAssertTrue(capturedModels.contains("claude-sonnet-5-6"))
     }
+
+    @MainActor
+    func testDesktopPlayViewRendersCleanlyAcrossPhases() throws {
+        let settings = SettingsStore(persistToDisk: false)
+        settings.hostVoiceEnabled = false
+        settings.soundEffectsEnabled = false
+        let boardStore = BoardStore(settings: settings)
+        let engine = GameEngine(settings: settings, initialBoard: BundledBoards.openingNightBoard())
+        let human = try engine.registerOrReconnectPlayer(
+            existingId: nil, name: "Shawn", colorHex: "#F5B700", signatureDataURL: nil
+        ).get()
+        engine.fillWithAIPlayers(targetCount: 3, difficulty: .club)
+
+        var playerId: String? = human.id
+        let binding = Binding<String?>(get: { playerId }, set: { playerId = $0 })
+        let view = DesktopPlayView(
+            engine: engine,
+            settings: settings,
+            boardStore: boardStore,
+            desktopPlayerId: binding,
+            onStartGame: {},
+            onOpenBoardBuilder: {},
+            onOpenSaveSheet: {},
+            onSwitchToHostConsole: {}
+        )
+
+        let hosting = NSHostingView(rootView: view)
+        hosting.frame = NSRect(x: 0, y: 0, width: 1280, height: 800)
+        hosting.layoutSubtreeIfNeeded()
+        XCTAssertEqual(hosting.frame.size, NSSize(width: 1280, height: 800))
+
+        // Verify live board + buzzers open layout without crash
+        engine.startGame()
+        engine.skipRoundIntro()
+        hosting.layoutSubtreeIfNeeded()
+        engine.selectClue(categoryIndex: 0, clueIndex: 0, byPlayerId: human.id)
+        engine.hostForceOpenBuzzers()
+        hosting.layoutSubtreeIfNeeded()
+        XCTAssertEqual(engine.phase, .buzzersOpen)
+    }
 }

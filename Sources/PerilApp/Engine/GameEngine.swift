@@ -30,6 +30,7 @@ public final class GameEngine: ObservableObject {
     @Published public private(set) var warmUpStatus: String = ""
     @Published public private(set) var warmUpProgress: Double = 0.0
     @Published public private(set) var isPaused: Bool = false
+    @Published public private(set) var voiceRetryNonce: Int = 0
     @Published public private(set) var resumableSession: SavedGameSession?
     @Published public private(set) var savedGameSlots: [SavedGameSlot] = []
     @Published public private(set) var eventLog: [String] = []
@@ -81,7 +82,6 @@ public final class GameEngine: ObservableObject {
     private var prefetchedFinalAhead = false
     private var latestClipIdForWeb: String?
     private var streakByPlayerId: [String: Int] = [:]
-    private var voiceRetryNonce: Int = 0
     private var boardVoiceRetryCount: Int = 0
     private var wagerVoiceRetryCount: Int = 0
 
