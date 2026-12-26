@@ -2586,6 +2586,56 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertEqual(Player.formatOccupationPhrase("a retired librarian!"), "A retired librarian")
         XCTAssertNil(Player.formatOccupationPhrase("   "))
 
+        // 1b. Full state/province/city/career abbreviation expansion for natural broadcast speech
+        XCTAssertEqual(
+            Player.formatOccupationPhrase("Sr. SWE from SF, CA"),
+            "A senior software engineer from San Francisco, California"
+        )
+        XCTAssertEqual(
+            Player.formatOccupationPhrase("Asst. Prof. from St. Louis, MO"),
+            "An assistant professor from Saint Louis, Missouri"
+        )
+        XCTAssertEqual(
+            Player.formatOccupationPhrase("RN from Portland, or"),
+            "A registered nurse from Portland, Oregon"
+        )
+        XCTAssertEqual(
+            Player.formatOccupationPhrase("AI researcher from Austin TX"),
+            "An AI researcher from Austin, Texas"
+        )
+        XCTAssertEqual(
+            Player.formatOccupationPhrase("Chef from New Orleans, LA"),
+            "A chef from New Orleans, Louisiana"
+        )
+        XCTAssertEqual(
+            Player.formatOccupationPhrase("Actor from LA"),
+            "An actor from Los Angeles"
+        )
+        XCTAssertEqual(
+            Player.formatOccupationPhrase("VP of Eng. from Brooklyn, NY"),
+            "A vice president of engineering from Brooklyn, New York"
+        )
+        XCTAssertEqual(
+            Player.formatOccupationPhrase("Engineer from Boston, Mass."),
+            "An engineer from Boston, Massachusetts"
+        )
+        XCTAssertEqual(
+            Player.formatOccupationPhrase("Designer from Toronto, ON"),
+            "A designer from Toronto, Ontario"
+        )
+        XCTAssertEqual(
+            Player.formatOccupationPhrase("HS teacher from Ft. Worth, TX"),
+            "A high school teacher from Fort Worth, Texas"
+        )
+        XCTAssertEqual(
+            Player.formatOccupationPhrase("Attorney from Washington, DC"),
+            "An attorney from Washington, D.C."
+        )
+        XCTAssertEqual(
+            Player.formatOccupationPhrase("Writer, or editor from NYC"),
+            "A writer, or editor from New York City"
+        )
+
         // 2. Roll call skipped when no contestant entered a career/bio
         let plain1 = Player(name: "Shawn")
         let plain2 = Player(name: "Maya")

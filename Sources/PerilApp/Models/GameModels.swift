@@ -316,11 +316,192 @@ public struct Player: Identifiable, Codable, Sendable, Equatable {
         Self.formatOccupationPhrase(occupation, capitalizeStart: false)
     }
 
+    public static func expandIntroAbbreviations(_ raw: String) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return "" }
+
+        func regexReplace(
+            _ input: String,
+            pattern: String,
+            options: NSRegularExpression.Options = [],
+            transform: ([String?]) -> String
+        ) -> String {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: options) else { return input }
+            let ns = input as NSString
+            let matches = regex.matches(in: input, options: [], range: NSRange(location: 0, length: ns.length))
+            guard !matches.isEmpty else { return input }
+            var out = input
+            for match in matches.reversed() {
+                var groups: [String?] = []
+                for idx in 0..<match.numberOfRanges {
+                    let r = match.range(at: idx)
+                    groups.append(r.location != NSNotFound ? ns.substring(with: r) : nil)
+                }
+                let replacement = transform(groups)
+                if let swiftRange = Range(match.range, in: out) {
+                    out.replaceSubrange(swiftRange, with: replacement)
+                }
+            }
+            return out
+        }
+
+        let regionCodes: [String: String] = [
+            // US States & Territories
+            "AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas", "CA": "California",
+            "CO": "Colorado", "CT": "Connecticut", "DE": "Delaware", "FL": "Florida", "GA": "Georgia",
+            "HI": "Hawaii", "ID": "Idaho", "IL": "Illinois", "IN": "Indiana", "IA": "Iowa",
+            "KS": "Kansas", "KY": "Kentucky", "LA": "Louisiana", "ME": "Maine", "MD": "Maryland",
+            "MA": "Massachusetts", "MI": "Michigan", "MN": "Minnesota", "MS": "Mississippi", "MO": "Missouri",
+            "MT": "Montana", "NE": "Nebraska", "NV": "Nevada", "NH": "New Hampshire", "NJ": "New Jersey",
+            "NM": "New Mexico", "NY": "New York", "NC": "North Carolina", "ND": "North Dakota", "OH": "Ohio",
+            "OK": "Oklahoma", "OR": "Oregon", "PA": "Pennsylvania", "RI": "Rhode Island", "SC": "South Carolina",
+            "SD": "South Dakota", "TN": "Tennessee", "TX": "Texas", "UT": "Utah", "VT": "Vermont",
+            "VA": "Virginia", "WA": "Washington", "WV": "West Virginia", "WI": "Wisconsin", "WY": "Wyoming",
+            "DC": "D.C.", "PR": "Puerto Rico",
+            // Canadian Provinces & Territories
+            "AB": "Alberta", "BC": "British Columbia", "MB": "Manitoba", "NB": "New Brunswick",
+            "NL": "Newfoundland and Labrador", "NS": "Nova Scotia", "NT": "Northwest Territories",
+            "NU": "Nunavut", "ON": "Ontario", "PE": "Prince Edward Island", "QC": "Quebec",
+            "SK": "Saskatchewan", "YT": "Yukon",
+            // Countries
+            "UK": "United Kingdom", "US": "United States", "USA": "United States"
+        ]
+
+        let dottedStateMap: [String: String] = [
+            "ala": "Alabama", "ariz": "Arizona", "ark": "Arkansas", "calif": "California",
+            "colo": "Colorado", "conn": "Connecticut", "del": "Delaware", "fla": "Florida",
+            "ga": "Georgia", "ill": "Illinois", "ind": "Indiana", "kan": "Kansas", "kans": "Kansas",
+            "ky": "Kentucky", "la": "Louisiana", "mass": "Massachusetts", "md": "Maryland",
+            "mich": "Michigan", "minn": "Minnesota", "miss": "Mississippi", "mo": "Missouri",
+            "mont": "Montana", "neb": "Nebraska", "nebr": "Nebraska", "nev": "Nevada",
+            "okla": "Oklahoma", "ore": "Oregon", "oreg": "Oregon", "pa": "Pennsylvania",
+            "penn": "Pennsylvania", "tenn": "Tennessee", "tex": "Texas", "va": "Virginia",
+            "wash": "Washington", "wis": "Wisconsin", "wisc": "Wisconsin", "wyo": "Wyoming",
+            "n.y": "New York", "n.j": "New Jersey", "n.c": "North Carolina", "s.c": "South Carolina",
+            "n.h": "New Hampshire", "n.m": "New Mexico", "n.d": "North Dakota", "s.d": "South Dakota",
+            "r.i": "Rhode Island", "w.va": "West Virginia", "d.c": "D.C."
+        ]
+
+        // Clean shorthand connectors
+        text = regexReplace(text, pattern: #"\s+&\s+"#) { _ in " and " }
+        text = regexReplace(text, pattern: #"(?i)\bw/\s*"#) { _ in "with " }
+
+        // 1. Expand state/province/country abbreviations after a comma at end of phrase (e.g. "Austin, TX" / "austin, tx" / "Portland, OR" / "Toronto, ON")
+        text = regexReplace(
+            text,
+            pattern: #",\s*([A-Za-z]{2,3})(?=(?:\s*,\s*(?:USA?|United States|Canada))?\s*$)"#
+        ) { groups in
+            let rawCode = groups[1] ?? ""
+            if let full = regionCodes[rawCode.uppercased()] {
+                return ", \(full)"
+            }
+            return groups[0] ?? ""
+        }
+
+        // 2. Expand traditional dotted state names after comma or "from/in" (e.g. "San Francisco, Calif.", "Boston, Mass.")
+        text = regexReplace(
+            text,
+            pattern: #"(,\s*|\b(?:from|in)\s+)([A-Za-z]{1,2}\.[A-Za-z]{1,2}|[A-Za-z]{2,5})\."#,
+            options: [.caseInsensitive]
+        ) { groups in
+            let prefix = groups[1] ?? ""
+            let abbr = (groups[2] ?? "").lowercased()
+            if let full = dottedStateMap[abbr] {
+                return "\(prefix)\(full)"
+            }
+            return groups[0] ?? ""
+        }
+
+        // 3. Expand un-comma'd ALL-CAPS 2-letter state code after "from/in <City>" at end (e.g. "from Austin TX", "in Seattle WA")
+        text = regexReplace(
+            text,
+            pattern: #"(\b(?:from|in)\s+[A-Z][A-Za-z.\-']+(?:\s+[A-Z][A-Za-z.\-']+){0,2})\s+([A-Z]{2})\b(?=\s*$)"#
+        ) { groups in
+            let cityPart = groups[1] ?? ""
+            let code = groups[2] ?? ""
+            if let full = regionCodes[code] {
+                return "\(cityPart), \(full)"
+            }
+            return groups[0] ?? ""
+        }
+
+        // 4. City & geographic shorthand (after region expansion so ", LA" already became ", Louisiana"!)
+        text = regexReplace(text, pattern: #"\bN\.?Y\.?C\.?(?=\s*,\s*New York\b)"#) { _ in "New York City" }
+        text = regexReplace(text, pattern: #"\bNew York City\s*,\s*New York\b"#) { _ in "New York City" }
+        text = regexReplace(text, pattern: #"\bN\.?Y\.?C\.?\b"#) { _ in "New York City" }
+        text = regexReplace(text, pattern: #"(\b(?:from|in)\s+)S\.?F\.?\b"#) { groups in "\(groups[1] ?? "")San Francisco" }
+        text = regexReplace(text, pattern: #"(\b(?:from|in)\s+)L\.?A\.?\b"#) { groups in "\(groups[1] ?? "")Los Angeles" }
+        text = regexReplace(text, pattern: #"(\b(?:from|in)\s+)D\.?C\.?\b"#) { groups in "\(groups[1] ?? "")Washington, D.C." }
+        text = regexReplace(text, pattern: #"\bPhila\."#, options: [.caseInsensitive]) { _ in "Philadelphia" }
+        text = regexReplace(text, pattern: #"\bSt\.\s+(?=[A-Z])"#) { _ in "Saint " }
+        text = regexReplace(text, pattern: #"\bFt\.\s+(?=[A-Z])"#) { _ in "Fort " }
+        text = regexReplace(text, pattern: #"\bMt\.\s+(?=[A-Z])"#) { _ in "Mount " }
+
+        // 5. Common career, title & role abbreviations
+        text = regexReplace(text, pattern: #"\bof\s+Eng\."#, options: [.caseInsensitive]) { _ in "of engineering" }
+        text = regexReplace(text, pattern: #"\bof\s+Eng\b"#, options: [.caseInsensitive]) { _ in "of engineering" }
+
+        let titleReplacements: [(String, NSRegularExpression.Options, String)] = [
+            (#"\bSr\.\s+"#, [.caseInsensitive], "senior "),
+            (#"\bSr\s+(?=[A-Za-z])"#, [], "senior "),
+            (#"\bJr\.\s+"#, [.caseInsensitive], "junior "),
+            (#"\bJr\s+(?=[A-Za-z])"#, [], "junior "),
+            (#"\bDr\.\s*"#, [.caseInsensitive], "doctor "),
+            (#"\bProf\.\s*"#, [.caseInsensitive], "professor "),
+            (#"\bAsst\.\s*"#, [.caseInsensitive], "assistant "),
+            (#"\bAsst\s+(?=[A-Za-z])"#, [.caseInsensitive], "assistant "),
+            (#"\bAssoc\.\s*"#, [.caseInsensitive], "associate "),
+            (#"\bExec\.\s*"#, [.caseInsensitive], "executive "),
+            (#"\bAdmin\.\s*"#, [.caseInsensitive], "administrator "),
+            (#"\bMgr\.?"#, [.caseInsensitive], "manager"),
+            (#"\bDir\."#, [.caseInsensitive], "director"),
+            (#"\bEngr?\."#, [.caseInsensitive], "engineer"),
+            (#"\bAcct\."#, [.caseInsensitive], "accountant"),
+            (#"\bAtty\."#, [.caseInsensitive], "attorney"),
+            (#"\bUniv\."#, [.caseInsensitive], "university"),
+            (#"\bDept\."#, [.caseInsensitive], "department"),
+            (#"\bInt'?l\.?"#, [.caseInsensitive], "international"),
+            (#"\bNat'?l\.?"#, [.caseInsensitive], "national"),
+            (#"\bCapt\.\s*"#, [.caseInsensitive], "captain "),
+            (#"\bLt\.\s*"#, [.caseInsensitive], "lieutenant "),
+            (#"\bSgt\.\s*"#, [.caseInsensitive], "sergeant "),
+            (#"\bCol\.\s*"#, [.caseInsensitive], "colonel "),
+            (#"\bGen\.\s*"#, [.caseInsensitive], "general "),
+            (#"\bGov\.\s*"#, [.caseInsensitive], "governor "),
+            (#"\bSen\.\s*"#, [.caseInsensitive], "senator "),
+            (#"\bRep\.\s*"#, [.caseInsensitive], "representative "),
+            (#"\bH\.?S\.?\s+(?=(?:teacher|coach|student|principal|counselor|math|science|history|english|band|music|art)\b)"#, [.caseInsensitive], "high school "),
+            (#"\bSWE\b"#, [], "software engineer"),
+            (#"\bTPM\b"#, [], "technical program manager"),
+            (#"(?<!\d\s)\bPM\b"#, [], "product manager"),
+            (#"\bSVP\b"#, [], "senior vice president"),
+            (#"\bEVP\b"#, [], "executive vice president"),
+            (#"\bVP\b"#, [], "vice president"),
+            (#"\bRN\b"#, [], "registered nurse"),
+            (#"\bNP\b"#, [], "nurse practitioner"),
+            (#"\bLPN\b"#, [], "licensed practical nurse"),
+            (#"\bDev\b"#, [.caseInsensitive], "developer")
+        ]
+
+        for (pattern, opts, replacement) in titleReplacements {
+            text = regexReplace(text, pattern: pattern, options: opts) { _ in replacement }
+        }
+
+        // Collapse any extra spaces introduced by replacements
+        text = regexReplace(text, pattern: #"\s{2,}"#) { _ in " " }
+        text = regexReplace(text, pattern: #"\s+,"#) { _ in "," }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     public static func formatOccupationPhrase(_ raw: String?, capitalizeStart: Bool = true) -> String? {
         guard var trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
             return nil
         }
-        while let last = trimmed.last, ".!,".contains(last) {
+        while let last = trimmed.last, "!,".contains(last) {
+            trimmed.removeLast()
+        }
+        trimmed = expandIntroAbbreviations(trimmed)
+        while let last = trimmed.last, "!,".contains(last) || (last == "." && !trimmed.hasSuffix("D.C.")) {
             trimmed.removeLast()
         }
         trimmed = trimmed.trimmingCharacters(in: .whitespacesAndNewlines)
