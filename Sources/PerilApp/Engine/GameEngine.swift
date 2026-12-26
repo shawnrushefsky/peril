@@ -3400,6 +3400,28 @@ public final class GameEngine: ObservableObject {
 
     // MARK: - AI Contestant Engine
 
+    public func aiVoiceConfig(for ai: Player) -> TTSConfig {
+        TTSConfig.resolveAIContestantVoice(
+            for: ai,
+            among: players,
+            hostConfig: currentTTSConfig()
+        )
+    }
+
+    private func speakAsAIPlayer(_ ai: Player, text: String) async {
+        guard settings.hostVoiceEnabled else { return }
+        let cfg = aiVoiceConfig(for: ai)
+        let spoken = spokenTextForTTS(text)
+        _ = await hostAudio.speak(spoken, enabled: true, config: cfg) { [weak self] clipId in
+            guard let self else { return }
+            self.latestClipIdForWeb = clipId
+            self.broadcast(audioURL: "/audio/\(clipId).mp3")
+        }
+        if !Task.isCancelled {
+            broadcast()
+        }
+    }
+
     private func aiScaledMs(_ baseMs: Int) -> Int {
         max(15, Int(Double(baseMs) * max(0.01, aiTimingScale)))
     }
@@ -3430,7 +3452,12 @@ public final class GameEngine: ObservableObject {
             self.playSFX(.voiceSelect)
             self.broadcast()
 
-            try? await Task.sleep(for: .milliseconds(self.aiScaledMs(850)))
+            if self.settings.hostVoiceEnabled {
+                await self.speakAsAIPlayer(selector, text: "\(catTitle) for \(clueValue).")
+                try? await Task.sleep(for: .milliseconds(self.aiScaledMs(180)))
+            } else {
+                try? await Task.sleep(for: .milliseconds(self.aiScaledMs(850)))
+            }
             guard !Task.isCancelled, !self.isPaused, self.phase == .board,
                   self.selectingPlayerId == selector.id else { return }
             self.selectClue(categoryIndex: pick.catIndex, clueIndex: pick.clueIndex, byPlayerId: selector.id)
@@ -3487,10 +3514,22 @@ public final class GameEngine: ObservableObject {
         aiActionTask?.cancel()
         aiActionTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            try? await Task.sleep(for: .milliseconds(self.aiScaledMs(950)))
+            try? await Task.sleep(for: .milliseconds(self.aiScaledMs(650)))
             guard !Task.isCancelled, !self.isPaused,
                   self.phase == .dailyDoubleWager,
                   self.activeClue?.dailyDoublePlayerId == ddPid else { return }
+            if self.settings.hostVoiceEnabled {
+                let isTrueDD = ai.score > 0 && wager == ai.score
+                let wagerSpeech = isTrueDD
+                    ? "Let's make it a true Daily Double."
+                    : "I'll wager \(wager) dollars."
+                self.hostBannerText = "\(ai.name): \"\(wagerSpeech)\""
+                self.broadcast()
+                await self.speakAsAIPlayer(ai, text: wagerSpeech)
+                guard !Task.isCancelled, !self.isPaused,
+                      self.phase == .dailyDoubleWager,
+                      self.activeClue?.dailyDoublePlayerId == ddPid else { return }
+            }
             self.submitDailyDoubleWager(playerId: ddPid, wager: wager)
         }
     }
@@ -3599,7 +3638,12 @@ public final class GameEngine: ObservableObject {
                 self.broadcast()
             }
 
-            try? await Task.sleep(for: .milliseconds(self.aiScaledMs(400)))
+            if self.settings.hostVoiceEnabled {
+                await self.speakAsAIPlayer(ai, text: plan.responseText)
+                try? await Task.sleep(for: .milliseconds(self.aiScaledMs(180)))
+            } else {
+                try? await Task.sleep(for: .milliseconds(self.aiScaledMs(400)))
+            }
             guard !Task.isCancelled, !self.isPaused,
                   self.phase == .playerAnswering,
                   self.activeClue?.activeBuzzerPlayerId == playerId else { return }

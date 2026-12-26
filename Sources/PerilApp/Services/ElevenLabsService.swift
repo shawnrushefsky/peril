@@ -13,6 +13,7 @@ public struct TTSConfig: Sendable {
     public let speed: Double
     public let baseURL: String
     public let styleInstructions: String
+    public let preferredSystemVoiceName: String?
     public let cacheDirectory: URL
 
     public init(
@@ -26,6 +27,7 @@ public struct TTSConfig: Sendable {
         speed: Double = 1.0,
         baseURL: String = "",
         styleInstructions: String = "",
+        preferredSystemVoiceName: String? = nil,
         cacheDirectory: URL
     ) {
         self.provider = provider
@@ -48,7 +50,126 @@ public struct TTSConfig: Sendable {
         self.speed = min(1.35, max(0.85, speed))
         self.baseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         self.styleInstructions = styleInstructions.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedSys = preferredSystemVoiceName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.preferredSystemVoiceName = (trimmedSys?.isEmpty == false) ? trimmedSys : nil
         self.cacheDirectory = cacheDirectory
+    }
+
+    /// Resolves a distinct TTS configuration for an AI contestant that is guaranteed to use
+    /// a different voice from the active host voice (including Kokoro voice blends) AND
+    /// different from other AI contestants in the same room.
+    public static func resolveAIContestantVoice(
+        for player: Player,
+        among players: [Player],
+        hostConfig: TTSConfig
+    ) -> TTSConfig {
+        let forbiddenHostTokens: Set<String> = {
+            var set: Set<String> = []
+            let raw = hostConfig.voiceId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !raw.isEmpty {
+                set.insert(raw)
+                for part in raw.components(separatedBy: CharacterSet(charactersIn: "+, ")) {
+                    let clean = part.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !clean.isEmpty { set.insert(clean) }
+                }
+            }
+            return set
+        }()
+
+        let systemHostName = HostAudioService.resolvedDefaultSystemHostVoiceName(excluding: nil)
+        let aiPlayers = players.filter(\.isAI)
+        let targetIndex = aiPlayers.firstIndex(where: { $0.id == player.id }) ?? 0
+
+        func pickVoice(from pool: [ElevenLabsVoice], for targetPlayer: Player, usedIds: Set<String>) -> String {
+            let nonHost = pool.filter { !forbiddenHostTokens.contains($0.id.lowercased()) }
+            let candidates = nonHost.isEmpty ? pool : nonHost
+            let preferredGender = AIPlayerPreset.preferredGender(forName: targetPlayer.name)
+
+            if let g = preferredGender,
+               let match = candidates.first(where: {
+                   $0.gender?.caseInsensitiveCompare(g) == .orderedSame && !usedIds.contains($0.id.lowercased())
+               }) {
+                return match.id
+            }
+            if let unused = candidates.first(where: { !usedIds.contains($0.id.lowercased()) }) {
+                return unused.id
+            }
+            if let g = preferredGender,
+               let match = candidates.first(where: { $0.gender?.caseInsensitiveCompare(g) == .orderedSame }) {
+                return match.id
+            }
+            return candidates.first?.id ?? hostConfig.voiceId
+        }
+
+        let systemPool: [(name: String, gender: String)] = [
+            ("Samantha", "Female"), ("Karen", "Female"), ("Moira", "Female"), ("Tessa", "Female"),
+            ("Serena", "Female"), ("Rishi", "Male"), ("Aaron", "Male"), ("Arthur", "Male"),
+            ("Oliver", "Male"), ("Evan", "Male"), ("Fred", "Male"), ("Daniel", "Male")
+        ]
+
+        func pickSystemVoice(for targetPlayer: Player, usedNames: Set<String>) -> String {
+            let forbiddenHostSys = systemHostName?.lowercased() ?? ""
+            let nonHost = systemPool.filter { $0.name.lowercased() != forbiddenHostSys }
+            let preferredGender = AIPlayerPreset.preferredGender(forName: targetPlayer.name)
+            if let g = preferredGender,
+               let match = nonHost.first(where: { $0.gender == g && !usedNames.contains($0.name.lowercased()) }) {
+                return match.name
+            }
+            if let unused = nonHost.first(where: { !usedNames.contains($0.name.lowercased()) }) {
+                return unused.name
+            }
+            return nonHost.first?.name ?? "Samantha"
+        }
+
+        // Assign voices deterministically in roster order so sibling AI players never collide
+        var usedProviderIds: Set<String> = []
+        var usedSystemNames: Set<String> = []
+        var chosenVoiceId = hostConfig.voiceId
+        var chosenSystemName = "Samantha"
+
+        let providerPool: [ElevenLabsVoice]
+        switch hostConfig.provider {
+        case .kokoro: providerPool = ElevenLabsVoice.kokoroPresets
+        case .openAI: providerPool = ElevenLabsVoice.openAIPresets
+        case .elevenLabs: providerPool = ElevenLabsVoice.recommendedPresets
+        case .system: providerPool = []
+        }
+
+        let sequence = aiPlayers.isEmpty ? [player] : aiPlayers
+        for (idx, ai) in sequence.enumerated() {
+            let sysPick = pickSystemVoice(for: ai, usedNames: usedSystemNames)
+            usedSystemNames.insert(sysPick.lowercased())
+
+            let provPick = providerPool.isEmpty
+                ? sysPick
+                : pickVoice(from: providerPool, for: ai, usedIds: usedProviderIds)
+            usedProviderIds.insert(provPick.lowercased())
+
+            if ai.id == player.id || idx == targetIndex {
+                chosenSystemName = sysPick
+                chosenVoiceId = provPick
+                if ai.id == player.id { break }
+            }
+        }
+
+        let contestantStyle = (hostConfig.provider == .openAI)
+            ? "Speak concisely and naturally as a trivia show contestant named \(player.name). Do not imitate the host persona."
+            : ""
+
+        return TTSConfig(
+            provider: hostConfig.provider,
+            apiKey: hostConfig.apiKey,
+            voiceId: chosenVoiceId,
+            modelId: hostConfig.modelId,
+            stability: hostConfig.stability,
+            similarityBoost: hostConfig.similarityBoost,
+            style: hostConfig.style,
+            speed: max(1.0, hostConfig.speed),
+            baseURL: hostConfig.baseURL,
+            styleInstructions: contestantStyle,
+            preferredSystemVoiceName: chosenSystemName,
+            cacheDirectory: hostConfig.cacheDirectory
+        )
     }
 
     public var isConfigured: Bool {
@@ -1096,7 +1217,11 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
             }
         }
 
-        await speakWithSystemVoice(clean, speed: config.speed)
+        await speakWithSystemVoice(
+            clean,
+            speed: config.speed,
+            preferredVoiceName: config.preferredSystemVoiceName
+        )
         return nil
     }
 
@@ -1210,20 +1335,52 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
         }
     }
 
-    private func speakWithSystemVoice(_ text: String, speed: Double = 1.0) async {
+    public nonisolated static let preferredSystemHostVoiceNames = ["Daniel", "Alex", "Aaron", "Arthur", "Oliver", "Evan"]
+
+    public nonisolated static func resolvedDefaultSystemHostVoiceName(excluding excludedName: String?) -> String? {
+        let voices = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("en") }
+        let excludedLower = excludedName?.lowercased()
+        for name in preferredSystemHostVoiceNames {
+            if let excludedLower, name.lowercased() == excludedLower { continue }
+            if let match = voices.first(where: { $0.name.contains(name) }) {
+                return match.name
+            }
+        }
+        return voices.first(where: { v in
+            guard let excludedLower else { return true }
+            return !v.name.lowercased().contains(excludedLower)
+        })?.name ?? preferredSystemHostVoiceNames.first
+    }
+
+    private func speakWithSystemVoice(_ text: String, speed: Double = 1.0, preferredVoiceName: String? = nil) async {
         guard !Task.isCancelled else { return }
         let utterance = AVSpeechUtterance(string: text)
-        // Prefer a poised, warm English voice if available on macOS
-        let preferredNames = ["Daniel", "Alex", "Aaron", "Arthur", "Oliver", "Evan"]
         let voices = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("en") }
-        if let match = preferredNames.compactMap({ name in voices.first(where: { $0.name.contains(name) }) }).first {
-            utterance.voice = match
+        let hostDefaultName = Self.resolvedDefaultSystemHostVoiceName(excluding: nil)
+
+        if let preferred = preferredVoiceName?.trimmingCharacters(in: .whitespacesAndNewlines), !preferred.isEmpty {
+            if let exact = voices.first(where: { $0.name.localizedCaseInsensitiveContains(preferred) }) {
+                utterance.voice = exact
+            } else if let distinct = voices.first(where: {
+                guard let hostName = hostDefaultName else { return true }
+                return $0.name.caseInsensitiveCompare(hostName) != .orderedSame
+            }) {
+                utterance.voice = distinct
+            } else {
+                utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
+            }
+            utterance.pitchMultiplier = 1.04
         } else {
-            utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
+            // Prefer a poised, warm English host voice if available on macOS
+            if let match = Self.preferredSystemHostVoiceNames.compactMap({ name in voices.first(where: { $0.name.contains(name) }) }).first {
+                utterance.voice = match
+            } else {
+                utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
+            }
+            utterance.pitchMultiplier = 0.96
         }
         let clampedSpeed = min(1.35, max(0.85, speed))
         utterance.rate = Float(min(0.68, max(0.38, 0.50 * clampedSpeed)))
-        utterance.pitchMultiplier = 0.96
 
         await withTaskCancellationHandler {
             await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in

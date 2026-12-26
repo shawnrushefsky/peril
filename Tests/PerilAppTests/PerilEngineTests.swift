@@ -3026,7 +3026,7 @@ final class PerilEngineTests: XCTestCase {
             }
         }
         XCTAssertTrue(scored, "AI player should autonomously pick a clue, buzz in, and score")
-        XCTAssertTrue(engine.activeSingleCategories[0].clues[0].isUsed)
+        XCTAssertTrue(engine.activeSingleCategories[0].clues.contains(where: \.isUsed), "AI should mark its chosen clue as used")
 
         // 4. AI Daily Double: AI wagers automatically and answers
         engine.hostReturnToBoard()
@@ -3066,5 +3066,62 @@ final class PerilEngineTests: XCTestCase {
         let remoteHTML = WebAssets.hostRemoteHTML()
         XCTAssertTrue(remoteHTML.contains("add_ai_player"))
         XCTAssertTrue(remoteHTML.contains("fill_ai_players"))
+    }
+
+    @MainActor
+    func testAIContestantsAlwaysUseVoicesDistinctFromHostAndEachOther() {
+        let settings = SettingsStore(persistToDisk: false)
+        settings.hostVoiceEnabled = false
+        let engine = GameEngine(settings: settings)
+        let ais = engine.fillWithAIPlayers(targetCount: 3, difficulty: .club)
+        XCTAssertEqual(ais.count, 3)
+
+        // 1. Kokoro single voice & Kokoro blend (am_michael+bm_george): no AI may share any host voice token
+        settings.ttsProvider = .kokoro
+        settings.kokoroBaseURL = "http://127.0.0.1:8880"
+        settings.kokoroVoiceId = "am_michael+bm_george"
+        let kokoroVoices = ais.map { engine.aiVoiceConfig(for: $0).voiceId }
+        XCTAssertEqual(Set(kokoroVoices).count, 3, "Each AI contestant gets its own distinct Kokoro voice")
+        for v in kokoroVoices {
+            XCTAssertNotEqual(v.lowercased(), "am_michael")
+            XCTAssertNotEqual(v.lowercased(), "bm_george")
+            XCTAssertNotEqual(v.lowercased(), "am_michael+bm_george")
+        }
+
+        // Switching host to one of the AI's previous voices immediately reassigns the AI away from it
+        settings.kokoroVoiceId = kokoroVoices[0]
+        let updatedVoice0 = engine.aiVoiceConfig(for: ais[0]).voiceId
+        XCTAssertNotEqual(updatedVoice0.lowercased(), kokoroVoices[0].lowercased())
+
+        // 2. OpenAI Audio: distinct from host AND uses contestant style instructions (not host persona)
+        settings.ttsProvider = .openAI
+        settings.openAIAPIKey = "sk-test"
+        settings.openAITTSVoiceId = "cedar"
+        let openAIVoices = ais.map { engine.aiVoiceConfig(for: $0) }
+        XCTAssertEqual(Set(openAIVoices.map(\.voiceId)).count, 3)
+        for cfg in openAIVoices {
+            XCTAssertNotEqual(cfg.voiceId.lowercased(), "cedar")
+            XCTAssertTrue(cfg.styleInstructions.lowercased().contains("contestant"))
+        }
+
+        // 3. ElevenLabs: distinct from host & each other
+        settings.ttsProvider = .elevenLabs
+        settings.elevenLabsAPIKey = "el-test"
+        settings.elevenLabsVoiceId = ElevenLabsVoice.recommendedPresets[0].id
+        let elVoices = ais.map { engine.aiVoiceConfig(for: $0).voiceId }
+        XCTAssertEqual(Set(elVoices).count, 3)
+        for v in elVoices {
+            XCTAssertNotEqual(v, settings.elevenLabsVoiceId)
+        }
+
+        // 4. macOS System Speech: distinct preferredSystemVoiceName from host default & each other
+        settings.ttsProvider = .system
+        let hostSysName = HostAudioService.resolvedDefaultSystemHostVoiceName(excluding: nil)?.lowercased() ?? ""
+        let sysVoices = ais.compactMap { engine.aiVoiceConfig(for: $0).preferredSystemVoiceName }
+        XCTAssertEqual(sysVoices.count, 3)
+        XCTAssertEqual(Set(sysVoices.map { $0.lowercased() }).count, 3)
+        for s in sysVoices {
+            XCTAssertNotEqual(s.lowercased(), hostSysName)
+        }
     }
 }

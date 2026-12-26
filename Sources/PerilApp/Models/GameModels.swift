@@ -337,15 +337,20 @@ public struct AIPlayerPreset: Sendable, Equatable {
     public let name: String
     public let occupation: String
     public let colorHex: String
+    public let gender: String
 
     public static let roster: [AIPlayerPreset] = [
-        AIPlayerPreset(name: "Kenji", occupation: "Archivist from Portland, Oregon", colorHex: "#00D2FF"),
-        AIPlayerPreset(name: "Margo", occupation: "Crossword editor from Chicago, Illinois", colorHex: "#FF5A7E"),
-        AIPlayerPreset(name: "Devon", occupation: "History teacher from Austin, Texas", colorHex: "#4EE198"),
-        AIPlayerPreset(name: "Nadia", occupation: "Marine biologist from Monterey, California", colorHex: "#B47BFF"),
-        AIPlayerPreset(name: "Arthur", occupation: "Bookshop owner from Burlington, Vermont", colorHex: "#FF944D"),
-        AIPlayerPreset(name: "Priya", occupation: "Astrophysics grad student from Pasadena, California", colorHex: "#F5B700")
+        AIPlayerPreset(name: "Kenji", occupation: "Archivist from Portland, Oregon", colorHex: "#00D2FF", gender: "Male"),
+        AIPlayerPreset(name: "Margo", occupation: "Crossword editor from Chicago, Illinois", colorHex: "#FF5A7E", gender: "Female"),
+        AIPlayerPreset(name: "Devon", occupation: "History teacher from Austin, Texas", colorHex: "#4EE198", gender: "Male"),
+        AIPlayerPreset(name: "Nadia", occupation: "Marine biologist from Monterey, California", colorHex: "#B47BFF", gender: "Female"),
+        AIPlayerPreset(name: "Arthur", occupation: "Bookshop owner from Burlington, Vermont", colorHex: "#FF944D", gender: "Male"),
+        AIPlayerPreset(name: "Priya", occupation: "Astrophysics grad student from Pasadena, California", colorHex: "#F5B700", gender: "Female")
     ]
+
+    public static func preferredGender(forName name: String) -> String? {
+        roster.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame })?.gender
+    }
 }
 
 public struct Player: Identifiable, Codable, Sendable, Equatable {
