@@ -1435,7 +1435,7 @@ public enum WebAssets {
                       autoMicTimer = null;
                       if (state && state.phase === 'playerAnswering' && state.activeClue && state.activeClue.activeBuzzerPlayerId === myPlayerId && state.activeClue.micReady !== false && !recordingMode && autoMicEnabled) {
                         const remMs = state.activeClue.answerDeadlineEpochMs
-                          ? Math.max(2500, state.activeClue.answerDeadlineEpochMs - (Date.now() + serverClockOffsetMs) - 150)
+                          ? Math.max(800, state.activeClue.answerDeadlineEpochMs - (Date.now() + serverClockOffsetMs) - 150)
                           : 8000;
                         // Stays open across the full timeout while thinking, and auto-submits 1.35s after a complete answer (or 3.0s if mid-thought)!
                         startRecording('answer', 1350, remMs);
@@ -1692,11 +1692,17 @@ public enum WebAssets {
                 if (autoSilenceMs > 0 && heardSpeech && silenceDuration > effectiveSilenceMs && elapsed > minElapsedBeforeAutoStop) {
                   stopAndSendRecording();
                 } else if (elapsed > recordingMaxMs) {
-                  // On board_pick / wager, don't send empty silence if nobody spoke; on answer, always submit at timeout!
+                  // On board_pick / wager, don't send empty silence if nobody spoke;
+                  // on answer timeout with zero speech detected, send an explicit empty timeout instead of silent WAV!
                   if (!heardSpeech && (recordingMode === 'board_pick' || recordingMode === 'wager')) {
                     cancelRecording();
                     localStatusText = 'Tap mic to speak or tap a tile below.';
                     render(true);
+                  } else if (recordingMode === 'answer' && !heardSpeech && !liveTextNow) {
+                    cancelRecording();
+                    localStatusText = 'Time is up!';
+                    render(true);
+                    send({ type: 'submit_answer', playerId: myPlayerId, text: '' });
                   } else {
                     stopAndSendRecording();
                   }
@@ -2511,7 +2517,7 @@ public enum WebAssets {
                 if (recordingMode === 'answer') stopAndSendRecording(true);
                 else {
                   const remMs = (state && state.activeClue && state.activeClue.answerDeadlineEpochMs)
-                    ? Math.max(2500, state.activeClue.answerDeadlineEpochMs - (Date.now() + serverClockOffsetMs) - 150)
+                    ? Math.max(800, state.activeClue.answerDeadlineEpochMs - (Date.now() + serverClockOffsetMs) - 150)
                     : 8000;
                   startRecording('answer', 1350, remMs);
                 }

@@ -3861,4 +3861,83 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertEqual(spoken["spoken"] as? Bool, true)
         XCTAssertEqual(engine.hostBannerText, "Welcome back from the break!")
     }
+
+    @MainActor
+    func testAnswerAndBuzzTimeoutsFireReliablyWithoutCutoffRescueLoop() async throws {
+        let settings = SettingsStore(persistToDisk: false)
+        settings.hostVoiceEnabled = false
+        settings.soundEffectsEnabled = false
+        settings.buzzWindowSeconds = 1
+        settings.answerTimeSeconds = 1
+        settings.geminiAPIKey = ""
+        settings.openAIAPIKey = ""
+        settings.anthropicAPIKey = ""
+        settings.llmProvider = .gemini
+
+        let engine = GameEngine(
+            settings: settings,
+            initialBoard: BundledBoards.openingNightBoard(),
+            sfx: SoundEffectsEngine(customSoundsDirectory: nil)
+        )
+        let alice = try engine.registerOrReconnectPlayer(existingId: nil, name: "Alice", colorHex: "#00D2FF", signatureDataURL: nil).get()
+
+        engine.startGame()
+        engine.skipRoundIntro()
+
+        // 1. Buzzers-open timeout fires reliably after buzzWindowSeconds
+        engine.selectClue(categoryIndex: 0, clueIndex: 0, byPlayerId: alice.id)
+        engine.hostForceOpenBuzzers()
+        XCTAssertEqual(engine.phase, .buzzersOpen)
+        var buzzTimedOut = false
+        for _ in 0..<40 {
+            try await Task.sleep(for: .milliseconds(60))
+            if engine.phase == .clueResult || engine.phase == .board {
+                buzzTimedOut = true
+                break
+            }
+        }
+        XCTAssertTrue(buzzTimedOut, "buzzersOpen must reliably time out and resolve the clue")
+
+        // 2. Client uploading silent/empty audio right near the deadline must NOT trigger a cutoff-rescue loop!
+        engine.hostReturnToBoard()
+        settings.answerTimeSeconds = 2
+        engine.selectClue(categoryIndex: 0, clueIndex: 1, byPlayerId: alice.id)
+        engine.hostForceOpenBuzzers()
+        engine.handleBuzz(playerId: alice.id)
+        XCTAssertEqual(engine.phase, .playerAnswering)
+
+        // Wait until within 1.1s of deadline (simulating client maxDuration silent WAV upload at timeout)
+        try await Task.sleep(for: .milliseconds(950))
+        let silentWAV = DesktopMicRecorder.encodePCM16WAV(samples: Array(repeating: Float(0), count: 8000), inputSampleRate: 16000)
+        engine.evaluatePlayerResponse(playerId: alice.id, audioData: silentWAV, mimeType: "audio/wav", textAnswer: "")
+
+        var scoredIncorrect = false
+        for _ in 0..<40 {
+            try await Task.sleep(for: .milliseconds(50))
+            if (engine.player(id: alice.id)?.score ?? 0) < 0 {
+                scoredIncorrect = true
+                break
+            }
+        }
+        XCTAssertTrue(scoredIncorrect, "Silent audio submitted near/at deadline must time out as incorrect, never loop cutoff rescue")
+
+        // 3. Server-side answer timeout (when client submits nothing at all) fires crisply right after answerTimeSeconds
+        engine.hostReturnToBoard()
+        settings.answerTimeSeconds = 1
+        let scoreBefore = engine.player(id: alice.id)?.score ?? 0
+        engine.selectClue(categoryIndex: 0, clueIndex: 2, byPlayerId: alice.id)
+        engine.hostForceOpenBuzzers()
+        engine.handleBuzz(playerId: alice.id)
+        XCTAssertEqual(engine.phase, .playerAnswering)
+
+        var serverTimedOut = false
+        for _ in 0..<45 {
+            try await Task.sleep(for: .milliseconds(60))
+            if (engine.player(id: alice.id)?.score ?? 0) < scoreBefore {
+                serverTimedOut = true
+                break
+            }
+        }
+        XCTAssertTrue(serverTimedOut, "Server answer timer must reliably score timeout if player never responds")
+    }
 }

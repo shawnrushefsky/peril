@@ -1207,11 +1207,7 @@ public final class GameEngine: ObservableObject {
             activeClue = ctx
             hostBannerText = "Buzzers are OPEN!"
             broadcast()
-            timerTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(ms))
-                guard let self, !Task.isCancelled, !self.isPaused, self.phase == .buzzersOpen else { return }
-                self.finishClueNoWinner()
-            }
+            armBuzzWindowTimer(clueId: ctx.clue.id, durationMs: ms)
             scheduleAIBuzzIfNeeded()
 
         case .playerAnswering:
@@ -1224,11 +1220,7 @@ public final class GameEngine: ObservableObject {
             let pName = player(id: pid)?.name ?? "Player"
             hostBannerText = "\(pName) — back live! Your mic is open."
             broadcast()
-            timerTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(ms + 1500))
-                guard let self, !Task.isCancelled, !self.isPaused, self.phase == .playerAnswering else { return }
-                self.evaluatePlayerResponse(playerId: pid, audioData: nil, mimeType: nil, textAnswer: "")
-            }
+            armAnswerTimer(clueId: ctx.clue.id, playerId: pid, durationMs: ms, graceMs: 500)
             scheduleAIAnswerIfNeeded(playerId: pid)
 
         case .clueResult:
@@ -1250,12 +1242,8 @@ public final class GameEngine: ObservableObject {
                     }
                     self.hostBannerText = "FINAL PERIL — \(secs) seconds on the clock! Submit your response."
                     self.playSFX(.finalThink)
-                    self.timerTask?.cancel()
-                    self.timerTask = Task { @MainActor [weak self] in
-                        try? await Task.sleep(for: .seconds(secs + 1))
-                        guard let self, !Task.isCancelled, !self.isPaused, self.phase == .finalClueAnswering else { return }
-                        self.finishFinalPerilAnswering()
-                    }
+                    self.broadcast()
+                    self.armFinalClueTimer(durationMs: secs * 1000 + 800)
                     self.scheduleAIFinalResponsesIfNeeded()
                 }
             } else {
@@ -1264,11 +1252,8 @@ public final class GameEngine: ObservableObject {
                 finalContext = fc
                 hostBannerText = "FINAL PERIL — Back on the clock! Submit your response."
                 playSFX(.finalThink)
-                timerTask = Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: .milliseconds(ms + 1000))
-                    guard let self, !Task.isCancelled, !self.isPaused, self.phase == .finalClueAnswering else { return }
-                    self.finishFinalPerilAnswering()
-                }
+                broadcast()
+                armFinalClueTimer(durationMs: ms + 800)
                 scheduleAIFinalResponsesIfNeeded()
             }
 
@@ -2258,11 +2243,7 @@ public final class GameEngine: ObservableObject {
         broadcast()
 
         let windowSecs = settings.buzzWindowSeconds
-        timerTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(windowSecs))
-            guard let self, !Task.isCancelled, self.phase == .buzzersOpen else { return }
-            self.finishClueNoWinner()
-        }
+        armBuzzWindowTimer(clueId: ctx.clue.id, durationMs: windowSecs * 1000)
 
         // Speculatively warm the no-winner trivia tidbit & its TTS halfway through the buzz window
         // so if nobody buzzes in, the host speaks immediately with zero 2s dead-air pause!
@@ -2361,9 +2342,13 @@ public final class GameEngine: ObservableObject {
             broadcast()
 
             let chimeWaitMs = min(2200, max(250, Int((chimeDuration + 0.25) * 1000)))
+            let clueId = ctx.clue.id
             timerTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(chimeWaitMs))
-                guard let self, !Task.isCancelled, self.phase == .playerAnswering else { return }
+                guard let self, !Task.isCancelled, !self.isPaused,
+                      self.phase == .playerAnswering,
+                      self.activeClue?.clue.id == clueId,
+                      self.activeClue?.activeBuzzerPlayerId == playerId else { return }
                 if var armedCtx = self.activeClue, armedCtx.activeBuzzerPlayerId == playerId {
                     armedCtx.micReady = true
                     armedCtx.answerDeadlineEpochMs = Self.nowEpochMs() + Int64(answerSecs * 1000)
@@ -2372,10 +2357,7 @@ public final class GameEngine: ObservableObject {
                     self.broadcast()
                     self.scheduleAIAnswerIfNeeded(playerId: playerId)
                 }
-                // Give a 1.5s grace buffer for audio upload after countdown hits 0
-                try? await Task.sleep(for: .milliseconds(answerSecs * 1000 + 1500))
-                guard !Task.isCancelled, self.phase == .playerAnswering else { return }
-                self.evaluatePlayerResponse(playerId: playerId, audioData: nil, mimeType: nil, textAnswer: "")
+                self.armAnswerTimer(clueId: clueId, playerId: playerId, durationMs: answerSecs * 1000, graceMs: 500)
             }
         } else {
             ctx.micReady = true
@@ -2389,13 +2371,45 @@ public final class GameEngine: ObservableObject {
                 : "Host reopened mic for \(pName) to try again.")
             broadcast()
             scheduleAIAnswerIfNeeded(playerId: playerId)
+            armAnswerTimer(clueId: ctx.clue.id, playerId: playerId, durationMs: answerSecs * 1000, graceMs: 500)
+        }
+    }
 
-            timerTask = Task { @MainActor [weak self] in
-                // Give a 1.5s grace buffer for audio upload after countdown hits 0
-                try? await Task.sleep(for: .milliseconds(answerSecs * 1000 + 1500))
-                guard let self, !Task.isCancelled, self.phase == .playerAnswering else { return }
-                self.evaluatePlayerResponse(playerId: playerId, audioData: nil, mimeType: nil, textAnswer: "")
-            }
+    // MARK: - Unified Phase Timeout Timers
+
+    private func armBuzzWindowTimer(clueId: String, durationMs: Int) {
+        timerTask?.cancel()
+        let clampedMs = max(250, durationMs)
+        timerTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(clampedMs))
+            guard let self, !Task.isCancelled, !self.isPaused,
+                  self.phase == .buzzersOpen,
+                  self.activeClue?.clue.id == clueId else { return }
+            self.finishClueNoWinner()
+        }
+    }
+
+    private func armAnswerTimer(clueId: String, playerId: String, durationMs: Int, graceMs: Int = 500) {
+        timerTask?.cancel()
+        let clampedMs = max(250, durationMs + max(0, graceMs))
+        timerTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(clampedMs))
+            guard let self, !Task.isCancelled, !self.isPaused,
+                  self.phase == .playerAnswering,
+                  self.activeClue?.clue.id == clueId,
+                  self.activeClue?.activeBuzzerPlayerId == playerId else { return }
+            self.evaluatePlayerResponse(playerId: playerId, audioData: nil, mimeType: nil, textAnswer: "")
+        }
+    }
+
+    private func armFinalClueTimer(durationMs: Int) {
+        timerTask?.cancel()
+        let clampedMs = max(500, durationMs)
+        timerTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(clampedMs))
+            guard let self, !Task.isCancelled, !self.isPaused,
+                  self.phase == .finalClueAnswering else { return }
+            self.finishFinalPerilAnswering()
         }
     }
 
@@ -2435,9 +2449,18 @@ public final class GameEngine: ObservableObject {
         let hints = [ctx.categoryTitle, ctx.clue.answer] + ctx.clue.acceptableAnswers + ["What is", "Who is", "Where is"]
         let typedText = textAnswer?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let isServerTimeout = (audioData == nil && typedText.isEmpty)
+        let nowMs = Self.nowEpochMs()
+        let remainingMsBeforeDeadline: Int64? = ctx.answerDeadlineEpochMs.map { $0 - nowMs }
+        // Never treat an upload right at/past the countdown deadline as a "premature cutoff"!
+        // Previously, silent WAV uploads triggered by client maxDuration caused two back-to-back 7s timer resets.
+        let isNearOrPastDeadline = (remainingMsBeforeDeadline ?? Int64.max) <= 1500
+        let hasEarlyWindowForSilenceRescue = (remainingMsBeforeDeadline ?? 0) >= Int64(max(2500, settings.answerTimeSeconds * 500))
         let priorPartial = ctx.priorPartialTranscriptByPlayerId[playerId]
         let priorCutoffRetries = ctx.cutoffRetryCountByPlayerId[playerId, default: 0]
-        let canAutoRescueCutoff = !isServerTimeout && priorCutoffRetries < 2
+        let canAutoRescueCutoff = !isServerTimeout
+            && !isNearOrPastDeadline
+            && (playerObj?.isAI != true)
+            && priorCutoffRetries < 1
         let matchContext = buildMatchContext(for: ctx, playerId: playerId, allowCutoffRetry: canAutoRescueCutoff)
 
         speechFlowTask = Task { @MainActor [weak self] in
@@ -2468,12 +2491,14 @@ public final class GameEngine: ObservableObject {
                     config: activeLLM
                 ) {
                     guard !Task.isCancelled, self.phase == .judging else { return }
-                    let looksCutOff = directResult.verdict == .cutOff
+                    let directTranscriptTrimmed = directResult.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let allowSilenceHere = !directTranscriptTrimmed.isEmpty || hasEarlyWindowForSilenceRescue
+                    let looksCutOff = allowSilenceHere && (directResult.verdict == .cutOff
                         || (canAutoRescueCutoff && directResult.verdict == .incorrect && JudgeService.detectPrematureCutoff(
                             transcript: directResult.transcript,
                             expectedAnswer: ctx.clue.answer,
                             acceptableAnswers: ctx.clue.acceptableAnswers
-                        ))
+                        )))
                     if looksCutOff && canAutoRescueCutoff {
                         await self.reopenAnswerMicAfterCutoff(
                             playerId: playerId,
@@ -2513,7 +2538,9 @@ public final class GameEngine: ObservableObject {
             let transcript = JudgeService.mergePartialTranscript(prior: priorPartial, continuation: rawTranscript)
 
             // Instant premature-cutoff rescue BEFORE docking points or wasting an LLM call!
-            if canAutoRescueCutoff && JudgeService.detectPrematureCutoff(
+            // Pure silence is only rescued if it happened early (>50% of clock still left), never near timeout.
+            let allowRescueForTranscript = !transcript.isEmpty || hasEarlyWindowForSilenceRescue
+            if canAutoRescueCutoff && allowRescueForTranscript && JudgeService.detectPrematureCutoff(
                 transcript: transcript,
                 expectedAnswer: ctx.clue.answer,
                 acceptableAnswers: ctx.clue.acceptableAnswers
@@ -2550,7 +2577,7 @@ public final class GameEngine: ObservableObject {
             )
 
             guard !Task.isCancelled, self.phase == .judging else { return }
-            if result.verdict == .cutOff && canAutoRescueCutoff {
+            if result.verdict == .cutOff && canAutoRescueCutoff && allowRescueForTranscript {
                 await self.reopenAnswerMicAfterCutoff(
                     playerId: playerId,
                     partialTranscript: transcript,
@@ -2568,7 +2595,8 @@ public final class GameEngine: ObservableObject {
         allowCutoffRetry: Bool = false
     ) -> JudgeMatchContext {
         let canRebound = !ctx.isDailyDouble && players.contains(where: { $0.id != playerId && !ctx.attemptedPlayerIds.contains($0.id) })
-        let allowSpecific = !ctx.promptedSpecificityPlayerIds.contains(playerId)
+        let isAIPlayer = player(id: playerId)?.isAI ?? false
+        let allowSpecific = !isAIPlayer && !ctx.promptedSpecificityPlayerIds.contains(playerId)
         let currentScore = player(id: playerId)?.score ?? 0
         let projectedScore = currentScore + ctx.effectiveWager
         let exitsNegatives = currentScore < 0 && projectedScore >= 0
@@ -2625,7 +2653,7 @@ public final class GameEngine: ObservableObject {
 
         guard var liveCtx = activeClue else { return }
         cancelTimersAndSpeech()
-        let rescueSecs = min(max(settings.answerTimeSeconds, 5), 7)
+        let rescueSecs = min(max(settings.answerTimeSeconds, 4), 6)
         let now = Self.nowEpochMs()
         voiceRetryNonce += 1
         liveCtx.activeBuzzerPlayerId = playerId
@@ -2638,12 +2666,7 @@ public final class GameEngine: ObservableObject {
             ? "🎙️ Mic back on — go ahead, \(pName)!"
             : "🎙️ Keep going, \(pName) — mic is back on!"
         broadcast()
-
-        timerTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(rescueSecs * 1000 + 1500))
-            guard let self, !Task.isCancelled, self.phase == .playerAnswering else { return }
-            self.evaluatePlayerResponse(playerId: playerId, audioData: nil, mimeType: nil, textAnswer: "")
-        }
+        armAnswerTimer(clueId: liveCtx.clue.id, playerId: playerId, durationMs: rescueSecs * 1000, graceMs: 500)
     }
 
     private func applyJudgeResult(_ result: JudgeResult, forPlayerId playerId: String) async {
@@ -2753,12 +2776,9 @@ public final class GameEngine: ObservableObject {
         hostBannerText = "\(pName), be more specific..."
         playSFX(.buzzOpen)
         broadcast()
-
-        timerTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(followUpSecs * 1000 + 1200))
-            guard let self, !Task.isCancelled, self.phase == .playerAnswering else { return }
-            self.evaluatePlayerResponse(playerId: playerId, audioData: nil, mimeType: nil, textAnswer: "")
-        }
+        aiResolvedThoughtsByPlayerId.removeValue(forKey: playerId)
+        scheduleAIAnswerIfNeeded(playerId: playerId)
+        armAnswerTimer(clueId: ctx.clue.id, playerId: playerId, durationMs: followUpSecs * 1000, graceMs: 500)
     }
 
     private func finishClueNoWinner() {
@@ -3090,13 +3110,8 @@ public final class GameEngine: ObservableObject {
             }
             self.hostBannerText = "FINAL PERIL — \(secs) seconds on the clock! Submit your response."
             self.playSFX(.finalThink)
-
-            self.timerTask?.cancel()
-            self.timerTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .seconds(secs + 1))
-                guard let self, !Task.isCancelled, self.phase == .finalClueAnswering else { return }
-                self.finishFinalPerilAnswering()
-            }
+            self.broadcast()
+            self.armFinalClueTimer(durationMs: secs * 1000 + 800)
             self.scheduleAIFinalResponsesIfNeeded()
         }
     }

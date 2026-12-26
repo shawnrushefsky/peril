@@ -1005,7 +1005,13 @@ public struct DesktopPlayView: View {
     private func startAnswerMic(playerId: String) {
         micPurpose = .answer
         Task { @MainActor in
-            let maxSecs = max(4.0, Double(settings.answerTimeSeconds))
+            let maxSecs: Double = {
+                if let deadline = engine.activeClue?.answerDeadlineEpochMs {
+                    let rem = Double(deadline - GameEngine.nowEpochMs()) / 1000.0 - 0.15
+                    return min(max(1.0, rem), max(4.0, Double(settings.answerTimeSeconds)))
+                }
+                return max(4.0, Double(settings.answerTimeSeconds))
+            }()
             let started = await micRecorder.startRecording(
                 maxDurationSeconds: maxSecs,
                 silenceAutoStopSeconds: 1.4

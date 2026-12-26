@@ -394,11 +394,9 @@ public final class JudgeService: Sendable {
             }
             return fallback
         }
-        // Keep local no-winner reveals snappy so a cold/busy local LLM never introduces awkward dead air
-        if config.provider.isLocal {
-            return await Self.withLatencyBudget(seconds: 2.0, fallback: fallback, operation: work)
-        }
-        return await work()
+        // Keep no-winner reveals snappy so a cold/busy LLM never introduces awkward dead air or hangs the board
+        let budgetSeconds = config.provider.isLocal ? 2.0 : 4.5
+        return await Self.withLatencyBudget(seconds: budgetSeconds, fallback: fallback, operation: work)
     }
 
     // MARK: - Single-Shot Multimodal Audio Judging (Gemini Ultra-Fast Path!)
