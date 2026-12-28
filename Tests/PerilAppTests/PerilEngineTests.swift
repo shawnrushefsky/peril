@@ -456,10 +456,9 @@ final class PerilEngineTests: XCTestCase {
 
     @MainActor
     func testBundledOfflineBankLoadsPreTranslatedCluesAndDealsNonRepeatingBoards() throws {
-        let bankURL = QuestionBankStore.bundledBankURL()
-        XCTAssertNotNil(bankURL, "bundled_trivia_bank.json should be bundled as a module resource")
-
-        let data = try Data(contentsOf: bankURL!)
+        let bankURL = try XCTUnwrap(QuestionBankStore.bundledBankURL(),
+                                   "bundled_trivia_bank.json should be bundled as a module resource")
+        let data = try Data(contentsOf: bankURL)
         let clues = try JSONDecoder().decode([BankClue].self, from: data)
         XCTAssertGreaterThan(clues.count, 5000, "Pre-translated offline bank should contain 5,000+ clues")
         XCTAssertTrue(clues.allSatisfy { !$0.prompt.contains("?") }, "All offline bank clues should be Jeopardy declarative statements")

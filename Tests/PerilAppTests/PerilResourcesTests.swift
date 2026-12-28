@@ -28,4 +28,20 @@ final class PerilResourcesTests: XCTestCase {
         XCTAssertEqual(foundIcon?.resolvingSymlinksInPath(), icon.resolvingSymlinksInPath())
         XCTAssertNil(PerilResources.url(forResource: "Missing", withExtension: "ttf", in: bundle))
     }
+
+    func testFindsResourcesBesideNativeSwiftPMTestBundle() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let testBundle = directory.appendingPathComponent("PerilPackageTests.xctest", isDirectory: true)
+        let resources = directory.appendingPathComponent("Peril_PerilApp.bundle", isDirectory: true)
+        try FileManager.default.createDirectory(at: testBundle, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+        let font = resources.appendingPathComponent("Fraunces.ttf")
+        try Data([0x00, 0x01, 0x00, 0x00]).write(to: font)
+
+        let bundle = try XCTUnwrap(Bundle(url: testBundle))
+        let foundFont = PerilResources.url(forResource: "Fraunces", withExtension: "ttf", in: bundle)
+        XCTAssertEqual(foundFont?.resolvingSymlinksInPath(), font.resolvingSymlinksInPath())
+    }
 }
