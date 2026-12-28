@@ -145,6 +145,7 @@ struct PlayLandingView: View {
                             action("Resume on Mac") { resume(slot.id, false) }
                             action("Resume on TV") { resume(slot.id, true) }
                             action("Discard") { savedGameToDiscard = SavedGameToDiscard(slotId: slot.id, title: slot.name) }
+                                .accessibilityLabel("Discard \(slot.name)")
                         }
                     }
                 }

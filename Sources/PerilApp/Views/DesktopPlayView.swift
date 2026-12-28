@@ -794,7 +794,11 @@ public struct DesktopPlayView: View {
 
     private var gameOverDockControls: some View {
         HStack(spacing: 10) {
-            if let winner = engine.players.max(by: { $0.score < $1.score }) {
+            if engine.hasActiveRulingReviews {
+                Text("Scores under review")
+                    .font(.callout.bold())
+                    .foregroundStyle(StudioPalette.workspaceText)
+            } else if let winner = engine.players.max(by: { $0.score < $1.score }) {
                 Image(systemName: "trophy.fill")
                     .foregroundStyle(gold)
                 Text("Winner: \(winner.name) (\(formatMoney(winner.score)))")
@@ -809,6 +813,7 @@ public struct DesktopPlayView: View {
                     Label("Start Game \(t.currentGameNumber + 1) of \(t.totalGames)", systemImage: "trophy.fill")
                 }
                 .buttonStyle(StudioGoldButtonStyle())
+                .disabled(engine.hasActiveRulingReviews)
             } else {
                 Button {
                     engine.resetToLobby(keepPlayers: true)

@@ -1583,8 +1583,10 @@ public struct HostDashboardView: View {
                             .foregroundStyle(StudioPalette.workspaceMuted)
                         HStack {
                             Button("Credit answer") { engine.decideRulingChallenge(id: review.id, accept: true) }
-                                .disabled(review.waitingForClue)
-                            Button("Keep ruling") { engine.decideRulingChallenge(id: review.id, accept: false) }
+                                .disabled(review.waitingForClue || review.stage != "voting")
+                            Button(review.stage == "voting" ? "Keep ruling" : "Close review") {
+                                engine.decideRulingChallenge(id: review.id, accept: false)
+                            }
                         }
                         .buttonStyle(StudioGlassButtonStyle())
                         .disabled(engine.isPaused)
@@ -1940,6 +1942,7 @@ public struct HostDashboardView: View {
                                             .font(.headline.bold())
                                     }
                                     .buttonStyle(StudioGoldButtonStyle())
+                                    .disabled(engine.hasActiveRulingReviews)
                                 }
                             } else {
                                 HStack {

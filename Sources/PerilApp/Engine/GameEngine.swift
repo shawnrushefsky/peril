@@ -61,21 +61,26 @@ public final class GameEngine: ObservableObject {
     private var finalWagerTask: Task<Void, Never>?
     private var finalWagersWereHeld = false
 
-    public var finalWagersWaitingForReviews: Bool {
-        guard phase == .finalCategoryWager else { return false }
-        let reviews = pendingRulings.values.filter { $0.clueId != nil }
-        if reviews.contains(where: { $0.stage != .offered }) { return true }
+    public var finalWagersWaitingForReviews: Bool { !reviewsHoldingFinalWagers.isEmpty }
+
+    private var reviewsHoldingFinalWagers: Set<UUID> {
+        guard phase == .finalCategoryWager else { return [] }
+        let reviews = pendingRulings.values.filter { $0.clueId != nil && player(id: $0.playerId) != nil }
         // Keep the opportunity to challenge open when a pending offer could change who can play Final.
-        let possibleCredits = Dictionary(grouping: reviews, by: \.playerId).mapValues {
+        let offered = reviews.filter { $0.stage == .offered }
+        let possibleCredits = Dictionary(grouping: offered, by: \.playerId).mapValues {
             $0.reduce(0) { $0 + 2 * $1.stake }
         }
-        return players.contains { $0.score <= 0 && $0.score + (possibleCredits[$0.id] ?? 0) > 0 }
+        let mayQualify = Set(players.filter {
+            $0.score <= 0 && $0.score + (possibleCredits[$0.id] ?? 0) > 0
+        }.map(\.id))
+        return Set(reviews.filter { $0.stage != .offered || mayQualify.contains($0.playerId) }.map(\.id))
     }
 
     @Published private var pendingRulings: [UUID: PendingRuling] = [:]
     private var rulingTimers: [UUID: Task<Void, Never>] = [:]
     private var gameResultAnnounced = false
-    public var hasSubmittedRulingReviews: Bool { pendingRulings.values.contains { $0.stage == .voting } }
+    public var hasActiveRulingReviews: Bool { pendingRulings.values.contains { $0.stage != .offered } }
     private var connectedPodiumIds: Set<String> = []
     private var privateCommandCaption: (playerId: String, text: String)?
     private let questionBank: QuestionBankStore?
@@ -809,7 +814,7 @@ public final class GameEngine: ObservableObject {
     }
 
     private func refreshGroupStart() {
-        let isNextGame = phase == .gameOver && tournament?.isComplete == false && !hasSubmittedRulingReviews
+        let isNextGame = phase == .gameOver && tournament?.isComplete == false
         guard phoneGroupPlay, phase == .lobby || isNextGame else {
             if readyRoom != nil { clearReadyVotes() }
             return
@@ -817,7 +822,7 @@ public final class GameEngine: ObservableObject {
         let humans = players.filter { !$0.isAI && $0.isConnected && connectedPodiumIds.contains($0.id) && !leavingSeries.contains($0.id) }
         let roster = Set(humans.map(\.id))
         let activeReady = humans.filter { readyPlayers.contains($0.id) }.map(\.id)
-        let canStart = !humans.isEmpty && activeReady.count == humans.count
+        let canStart = !humans.isEmpty && activeReady.count == humans.count && (!isNextGame || !hasActiveRulingReviews)
         var deadline = readyRoom?.countdownEndsAt
         if roster != readyRoster {
             readyRoster = roster
@@ -1002,7 +1007,7 @@ public final class GameEngine: ObservableObject {
     /// Launches the next game in an active multi-game Champion of Champions tournament,
     /// preserving all players and cumulative scores while resetting per-game scores to $0.
     public func startNextTournamentGame(board nextBoard: GameBoard? = nil) {
-        guard !hasSubmittedRulingReviews, var t = tournament, !t.isComplete, t.currentGameNumber < t.totalGames else { return }
+        guard !hasActiveRulingReviews, var t = tournament, !t.isComplete, t.currentGameNumber < t.totalGames else { return }
         guard players.contains(where: { !leavingSeries.contains($0.id) }) else { return }
         clearRulingReview()
         players.removeAll { leavingSeries.contains($0.id) }
@@ -1757,7 +1762,7 @@ public final class GameEngine: ObservableObject {
         tournament = saved.tournament
         finalContext = saved.finalContext
         pendingRulings = Dictionary((saved.pendingRulingReviews ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        gameResultAnnounced = saved.gameResultAnnounced ?? (saved.phase == .gameOver && !hasSubmittedRulingReviews)
+        gameResultAnnounced = saved.gameResultAnnounced ?? (saved.phase == .gameOver && !hasActiveRulingReviews)
         finalWagersWereHeld = false
         hostToken = saved.hostToken
         prefetchedDoubleAhead = (saved.round != .single)
@@ -1796,7 +1801,7 @@ public final class GameEngine: ObservableObject {
 
         case .gameOver:
             phase = .gameOver
-            hostBannerText = hasSubmittedRulingReviews
+            hostBannerText = hasActiveRulingReviews
                 ? "Scores are provisional while a ruling is under review."
                 : "Loaded saved standings."
             log("Loaded saved standings: \(label)")
@@ -3042,11 +3047,13 @@ public final class GameEngine: ObservableObject {
     }
 
     public func rulingReviews(playerId: String? = nil, host: Bool = false) -> [PublicRulingChallenge] {
-        pendingRulings.values.sorted { $0.createdAt < $1.createdAt }.compactMap { review in
+        let blocking = host ? reviewsHoldingFinalWagers : []
+        return pendingRulings.values.sorted { $0.createdAt < $1.createdAt }.compactMap { review in
             let isAuthor = playerId == review.playerId
             let isVoter = playerId.map(review.voters.contains) ?? false
             let submitted = review.stage == .voting
-            guard isAuthor || (submitted && (host || (isVoter && !review.requiresHost))) else { return nil }
+            guard isAuthor || (host && (submitted || blocking.contains(review.id) || (phase == .gameOver && review.stage == .editing)))
+                    || (submitted && isVoter && !review.requiresHost) else { return nil }
             let waitingForClue = isClueStillOpen(for: review)
             let seesEvidence = isAuthor || !waitingForClue
             return PublicRulingChallenge(
@@ -3092,6 +3099,7 @@ public final class GameEngine: ObservableObject {
         }.map(\.id))
         review.stage = .editing
         pendingRulings[id] = review
+        if phase == .gameOver { hostBannerText = "Scores are provisional while a ruling is under review." }
         armRulingTimer(id: id, ms: settings.extendedRulingReview ? 70_000 : 45_000)
         broadcast()
     }
@@ -3137,8 +3145,10 @@ public final class GameEngine: ObservableObject {
     }
 
     public func decideRulingChallenge(id: UUID, accept: Bool) {
-        guard !isPaused, let review = pendingRulings[id], review.stage == .voting,
+        guard !isPaused, let review = pendingRulings[id],
               review.voteClockStartsAfterClue || review.deadline.map({ $0 > Self.nowEpochMs() }) == true else { return }
+        let canCloseUnsubmitted = reviewsHoldingFinalWagers.contains(id) || (phase == .gameOver && review.stage == .editing)
+        guard review.stage == .voting || (!accept && canCloseUnsubmitted) else { return }
         resolveRulingReview(id: id, accept: accept)
     }
 
@@ -3165,7 +3175,7 @@ public final class GameEngine: ObservableObject {
         if accept, let index = players.firstIndex(where: { $0.id == review.playerId }) {
             creditReviewedAnswer(review, playerIndex: index)
         }
-        if phase == .gameOver && review.stage == .voting && !hasSubmittedRulingReviews {
+        if phase == .gameOver && review.stage != .offered && !hasActiveRulingReviews {
             announceGameResultIfReady()
         } else {
             broadcast()
@@ -4104,7 +4114,7 @@ public final class GameEngine: ObservableObject {
     }
 
     private func announceGameResultIfReady() {
-        guard !hasSubmittedRulingReviews else {
+        guard !hasActiveRulingReviews else {
             hostBannerText = "Scores are provisional while a ruling is under review."
             broadcast()
             return
@@ -4266,7 +4276,7 @@ public final class GameEngine: ObservableObject {
             finalWagersWaitingForReviews: finalWagersWaitingForReviews,
             phoneGroupPlay: phoneGroupPlay,
             pickToken: phase == .board && phoneGroupPlay ? boardPickToken : nil,
-            resultsAreProvisional: phase == .gameOver && hasSubmittedRulingReviews,
+            resultsAreProvisional: phase == .gameOver && hasActiveRulingReviews,
             streakByPlayerId: streakByPlayerId.filter { $0.value >= 3 }
         )
     }

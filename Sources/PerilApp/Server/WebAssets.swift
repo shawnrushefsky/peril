@@ -4541,8 +4541,8 @@ public enum WebAssets {
                   : `<p>Judge heard <b>${esc(review.heard || 'No words were transcribed.')}</b></p>`}
                 ${review.correction ? `<p>Proposed correction <b>${esc(review.correction)}</b></p>` : ''}
                 <p>${review.approvalCount} of ${review.voterCount} player approvals</p>
-                <div class="grid2"><button class="btn btn-glass" data-review-host="credit" data-review-id="${esc(review.id)}" ${review.waitingForClue ? 'disabled' : ''}>Credit answer</button>
-                <button class="btn btn-glass" data-review-host="keep" data-review-id="${esc(review.id)}">Keep ruling</button></div></div>`;
+                <div class="grid2"><button class="btn btn-glass" data-review-host="credit" data-review-id="${esc(review.id)}" ${review.waitingForClue || review.stage !== 'voting' ? 'disabled' : ''}>Credit answer</button>
+                <button class="btn btn-glass" data-review-host="keep" data-review-id="${esc(review.id)}">${review.stage === 'voting' ? 'Keep ruling' : 'Close review'}</button></div></div>`;
             }).join('');
 
             // Active clue spoiler-safe peek + musical replay

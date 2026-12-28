@@ -282,6 +282,54 @@ final class PhoneGroupPlayTests: XCTestCase {
         engine.resetToLobby(keepPlayers: false)
     }
 
+    func testHostCanCloseAnAbandonedOfferHoldingFinalWagers() async throws {
+        let engine = makeEngine()
+        let first = try join("Priya", engine)
+        let second = try join("Maya", engine)
+        openFirstClue(engine, playerId: first.id)
+        engine.hostAdjustScore(playerId: first.id, delta: 100)
+        engine.hostAdjustScore(playerId: second.id, delta: 1000)
+        engine.evaluatePlayerResponse(playerId: first.id, audioData: nil, mimeType: nil, textAnswer: "What is Mars?")
+        try await waitUntil { engine.phase == .buzzersOpen }
+        engine.beginFinalPeril()
+        engine.markPlayerDisconnected(first.id)
+        let offered = try XCTUnwrap(engine.rulingReviews(host: true).first)
+        XCTAssertEqual(offered.stage, "offered")
+        engine.decideRulingChallenge(id: offered.id, accept: true)
+        XCTAssertTrue(engine.finalWagersWaitingForReviews)
+        engine.decideRulingChallenge(id: offered.id, accept: false)
+        XCTAssertFalse(engine.finalWagersWaitingForReviews)
+        XCTAssertEqual(engine.finalContext?.eligiblePlayerIds, [second.id])
+        engine.resetToLobby(keepPlayers: false)
+    }
+
+    func testEditingAChallengeHoldsTheNextGameAndKeepsReadyVotes() async throws {
+        let engine = makeEngine()
+        let first = try join("Priya", engine)
+        let second = try join("Maya", engine)
+        engine.enableGroupStart(games: 2)
+        openFirstClue(engine, playerId: first.id, tournamentGames: 2)
+        engine.evaluatePlayerResponse(playerId: first.id, audioData: nil, mimeType: nil, textAnswer: "What is Mars?")
+        try await waitUntil { engine.phase == .buzzersOpen }
+        let review = try XCTUnwrap(engine.rulingReviews(playerId: first.id).first)
+        engine.finishGame()
+        let room = try XCTUnwrap(engine.readyRoom)
+        engine.setGroupReady(playerId: first.id, roomID: room.id, ready: true)
+        engine.setGroupReady(playerId: second.id, roomID: room.id, ready: true)
+        XCTAssertNotNil(engine.readyRoom?.countdownEndsAt)
+        engine.beginRulingChallenge(id: review.id, playerId: first.id)
+        XCTAssertNil(engine.readyRoom?.countdownEndsAt)
+        XCTAssertEqual(engine.readyRoom?.readyPlayerIds, [first.id, second.id])
+        XCTAssertEqual(engine.rulingReviews(host: true).first?.stage, "editing")
+        engine.startNextTournamentGame()
+        XCTAssertEqual(engine.tournament?.currentGameNumber, 1)
+
+        engine.decideRulingChallenge(id: review.id, accept: false)
+        XCTAssertNotNil(engine.readyRoom?.countdownEndsAt)
+        XCTAssertEqual(engine.readyRoom?.readyPlayerIds, [first.id, second.id])
+        engine.resetToLobby(keepPlayers: false)
+    }
+
     func testSubmittedReviewAndVotesSurviveSaveAndQuit() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -374,8 +422,8 @@ final class PhoneGroupPlayTests: XCTestCase {
         return try XCTUnwrap(engine.rulingReviews(playerId: playerId).first)
     }
 
-    private func openFirstClue(_ engine: GameEngine, playerId: String) {
-        engine.startGame()
+    private func openFirstClue(_ engine: GameEngine, playerId: String, tournamentGames: Int = 1) {
+        engine.startGame(tournamentGames: tournamentGames)
         engine.skipRoundIntro()
         engine.selectClue(categoryIndex: 0, clueIndex: 0, byPlayerId: playerId)
         engine.hostForceOpenBuzzers()

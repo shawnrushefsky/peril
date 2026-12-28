@@ -1112,7 +1112,7 @@ public struct TVBoardView: View {
         }
         let winner = ranked.first
         let headline: String
-        if engine.hasSubmittedRulingReviews {
+        if engine.hasActiveRulingReviews {
             headline = "SCORES UNDER REVIEW"
         } else if let t = tournament {
             let seriesPrefix = t.seriesTitle.map { "\($0.uppercased()) • " } ?? ""
@@ -1142,7 +1142,7 @@ public struct TVBoardView: View {
                     .foregroundStyle(gold)
                     .multilineTextAlignment(.center)
 
-                if let winner, !engine.hasSubmittedRulingReviews {
+                if let winner, !engine.hasActiveRulingReviews {
                     let topScore = tournament.map { $0.priorTotal(for: winner.id) } ?? winner.score
                     Text(winner.name)
                         .font(.system(size: 72 * scale, weight: .black, design: .rounded))
