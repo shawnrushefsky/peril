@@ -441,6 +441,9 @@ public final class MCPServerHandler {
             return (["removed": true, "player_id": pid, "remaining_count": engine.players.count], false)
 
         case "start_game":
+            guard !engine.hasActiveRulingReviews else {
+                return (["error": "Resolve active ruling reviews before starting another game."], true)
+            }
             guard !engine.players.isEmpty else {
                 return (["error": "Add at least one player (add_player, add_ai_player, or setup_all_ai_exhibition) before starting."], true)
             }

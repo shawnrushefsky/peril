@@ -1109,9 +1109,7 @@ public struct HostDashboardView: View {
                         }
                         .buttonStyle(StudioGlassButtonStyle())
                         Button {
-                            isDesktopPlayMode = false
-                            tvManager.openTVWindow(engine: engine)
-                            engine.resumeSavedSession()
+                            resumeLandingSave(slotID: nil, onTV: true)
                         } label: {
                             Label("Resume on TV", systemImage: "tv")
                         }
@@ -1148,9 +1146,7 @@ public struct HostDashboardView: View {
                                 }
                                 .buttonStyle(StudioGlassButtonStyle())
                                 Button {
-                                    isDesktopPlayMode = false
-                                    tvManager.openTVWindow(engine: engine)
-                                    engine.loadSavedGameSlot(id: slot.id)
+                                    resumeLandingSave(slotID: slot.id, onTV: true)
                                     showToast("Loaded \"\(slot.name)\"!")
                                 } label: {
                                     Label("Resume on TV", systemImage: "tv")
@@ -2197,8 +2193,8 @@ public struct HostDashboardView: View {
         isDesktopPlayMode = !onTV
         if onTV { tvManager.openTVWindow(engine: engine) }
         else { tvManager.closeTVWindow() }
-        if let slotID { engine.loadSavedGameSlot(id: slotID) }
-        else { engine.resumeSavedSession() }
+        if let slotID { engine.loadSavedGameSlot(id: slotID, onMac: !onTV) }
+        else { engine.resumeSavedSession(onMac: !onTV) }
         if !onTV, let human = engine.players.first(where: { !$0.isAI }) {
             desktopPlayerId = human.id
             _ = engine.registerOrReconnectPlayer(existingId: human.id, name: human.name, colorHex: nil, signatureDataURL: nil)

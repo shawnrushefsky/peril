@@ -338,7 +338,23 @@ final class PhoneGroupPlayTests: XCTestCase {
         engine.beginRulingChallenge(id: review.id, playerId: first.id)
         engine.startGame()
         XCTAssertEqual(engine.player(id: first.id)?.score, -200)
-        XCTAssertEqual(engine.rulingReviews(host: true).first?.stage, "editing")
+        XCTAssertEqual(engine.rulingReviews(playerId: first.id).first?.stage, "editing")
+        let settings = SettingsStore(persistToDisk: false)
+        settings.mcpServerEnabled = true
+        let mcp = MCPServerHandler(engine: engine, settings: settings)
+        let body = try JSONSerialization.data(withJSONObject: [
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": ["name": "start_game", "arguments": [:]]
+        ])
+        let request = ClientConnection.HTTPRequest(
+            method: "POST", path: "/mcp", queryItems: [:],
+            headers: ["authorization": "Bearer " + settings.mcpAuthToken, "content-type": "application/json"],
+            body: body, isLoopbackPeer: true
+        )
+        let response = await mcp.handleHTTPRequest(request)
+        let responseText = try XCTUnwrap(String(data: response.body, encoding: .utf8))
+        XCTAssertTrue(responseText.contains("Resolve active ruling reviews"))
+        XCTAssertFalse(responseText.contains("started"))
         engine.submitRulingChallenge(id: review.id, playerId: first.id, wording: nil)
         engine.startGame()
         XCTAssertEqual(engine.player(id: first.id)?.score, -200)
@@ -355,6 +371,30 @@ final class PhoneGroupPlayTests: XCTestCase {
         another.beginRulingChallenge(id: offered.id, playerId: player.id)
         XCTAssertTrue(another.rulingReviews(host: true).isEmpty)
         another.resetToLobby(keepPlayers: false)
+    }
+
+    func testResumingPhoneGroupSaveOnMacDisablesPhoneGroupPlay() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let autosave = folder.appendingPathComponent("session.json")
+        let saves = folder.appendingPathComponent("slots")
+        let engine = makeEngine(autosave: autosave, saves: saves)
+        _ = try join("Priya", engine)
+        engine.enableGroupStart()
+        engine.startGame()
+        engine.skipRoundIntro()
+        let slot = try XCTUnwrap(engine.saveGameToSlot())
+        XCTAssertEqual(slot.session.phoneGroupPlay, true)
+
+        let restored = makeEngine(autosave: autosave, saves: saves)
+        restored.resumeSavedSession(onMac: true)
+        XCTAssertFalse(restored.phoneGroupPlay)
+        restored.loadSavedGameSlot(id: slot.id)
+        XCTAssertTrue(restored.phoneGroupPlay)
+        restored.loadSavedGameSlot(id: slot.id, onMac: true)
+        XCTAssertFalse(restored.phoneGroupPlay)
+        restored.resetToLobby(keepPlayers: false)
+        engine.resetToLobby(keepPlayers: false)
     }
 
     func testSavedSeatCredentialsSurviveAutosaveAndNamedSlots() throws {

@@ -1729,9 +1729,9 @@ public final class GameEngine: ObservableObject {
     }
 
     /// Loads any named save slot from disk and restores the game cleanly.
-    public func loadSavedGameSlot(id: String) {
+    public func loadSavedGameSlot(id: String, onMac: Bool = false) {
         guard let slot = savedGameSlots.first(where: { $0.id == id }) else { return }
-        restoreSession(slot.session, label: slot.name)
+        restoreSession(slot.session, label: slot.name, onMac: onMac)
     }
 
     /// Deletes a named save slot from disk.
@@ -1754,13 +1754,13 @@ public final class GameEngine: ObservableObject {
 
     /// Restores the saved mid-game session after an app restart with all scores, used tiles,
     /// player profiles, tournament standings, and board control intact.
-    public func resumeSavedSession() {
+    public func resumeSavedSession(onMac: Bool = false) {
         guard let saved = resumableSession else { return }
         resumableSession = nil
-        restoreSession(saved, label: saved.board.title)
+        restoreSession(saved, label: saved.board.title, onMac: onMac)
     }
 
-    private func restoreSession(_ saved: SavedGameSession, label: String) {
+    private func restoreSession(_ saved: SavedGameSession, label: String, onMac: Bool) {
         clearRulingReview()
         cancelTimersAndSpeech()
         cancelAIThoughtTasks()
@@ -1779,7 +1779,7 @@ public final class GameEngine: ObservableObject {
         resumableSession = nil
         leavingSeries.removeAll()
         clearReadyVotes()
-        phoneGroupPlay = saved.phoneGroupPlay == true
+        phoneGroupPlay = !onMac && saved.phoneGroupPlay == true
         selectedBoard = saved.board
         round = saved.round
         activeSingleCategories = saved.activeSingleCategories
