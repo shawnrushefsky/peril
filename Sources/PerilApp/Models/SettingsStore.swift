@@ -63,6 +63,8 @@ private struct PersistedSettings: Codable {
     var questionStrictness: String?
     var buzzerLockoutMs: Int?
     var answerTimeSeconds: Int?
+    var groupFinalWagerSeconds: Int?
+    var extendedRulingReview: Bool?
     var buzzWindowSeconds: Int?
     var finalPerilSeconds: Int?
     var soundEffectsEnabled: Bool?
@@ -158,6 +160,8 @@ public final class SettingsStore: ObservableObject {
     @Published public var questionStrictness: QuestionStrictness { didSet { save() } }
     @Published public var buzzerLockoutMs: Int { didSet { save() } }
     @Published public var answerTimeSeconds: Int { didSet { save() } }
+    @Published public var groupFinalWagerSeconds: Int { didSet { save() } }
+    @Published public var extendedRulingReview: Bool { didSet { save() } }
     @Published public var buzzWindowSeconds: Int { didSet { save() } }
     @Published public var finalPerilSeconds: Int { didSet { save() } }
     @Published public var soundEffectsEnabled: Bool { didSet { save() } }
@@ -315,6 +319,8 @@ public final class SettingsStore: ObservableObject {
         self.questionStrictness = QuestionStrictness(rawValue: str(disk?.questionStrictness, "peril.questionStrictness", "")) ?? .authentic
         self.buzzerLockoutMs = integer(disk?.buzzerLockoutMs, "peril.buzzerLockoutMs", 250)
         self.answerTimeSeconds = integer(disk?.answerTimeSeconds, "peril.answerTimeSeconds", 8)
+        self.groupFinalWagerSeconds = max(0, min(120, disk?.groupFinalWagerSeconds ?? 45))
+        self.extendedRulingReview = disk?.extendedRulingReview ?? false
         self.buzzWindowSeconds = integer(disk?.buzzWindowSeconds, "peril.buzzWindowSeconds", 6)
         self.finalPerilSeconds = integer(disk?.finalPerilSeconds, "peril.finalPerilSeconds", 30)
         self.soundEffectsEnabled = flag(disk?.soundEffectsEnabled, "peril.soundEffectsEnabled", true)
@@ -452,6 +458,8 @@ public final class SettingsStore: ObservableObject {
             questionStrictness: questionStrictness.rawValue,
             buzzerLockoutMs: buzzerLockoutMs,
             answerTimeSeconds: answerTimeSeconds,
+            groupFinalWagerSeconds: groupFinalWagerSeconds,
+            extendedRulingReview: extendedRulingReview,
             buzzWindowSeconds: buzzWindowSeconds,
             finalPerilSeconds: finalPerilSeconds,
             soundEffectsEnabled: soundEffectsEnabled,

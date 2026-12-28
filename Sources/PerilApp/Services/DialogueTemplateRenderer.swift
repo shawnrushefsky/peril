@@ -133,6 +133,28 @@ public enum DialogueTemplateRenderer {
         return pool[idx]
     }
 
+    static func leadChangeLine(playerName: String, seed: Int) -> String {
+        // Score changes can happen repeatedly on any board, including older scripted boards.
+        let lines = [
+            "That puts {player} in the lead.",
+            "{player} takes the lead.",
+            "We have a new leader in {player}.",
+            "And now it's {player} on top.",
+            "That's enough for {player} to move ahead.",
+            "The lead goes to {player}."
+        ]
+        let index = Int(seed.magnitude % UInt(lines.count))
+        return render(lines[index], variables: ["player": playerName])
+    }
+
+    static func openingWords(_ line: String) -> String {
+        ClueFact.words(line).prefix(2).joined(separator: " ")
+    }
+
+    static func repeatsOpening(_ line: String, in recent: [String]) -> Bool {
+        recent.contains { openingWords($0) == openingWords(line) }
+    }
+
     /// Resolves a complete, natural, in-character spoken host line for any judge verdict using
     /// the board's bundled smart-model dialogue script (zero live LLM tokens required).
     public static func resolveHostResponse(
@@ -154,6 +176,28 @@ public enum DialogueTemplateRenderer {
             "count": "\(matchContext.currentStreak + 1)"
         ]
 
+        func pickRuling(_ pool: KeyPath<BoardDialogueHelpers, [String]>, fallback: String) -> String {
+            let preferred = helpers[keyPath: pool]
+            let first = pick(from: preferred, seed: rotationSeed, fallback: fallback)
+            let recent = matchContext.recentHostResponses
+            guard repeatsOpening(render(first, variables: baseVars), in: recent) else { return first }
+
+            let alternates = preferred + BoardDialogueHelpers.defaultScript(for: hostProfile)[keyPath: pool]
+            guard !alternates.isEmpty else { return first }
+            let start = Int(rotationSeed.magnitude % UInt(alternates.count))
+            for offset in alternates.indices {
+                let template = alternates[(start + offset) % alternates.count]
+                if !repeatsOpening(render(template, variables: baseVars), in: recent) { return template }
+            }
+            // When every option was used recently, prefer the one we heard longest ago.
+            return alternates.min { lhs, rhs in
+                let left = openingWords(render(lhs, variables: baseVars))
+                let right = openingWords(render(rhs, variables: baseVars))
+                return (recent.lastIndex { openingWords($0) == left } ?? -1)
+                    < (recent.lastIndex { openingWords($0) == right } ?? -1)
+            } ?? first
+        }
+
         func renderMotif(_ motif: NarrativeMotifEvent) -> String {
             var vars = baseVars
             for (k, v) in motif.variables { vars[k] = v }
@@ -169,9 +213,7 @@ public enum DialogueTemplateRenderer {
                 if matchContext.projectedScoreIfCorrect == 0 {
                     return hostProfile.fallbackOutOfNegativesLine(playerName: playerName, newScore: 0)
                 }
-                let tmpl = pick(
-                    from: helpers.outOfNegativesPool,
-                    seed: rotationSeed,
+                let tmpl = pickRuling(\.outOfNegativesPool,
                     fallback: hostProfile.fallbackOutOfNegativesLine(playerName: playerName, newScore: matchContext.projectedScoreIfCorrect)
                 )
                 return JudgeService.ensureOutOfNegativesMention(
@@ -186,13 +228,12 @@ public enum DialogueTemplateRenderer {
             let usedClueSpecificLine: Bool
             if let clueLine = matchContext.clueCorrectLine,
                !clueLine.isEmpty,
+               !repeatsOpening(render(clueLine, variables: baseVars), in: matchContext.recentHostResponses),
                (matchContext.boardDialogueHelpers?.matchesPersona(hostProfile) ?? hostProfile.usesStandardBroadcastStyle) {
                 baseLine = render(clueLine, variables: baseVars)
                 usedClueSpecificLine = true
             } else {
-                let tmpl = pick(
-                    from: helpers.correctPool,
-                    seed: rotationSeed,
+                let tmpl = pickRuling(\.correctPool,
                     fallback: hostProfile.fallbackCorrectLine(playerName: playerName)
                 )
                 baseLine = render(tmpl, variables: baseVars)
@@ -215,11 +256,12 @@ public enum DialogueTemplateRenderer {
                 return line
             }
             if matchContext.takesLeadIfCorrect {
-                let leadTmpl = helpers.narrativeTemplates[NarrativeMotifKind.takesLead.rawValue]
-                    ?? "That puts {player} in the lead!"
-                return JudgeService.appendDialogueHelper(render(leadTmpl, variables: baseVars), to: baseLine)
+                return JudgeService.appendDialogueHelper(
+                    leadChangeLine(playerName: playerName, seed: matchContext.leadRotationSeed),
+                    to: baseLine
+                )
             }
-            if matchContext.currentStreak >= 2 {
+            if matchContext.currentStreak == 2 || (matchContext.currentStreak > 2 && (matchContext.currentStreak + 1).isMultiple(of: 5)) {
                 let streakTmpl = helpers.narrativeTemplates[NarrativeMotifKind.streak.rawValue]
                     ?? "That's {count} in a row!"
                 return JudgeService.appendDialogueHelper(render(streakTmpl, variables: baseVars), to: baseLine)
@@ -236,9 +278,7 @@ public enum DialogueTemplateRenderer {
             return baseLine
 
         case .phrasingWarning:
-            let tmpl = pick(
-                from: helpers.phrasingWarningPool,
-                seed: rotationSeed,
+            let tmpl = pickRuling(\.phrasingWarningPool,
                 fallback: "We'll give you that one, {player} — just remember your phrasing next time."
             )
             var line = render(tmpl, variables: baseVars)
@@ -250,17 +290,13 @@ public enum DialogueTemplateRenderer {
             return line
 
         case .needsMoreSpecific:
-            let tmpl = pick(
-                from: helpers.beMoreSpecificPool,
-                seed: rotationSeed,
+            let tmpl = pickRuling(\.beMoreSpecificPool,
                 fallback: "Be more specific, {player}."
             )
             return render(tmpl, variables: baseVars)
 
         case .cutOff:
-            let tmpl = pick(
-                from: helpers.cutoffRescuePool,
-                seed: rotationSeed,
+            let tmpl = pickRuling(\.cutoffRescuePool,
                 fallback: "Go ahead, {player} — finish your answer."
             )
             return render(tmpl, variables: baseVars)
@@ -268,9 +304,7 @@ public enum DialogueTemplateRenderer {
         case .incorrect:
             if matchContext.canRebound {
                 // STRICT ZERO-SPOILER: never reveal the answer or tidbit while rebounds are open!
-                let tmpl = pick(
-                    from: helpers.incorrectReboundPool,
-                    seed: rotationSeed,
+                let tmpl = pickRuling(\.incorrectReboundPool,
                     fallback: hostProfile.fallbackIncorrectLine(playerName: playerName)
                 )
                 var line = render(tmpl, variables: baseVars)
@@ -279,9 +313,7 @@ public enum DialogueTemplateRenderer {
                 }
                 return line
             } else {
-                let tmpl = pick(
-                    from: helpers.incorrectFinalPool,
-                    seed: rotationSeed,
+                let tmpl = pickRuling(\.incorrectFinalPool,
                     fallback: "Sorry, {player} — we were looking for {answer}."
                 )
                 var line = render(tmpl, variables: baseVars)
@@ -302,19 +334,28 @@ public enum DialogueTemplateRenderer {
         clueTidbit: String?,
         boardHelpers: BoardDialogueHelpers?,
         hostProfile: HostProfile,
-        rotationSeed: Int = 0
+        rotationSeed: Int = 0,
+        recentHostResponses: [String] = []
     ) -> String {
+        let variables = ["answer": expectedAnswer]
         let personaMatches = boardHelpers?.matchesPersona(hostProfile) ?? hostProfile.usesStandardBroadcastStyle
-        if personaMatches, let customLine = clueNoWinnerLine?.trimmingCharacters(in: .whitespacesAndNewlines), !customLine.isEmpty {
-            return render(customLine, variables: ["answer": expectedAnswer])
+        if personaMatches, let customLine = clueNoWinnerLine?.trimmingCharacters(in: .whitespacesAndNewlines), !customLine.isEmpty,
+           !repeatsOpening(render(customLine, variables: variables), in: recentHostResponses) {
+            return render(customLine, variables: variables)
         }
         let helpers = effectiveHelpers(boardHelpers: boardHelpers, hostProfile: hostProfile)
+        let preferred = helpers.noWinnerPool.filter {
+            !repeatsOpening(render($0, variables: variables), in: recentHostResponses)
+        }
+        let alternatives = BoardDialogueHelpers.defaultScript(for: hostProfile).noWinnerPool.filter {
+            !repeatsOpening(render($0, variables: variables), in: recentHostResponses)
+        }
         let tmpl = pick(
-            from: helpers.noWinnerPool,
+            from: (preferred + alternatives).isEmpty ? helpers.noWinnerPool : (preferred.isEmpty ? alternatives : preferred),
             seed: rotationSeed,
             fallback: "We were looking for {answer}."
         )
-        var line = render(tmpl, variables: ["answer": expectedAnswer])
+        var line = render(tmpl, variables: variables)
         if let tidbit = clueTidbit?.trimmingCharacters(in: .whitespacesAndNewlines), !tidbit.isEmpty {
             line = JudgeService.appendDialogueHelper(tidbit, to: line)
         }

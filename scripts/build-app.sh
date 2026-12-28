@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-APP_DIR="$ROOT_DIR/dist/Peril.app"
+APP_DIR="${PERIL_APP_DIR:-$ROOT_DIR/dist/Peril.app}"
 CONTENTS_DIR="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
@@ -10,7 +10,14 @@ FRAMEWORKS_DIR="$CONTENTS_DIR/Frameworks"
 
 APP_VERSION="${APP_VERSION:-1.0.0}"
 APP_BUILD="${APP_BUILD:-1}"
+SIGN_IDENTITY="${PERIL_SIGN_IDENTITY:--}"
 SPARKLE_FEED_URL="${SPARKLE_FEED_URL:-https://whatisperil.tv/appcast.xml}"
+LOCAL_PLAYTEST_XML=""
+if [[ "${PERIL_LOCAL_PLAYTEST:-0}" == "1" ]]; then
+  SPARKLE_FEED_URL=""
+  LOCAL_PLAYTEST_XML=$'    <key>PerilLocalPlaytest</key>
+    <true/>'
+fi
 SPARKLE_PUBLIC_ED_KEY="${SPARKLE_PUBLIC_ED_KEY:-9n+MuAco9DnmNjwJmz7wjdcVfMHOALPdIJoQVCJNu6c=}"
 
 echo "Building Peril (release)..."
@@ -157,22 +164,24 @@ cat > "$CONTENTS_DIR/Info.plist" << EOF
     <key>SUEnableAutomaticChecks</key>
     <true/>
 ${SPARKLE_KEY_XML}
+${LOCAL_PLAYTEST_XML}
 </dict>
 </plist>
 EOF
 
-# Ad-hoc sign inside-out so Sparkle's nested XPC services & Updater.app verify cleanly
+# Sign inside-out so Sparkle's nested XPC services & Updater.app verify cleanly.
+# Local playtests can supply the release team's Developer ID to retain macOS permissions across builds.
 if [[ -d "$FRAMEWORKS_DIR/Sparkle.framework" ]]; then
   SPK="$FRAMEWORKS_DIR/Sparkle.framework/Versions/B"
-  [[ -d "$SPK/XPCServices/Installer.xpc" ]] && codesign --force --sign - "$SPK/XPCServices/Installer.xpc"
-  [[ -d "$SPK/XPCServices/Downloader.xpc" ]] && codesign --force --sign - "$SPK/XPCServices/Downloader.xpc"
-  [[ -d "$SPK/Updater.app" ]] && codesign --force --sign - "$SPK/Updater.app"
-  [[ -f "$SPK/Autoupdate" ]] && codesign --force --sign - "$SPK/Autoupdate"
-  codesign --force --sign - "$FRAMEWORKS_DIR/Sparkle.framework"
+  [[ -d "$SPK/XPCServices/Installer.xpc" ]] && codesign --force --sign "$SIGN_IDENTITY" "$SPK/XPCServices/Installer.xpc"
+  [[ -d "$SPK/XPCServices/Downloader.xpc" ]] && codesign --force --sign "$SIGN_IDENTITY" "$SPK/XPCServices/Downloader.xpc"
+  [[ -d "$SPK/Updater.app" ]] && codesign --force --sign "$SIGN_IDENTITY" "$SPK/Updater.app"
+  [[ -f "$SPK/Autoupdate" ]] && codesign --force --sign "$SIGN_IDENTITY" "$SPK/Autoupdate"
+  codesign --force --sign "$SIGN_IDENTITY" "$FRAMEWORKS_DIR/Sparkle.framework"
 fi
 if [[ -d "$FRAMEWORKS_DIR/WebRTC.framework" ]]; then
-  codesign --force --sign - "$FRAMEWORKS_DIR/WebRTC.framework"
+  codesign --force --sign "$SIGN_IDENTITY" "$FRAMEWORKS_DIR/WebRTC.framework"
 fi
-codesign --force --sign - "$APP_DIR"
+codesign --force --sign "$SIGN_IDENTITY" "$APP_DIR"
 
 echo "Done! Launch with: open \"$APP_DIR\""

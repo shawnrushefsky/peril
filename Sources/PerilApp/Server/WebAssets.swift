@@ -102,6 +102,17 @@ public enum WebAssets {
             });
           };
 
+          let stageFont;
+          window.perilLoadStageFont = () => {
+            if (!window.PERIL_HOSTED || stageFont || !window.FontFace) return;
+            stageFont = window.perilFetchAssetURL('/fraunces.ttf').then(async url => {
+              if (!url?.startsWith('blob:')) { stageFont = null; return; }
+              const face = new FontFace('Peril Hosted Fraunces', `url("${url}")`, { weight: '400 900' });
+              document.fonts.add(await face.load());
+              document.documentElement.style.setProperty('--stage-clue-font', '"Peril Hosted Fraunces"');
+            }).catch(() => { stageFont = null; });
+          };
+
           window.perilHydrateAssets = (root) => {
             if (!window.PERIL_HOSTED || !root) return;
             root.querySelectorAll('img[data-peril-src]').forEach((img) => {
@@ -324,10 +335,10 @@ public enum WebAssets {
         <html lang="en">
         <head>
         <meta charset="UTF-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
         <meta name="apple-mobile-web-app-capable" content="yes">
         <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-        <meta name="theme-color" content="#04072E">
+        <meta name="theme-color" content="#101B35">
         <link rel="icon" type="image/png" href="/icon.png">
         <link rel="apple-touch-icon" href="/icon.png">
         <title>PERIL! Podium</title>
@@ -336,13 +347,13 @@ public enum WebAssets {
             --bg-deep: #030624;
             --blue-board: #060CE9;
             --blue-panel: #0B146B;
-            --gold: #FFCC00;
+            --gold: #FFD651;
             --gold-bright: #FFE678;
             --green: #16D67D;
             --red: #FF4757;
             --text: #FFFFFF;
             --muted: #A9B5F5;
-            --accent: #FFCC00;
+            --accent: #FFD651;
           }
           * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
           html, body {
@@ -485,7 +496,7 @@ public enum WebAssets {
           .countdown-wrap.active { display: block; }
           .countdown-fill {
             height: 100%; width: 100%;
-            background: linear-gradient(90deg, #FF4757, #FFCC00, #16D67D);
+            background: linear-gradient(90deg, #FF4757, #FFD651, #16D67D);
             transition: width 0.08s linear;
           }
 
@@ -695,7 +706,7 @@ public enum WebAssets {
           }
           .dd-title {
             font-size: 28px; font-weight: 900; letter-spacing: 2px;
-            background: linear-gradient(90deg, #FFE066, #FFFFFF, #FFCC00, #FFE066);
+            background: linear-gradient(90deg, #FFE066, #FFFFFF, #FFD651, #FFE066);
             background-size: 220% auto;
             -webkit-background-clip: text; -webkit-text-fill-color: transparent;
             animation: shimmer 2.2s linear infinite;
@@ -749,7 +760,7 @@ public enum WebAssets {
           }
           .eq-bar {
             width: 7px; height: 8px; border-radius: 999px;
-            background: linear-gradient(180deg, #9AFFCC 0%, #16D67D 65%, #FFCC00 100%);
+            background: linear-gradient(180deg, #9AFFCC 0%, #16D67D 65%, #FFD651 100%);
             transition: height 0.06s linear;
           }
           .thinking-card {
@@ -783,7 +794,7 @@ public enum WebAssets {
           .mic-idle { background: linear-gradient(180deg, #FFE055 0%, #E6A400 100%); color: #06093A; }
           .mic-recording { background: linear-gradient(180deg, #FF5566 0%, #C81D2E 100%); color: white; animation: haloPulse 0.65s infinite alternate; }
           .meter-bar { width: 100%; height: 12px; border-radius: 999px; background: rgba(255,255,255,0.14); overflow: hidden; }
-          .meter-fill { height: 100%; width: 4%; background: linear-gradient(90deg, #16D67D, #FFCC00, #FF4757); transition: width 0.06s linear; }
+          .meter-fill { height: 100%; width: 4%; background: linear-gradient(90deg, #16D67D, #FFD651, #FF4757); transition: width 0.06s linear; }
           .live-caption {
             width: 100%;
             min-height: 44px;
@@ -912,6 +923,112 @@ public enum WebAssets {
             .plunger-housing { width: 344px; height: 344px; padding: 22px; }
             .plunger-title { font-size: 38px; }
           }
+
+          /* The player controls belong to the same blue-and-gold stage as the TV. */
+          @font-face { font-family: "Peril Fraunces"; src: url("/fraunces.ttf") format("truetype");
+            font-weight: 400 900; font-display: swap; }
+          :root {
+            color-scheme: dark;
+            --stage: #101b35;
+            --stage-panel: #192a52;
+            --stage-blue: #2147dd;
+            --stage-edge: #576d9e;
+            --muted: #cad7f4;
+          }
+          html, body { background: var(--stage); color: white; }
+          #micNotice:empty, #headerSlot:empty { display: none; }
+          .lectern-header {
+            background: var(--stage-panel); border: 1px solid var(--stage-edge);
+            border-top: 5px solid var(--accent); border-radius: 9px; box-shadow: none;
+          }
+          .lectern-top-row { flex-wrap: wrap; }
+          .logo-sm { font-size: 25px; letter-spacing: -.04em; text-shadow: none; }
+          .lectern-body { margin-top: 4px; }
+          .lectern-id { align-items: flex-start; max-width: 58%; }
+          .lectern-name { font-size: 1rem; color: white; letter-spacing: 0; }
+          .led-screen { flex: 0 1 auto; background: transparent; border: 0; padding: 0 4px; box-shadow: none; }
+          .led-score { font-size: 1.7rem; color: var(--gold); text-shadow: none; letter-spacing: 0; }
+          .led-score.neg { color: #ffb9c1; }
+          .rank-pill { font-size: .875rem; white-space: normal; }
+          .sfx-toggle { min-width: 44px; min-height: 44px; }
+          .phase-panel, .card, .dd-card, .lightpen-card {
+            background: var(--stage-panel); color: white; border: 1px solid var(--stage-edge);
+            border-radius: 10px; box-shadow: none;
+          }
+          .phase-panel {
+            padding: 18px; display: grid; gap: 13px; width: 100%; max-width: 620px; margin: 0 auto;
+          }
+          .phase-panel h2, .card h2 { font-size: 1.85rem; line-height: 1.12; letter-spacing: -.035em; }
+          .phase-panel p, .phase-panel label { font-size: 1rem; line-height: 1.42; margin: 0; }
+          .phase-panel .phase-status {
+            color: var(--stage); background: var(--gold); font-weight: 850;
+            width: fit-content; padding: 6px 10px; border-radius: 5px;
+          }
+          .phase-panel .evidence {
+            background: var(--stage); border: 1px solid var(--stage-edge); border-radius: 8px;
+            padding: 12px; display: grid; gap: 6px; overflow-wrap: anywhere;
+          }
+          .phase-panel .choices { display: flex; flex-wrap: wrap; gap: 8px; }
+          .phase-panel .choices .btn { flex: 1 1 125px; }
+          .ready-stage {
+            background: var(--stage-blue); color: white; border-radius: 7px;
+            text-align: center; padding: 18px 12px; display: grid; gap: 6px;
+          }
+          .ready-stage strong { font-size: 1.1rem; color: var(--gold); overflow-wrap: anywhere; }
+          .ready-stage .countdown-number {
+            font-size: 3.75rem; line-height: 1; font-weight: 900; font-variant-numeric: tabular-nums;
+          }
+          .card label, .dd-card label, .lightpen-card label,
+          .phase-panel label { color: var(--muted); font-size: 1rem; text-transform: none; letter-spacing: 0; }
+          .card input[type=text], .card input[type=number], .phase-panel textarea {
+            color: white; background: var(--stage); border: 1px solid var(--stage-edge);
+            border-radius: 7px; min-height: 44px; font-size: 1rem;
+          }
+          .phase-panel textarea { min-height: 82px; padding: 10px; font-family: inherit; width: 100%; }
+          .card input::placeholder, .phase-panel textarea::placeholder { color: var(--muted); }
+          .btn, .chip, .val-btn, .mic-btn { min-height: 44px; font-size: 1rem; }
+          .btn-gold, .phase-panel .btn-blue { background: var(--gold); color: var(--stage); box-shadow: none; }
+          #rulingShortcut:not([hidden]) { display: flex; gap: 8px; overflow-x: auto; padding: 4px 0 8px; }
+          #rulingShortcut .btn { width: auto; flex: 0 0 auto; padding: 9px 14px; font-size: .94rem; }
+          #rulingPanel:not([hidden]) { margin-top: 18px; }
+          .btn-glass, #passPick {
+            background: var(--stage); color: white; border: 1px solid #8b9ec8; box-shadow: none;
+          }
+          .btn:focus-visible, .chip:focus-visible, .val-btn:focus-visible,
+          .swatch:focus-visible, summary:focus-visible, input:focus-visible, textarea:focus-visible {
+            outline: 3px solid white; outline-offset: 3px;
+          }
+          .swatch { width: 44px; height: 44px; }
+          .card details { margin-top: 12px; }
+          .card summary { padding: 10px 0; font-weight: 750; cursor: pointer; }
+          .clue-preview, .cat-block { background: var(--stage-blue); color: white; box-shadow: none; border-radius: 8px; }
+          .voice-hero { background: var(--stage-panel); color: white; box-shadow: none; border-radius: 9px; }
+          .clue-text {
+            font-family: var(--stage-clue-font, "Peril Fraunces"), Georgia, serif;
+            font-size: clamp(1.22rem, 2.9vw, 1.85rem); font-weight: 700;
+            text-transform: none; text-shadow: none; line-height: 1.3; overflow-wrap: anywhere;
+          }
+          .clue-cat, .cat-title { font-size: .95rem; color: var(--gold); }
+          .val-btn { background: #122ba3; color: var(--gold); }
+          .val-btn:disabled { color: #9aaed8; }
+          .subtle, .card p { color: var(--muted); font-size: .965rem; line-height: 1.38; }
+          .banner { background: #332952; border-color: var(--gold); color: #fff2c2; font-size: .97rem; }
+          .warn-banner { background: #442637; color: #ffd5dd; border-color: #e28e9c; }
+          .warn-banner a { color: #fff0f2 !important; }
+          .dd-card .dd-title { color: var(--gold); background: none; -webkit-text-fill-color: currentColor; }
+          .plunger-housing.open-halo {
+            border-color: white; box-shadow: 0 0 0 3px var(--stage), 0 0 0 6px white; animation: none;
+          }
+          .plunger-cap.cap-open { color: var(--stage); background: #fbfcff; box-shadow: 0 5px 0 #7280a1; }
+          .cap-open .plunger-title, .cap-open .plunger-sub { color: var(--stage); text-shadow: none; }
+          .plunger-housing { width: min(268px, 82vw); height: min(268px, 82vw); }
+          #joinForm { box-shadow: none !important; }
+          @media (min-width: 900px) {
+            .plunger-housing { width: min(344px, 36vw); height: min(344px, 36vw); }
+          }
+          @media (prefers-reduced-motion: reduce) {
+            .plunger-housing, .plunger-cap, .dd-title, .live-dot, .score-delta-pop { animation-duration: .01ms !important; }
+          }
         </style>
         </head>
         <body>
@@ -920,7 +1037,9 @@ public enum WebAssets {
           <div id="headerSlot"></div>
           <div id="countdownWrap" class="countdown-wrap"><div id="countdownFill" class="countdown-fill"></div></div>
           <div id="micNotice"></div>
+          <div id="rulingShortcut" hidden></div>
           <div id="main"></div>
+          <div id="rulingPanel" hidden></div>
         </div>
 
         <script>
@@ -932,6 +1051,7 @@ public enum WebAssets {
           let ws = null;
           let state = null;
           let myPlayerId = localStorage.getItem('peril_player_id') || null;
+          let seatToken = localStorage.getItem('peril_seat_token') || null;
           let myName = localStorage.getItem('peril_player_name') || '';
           let mySpokenName = localStorage.getItem('peril_player_spoken_name') || '';
           let myOccupation = localStorage.getItem('peril_player_occupation') || '';
@@ -968,6 +1088,7 @@ public enum WebAssets {
           let lastError = null;
           let localStatusText = null;
           let joined = false;
+          let triedSavedSeat = false;
           let serverClockOffsetMs = 0;
           let deadlineStartMs = null;
           let deadlineEndMs = null;
@@ -983,7 +1104,12 @@ public enum WebAssets {
 
           // Audio Recorder State (Pure JS 16kHz Mono PCM WAV, zero-feedback silent output!)
           let micStream = null;
+          let micStreamRequest = null;
           let audioCtx = null;
+          let recordingRequest = 0;
+          let recordingStarting = false;
+          let captureWatchdog = null;
+          let capturedSignal = false;
           let scriptNode = null;
           let sourceNode = null;
           let silentGain = null;
@@ -1069,11 +1195,7 @@ public enum WebAssets {
             if (state && state.phase === 'playerAnswering' && state.activeClue && state.activeClue.liveTranscript) {
               return state.activeClue.liveTranscript;
             }
-            if (state && (state.phase === 'board' || state.phase === 'dailyDoubleWager') && state.hostBannerText) {
-              const m = state.hostBannerText.match(/"([^"]+)"/);
-              if (m && m[1]) return m[1];
-            }
-            return '';
+            return state?.privateVoiceTranscript || '';
           }
 
           function updateLiveCaptionDOM() {
@@ -1191,7 +1313,7 @@ public enum WebAssets {
             if (!canvas) return;
             canvas.width = window.innerWidth;
             canvas.height = window.innerHeight;
-            const palette = ['#FFCC00', '#16D67D', '#00D2FF', '#FFFFFF', '#FF5A7E'];
+            const palette = ['#FFD651', '#16D67D', '#00D2FF', '#FFFFFF', '#FF5A7E'];
             for (let i = 0; i < count; i++) {
               confettiParticles.push({
                 x: canvas.width * (0.2 + Math.random() * 0.6),
@@ -1239,9 +1361,8 @@ public enum WebAssets {
               if (p) renderHeader(p);
             };
             ws.onopen = () => {
-              if (joined && myName) {
-                send({ type: 'join', playerId: myPlayerId, name: myName, spokenName: mySpokenName || undefined, occupation: myOccupation || undefined, colorHex: myColor, signatureDataURL: mySigDataURL });
-              }
+              triedSavedSeat = false;
+              window.perilLoadStageFont();
               render(true);
             };
             ws.onmessage = (ev) => {
@@ -1250,6 +1371,10 @@ public enum WebAssets {
                 if (msg.type === 'joined' && msg.playerId) {
                   myPlayerId = msg.playerId;
                   localStorage.setItem('peril_player_id', myPlayerId);
+                  if (msg.seatToken) {
+                    seatToken = msg.seatToken;
+                    localStorage.setItem('peril_seat_token', seatToken);
+                  }
                   joined = true;
                   lastError = null;
                   requestWakeLock();
@@ -1277,31 +1402,44 @@ public enum WebAssets {
                 if (msg.snapshot) {
                   if (msg.snapshot.serverEpochMs) serverClockOffsetMs = msg.snapshot.serverEpochMs - Date.now();
                   const prevPhase = state ? state.phase : null;
-                  const nextServerCaption = (msg.snapshot.activeClue && msg.snapshot.activeClue.liveTranscript) || '';
-                  if (recordingMode === 'answer' && nextServerCaption && nextServerCaption !== lastServerLiveTranscript) {
+                  const nextServerCaption = msg.snapshot.activeClue?.liveTranscript || msg.snapshot.privateVoiceTranscript || '';
+                  if (recordingMode && nextServerCaption && nextServerCaption !== lastServerLiveTranscript) {
                     lastServerLiveTranscript = nextServerCaption;
                     lastLiveTranscriptChangeAt = Date.now();
                     lastSpeechAt = Math.max(lastSpeechAt, lastLiveTranscriptChangeAt);
                   }
                   state = msg.snapshot;
-                  if (myPlayerId && state.players.some(p => p.id === myPlayerId)) {
-                    joined = true;
+                  if (!joined && !triedSavedSeat && seatToken && myName && state.players.some(p => p.id === myPlayerId)) {
+                    triedSavedSeat = sendJoin();
                   }
                   updateScoreAnimation();
                   updateCountdownBounds(state);
-                  handlePhaseTransitions(prevPhase, state);
+                  if (joined) handlePhaseTransitions(prevPhase, state);
                 }
                 render(false);
               } catch (e) { console.error(e); }
             };
             ws.onclose = () => {
+              joined = false;
+              clearAutoMicTimer();
+              cancelRecording();
+              autoRecordedForClueKey = null;
+              buzzNotifiedClueKey = null;
               setTimeout(connectWS, 1500);
-              render(false);
+              render(true);
             };
           }
 
           function send(obj) {
-            if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
+            if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+            ws.send(JSON.stringify(obj));
+            return true;
+          }
+
+          function sendJoin() {
+            return send({ type: 'join', playerId: myPlayerId, seatToken, name: myName,
+              spokenName: mySpokenName || undefined, occupation: myOccupation || undefined,
+              colorHex: myColor, signatureDataURL: mySigDataURL });
           }
 
           function me() {
@@ -1312,7 +1450,7 @@ public enum WebAssets {
           function updateScoreAnimation() {
             const p = me();
             if (!p) return;
-            document.documentElement.style.setProperty('--accent', p.colorHex || '#FFCC00');
+            document.documentElement.style.setProperty('--accent', p.colorHex || '#FFD651');
             if (lastKnownScore === null) {
               lastKnownScore = p.score;
               displayedScore = p.score;
@@ -1378,8 +1516,15 @@ public enum WebAssets {
           }
 
           function handlePhaseTransitions(prevPhase, nextState) {
+            if (nextState.isPaused) {
+              clearAutoMicTimer();
+              if (recordingStarting || recordingMode) cancelRecording();
+              autoRecordedForClueKey = null;
+              return;
+            }
             if (prevPhase !== nextState.phase) {
               clearAutoMicTimer();
+              if (recordingStarting || (recordingMode && recordingMode !== 'teach_name')) cancelRecording();
               localStatusText = null;
               if (nextState.phase !== 'board') autoRecordedForBoardKey = null;
               if (nextState.phase !== 'dailyDoubleWager') autoRecordedForWagerKey = null;
@@ -1451,9 +1596,9 @@ public enum WebAssets {
                   }
                 }
               }
-            } else if (nextState.phase !== 'playerAnswering') {
+            } else {
               buzzNotifiedClueKey = null;
-              if (recordingMode === 'answer') {
+              if (recordingMode === 'answer' || recordingStarting && prevPhase === 'playerAnswering') {
                 myAnswerTurnStartedAt = 0;
                 if (buzzGuardTimer) { clearTimeout(buzzGuardTimer); buzzGuardTimer = null; }
                 cancelRecording();
@@ -1540,12 +1685,6 @@ public enum WebAssets {
           // MARK: - Zero-Feedback 16kHz PCM WAV Mic Capture
           async function ensureMic() {
             if (!micAvailable) return false;
-            const hasLiveTrack = micStream && micStream.active && micStream.getAudioTracks().some(t => t.readyState === 'live');
-            if (!hasLiveTrack) {
-              micStream = await navigator.mediaDevices.getUserMedia({
-                audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
-              });
-            }
             if (!audioCtx || audioCtx.state === 'closed') {
               const AC = window.AudioContext || window.webkitAudioContext;
               audioCtx = new AC();
@@ -1556,19 +1695,41 @@ public enum WebAssets {
                 }
               };
             }
-            if (audioCtx.state === 'suspended' || audioCtx.state === 'interrupted') {
-              await audioCtx.resume();
+            // Resume inside the tap, before waiting on the microphone permission prompt.
+            const resume = audioCtx.state === 'running' ? Promise.resolve() : audioCtx.resume();
+            const hasLiveTrack = micStream?.getAudioTracks().some(t => t.readyState === 'live' && t.enabled && !t.muted);
+            if (!hasLiveTrack && !micStreamRequest) {
+              micStreamRequest = navigator.mediaDevices.getUserMedia({
+                audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+              }).then(stream => {
+                micStream?.getTracks().forEach(track => track.stop());
+                micStream = stream;
+              }).finally(() => { micStreamRequest = null; });
             }
-            return true;
+            await Promise.all([resume, micStreamRequest]);
+            return audioCtx.state === 'running' && micStream?.active;
           }
 
           async function startRecording(mode, silenceHangoverMs, maxMs) {
+            if (recordingStarting) return;
+            cancelRecording();
+            const request = recordingRequest;
+            const clueToken = autoRecordedForClueKey;
+            recordingStarting = true;
+            let startupTimeout;
             try {
-              const ok = await ensureMic();
-              if (!ok) { localStatusText = 'Microphone unavailable (use HTTPS link or type below).'; render(true); return; }
-              cancelRecording();
-              recordingMode = mode;
+              const ok = await Promise.race([ensureMic(), new Promise(resolve => {
+                startupTimeout = setTimeout(() => resolve(false), 2400);
+              })]);
+              if (request !== recordingRequest) return;
+              if (mode === 'answer' && (!joined || state?.isPaused || state?.phase !== 'playerAnswering'
+                  || state.activeClue?.activeBuzzerPlayerId !== myPlayerId || clueToken !== autoRecordedForClueKey)) return;
+              if (!ok) throw Error('Microphone unavailable');
               recordingMaxMs = maxMs || 10000;
+              if (mode === 'answer' && state.activeClue.answerDeadlineEpochMs) {
+                recordingMaxMs = Math.max(0, Math.min(recordingMaxMs,
+                  state.activeClue.answerDeadlineEpochMs - Date.now() - serverClockOffsetMs - 200));
+              }
               const autoSilenceMs = typeof silenceHangoverMs === 'number'
                 ? silenceHangoverMs
                 : (silenceHangoverMs ? 1200 : 0);
@@ -1578,12 +1739,14 @@ public enum WebAssets {
               lastLiveTranscriptChangeAt = 0;
               lastServerLiveTranscript = '';
               heardSpeech = false;
+              capturedSignal = false;
               speechFrameCount = 0;
               ambientNoiseFloor = 0.008;
               lastAudioPreviewSentAt = 0;
               let floorSamples = 0;
               let floorAccum = 0;
-              localStatusText = 'Listening...';
+              localStatusText = 'Starting microphone…';
+              let activitySentAt = 0;
 
               sourceNode = audioCtx.createMediaStreamSource(micStream);
               scriptNode = audioCtx.createScriptProcessor(2048, 1, 1);
@@ -1593,7 +1756,16 @@ public enum WebAssets {
               scriptNode.onaudioprocess = (e) => {
                 const out = e.outputBuffer.getChannelData(0);
                 for (let i = 0; i < out.length; i++) out[i] = 0;
-                if (!recordingMode) return;
+                if (request !== recordingRequest) return;
+                if (!recordingMode) {
+                  const track = micStream.getAudioTracks()[0];
+                  if (!track?.enabled || track.muted || track.readyState !== 'live') return;
+                  clearTimeout(captureWatchdog);
+                  recordingMode = mode;
+                  localStatusText = 'Listening…';
+                  startLiveSpeech(mode);
+                  render(true);
+                }
                 const input = e.inputBuffer.getChannelData(0);
                 recordedChunks.push(new Float32Array(input));
                 let sum = 0;
@@ -1616,6 +1788,11 @@ public enum WebAssets {
 
                 const now = Date.now();
                 const elapsed = now - recordingStartedAt;
+                if (elapsed >= 100 && rms > 0.003) capturedSignal = true;
+                if (mode === 'answer' && elapsed >= 100 && rms > Math.max(0.012, ambientNoiseFloor * 1.7)
+                    && now - activitySentAt >= 350 && send({ type: 'mic_activity' })) {
+                  activitySentAt = now;
+                }
 
                 // Discard the first 100ms of audio to strip any mic-open click or phone beep tail
                 if (elapsed < 100) {
@@ -1698,7 +1875,7 @@ public enum WebAssets {
                     cancelRecording();
                     localStatusText = 'Tap mic to speak or tap a tile below.';
                     render(true);
-                  } else if (recordingMode === 'answer' && !heardSpeech && !liveTextNow) {
+                  } else if (recordingMode === 'answer' && !capturedSignal && !liveTextNow) {
                     cancelRecording();
                     localStatusText = 'Time is up!';
                     render(true);
@@ -1711,17 +1888,28 @@ public enum WebAssets {
               sourceNode.connect(scriptNode);
               scriptNode.connect(silentGain);
               silentGain.connect(audioCtx.destination);
-              startLiveSpeech(mode);
+              captureWatchdog = setTimeout(() => {
+                if (recordingRequest !== request || recordingMode) return;
+                cancelRecording();
+                localStatusText = 'No microphone input. Tap the mic to retry, or type your answer.';
+                render(true);
+              }, 1200);
               render(true);
-              updateLiveCaptionDOM();
             } catch (err) {
-              localStatusText = 'Mic blocked: ' + err.message + '. Use text/touch below.';
-              recordingMode = null;
+              if (request !== recordingRequest) return;
+              cancelRecording();
+              localStatusText = 'Microphone unavailable. Tap the mic to retry, or type below.';
               render(true);
+            } finally {
+              clearTimeout(startupTimeout);
+              if (request === recordingRequest) recordingStarting = false;
             }
           }
 
           function cancelRecording() {
+            recordingRequest += 1;
+            recordingStarting = false;
+            clearTimeout(captureWatchdog);
             stopLiveSpeech();
             recordingMode = null; micVolume = 0;
             liveTranscriptText = '';
@@ -1879,7 +2067,7 @@ public enum WebAssets {
                   : `<div class="rank-pill" style="background:rgba(0,210,255,0.15);border-color:rgba(0,210,255,0.45);color:#A3ECFF;">☁️ Relay</div>`)
               : '';
             slot.innerHTML = `
-              <div class="lectern-header" style="border-top-color:${escapeHtml(player.colorHex || '#FFCC00')}">
+              <div class="lectern-header">
                 <div class="lectern-top-row">
                   <div class="logo-sm">PERIL!</div>
                   <div style="display:flex;gap:6px;align-items:center;">
@@ -1892,13 +2080,13 @@ public enum WebAssets {
                   </div>
                 </div>
                 <div class="lectern-body">
+                  <div class="lectern-id">
+                    <div class="lectern-name">${escapeHtml(player.name)}</div>
+                    ${player.signatureDataURL ? `<img class="lectern-sig" src="${escapeHtml(player.signatureDataURL)}" alt="">` : ''}
+                  </div>
                   <div class="led-screen">
                     <div id="ledScoreVal" class="led-score ${displayedScore < 0 ? 'neg' : ''}">${formatMoney(displayedScore)}</div>
                     ${showDelta ? `<div class="score-delta-pop ${scoreDeltaBadge.delta >= 0 ? 'pos' : 'neg'}">${scoreDeltaBadge.delta >= 0 ? '+' : ''}${formatMoney(scoreDeltaBadge.delta)}</div>` : ''}
-                  </div>
-                  <div class="lectern-id">
-                    ${player.signatureDataURL ? `<img class="lectern-sig" src="${player.signatureDataURL}" alt="">` : ''}
-                    <div class="lectern-name">${escapeHtml(player.name)}</div>
                   </div>
                 </div>
               </div>
@@ -1929,7 +2117,8 @@ public enum WebAssets {
             const ac = state.activeClue || {};
             const fs = state.finalState || {};
             return [
-              state.phase, state.round, state.isPaused ? 'PAUSED' : 'LIVE', state.selectingPlayerId, state.hostIsSpeaking ? 'S' : 'Q', state.isProcessingVoice ? 'P' : 'I', state.voiceRetryNonce || 0,
+              state.phase, state.round,
+              state.isPaused ? 'PAUSED' : 'LIVE', state.selectingPlayerId, state.hostIsSpeaking ? 'S' : 'Q', state.isProcessingVoice ? 'P' : 'I', state.voiceRetryNonce || 0,
               ac.activeBuzzerPlayerId, ac.buzzedAtMs, ac.micReady === false ? 'W' : 'R', ac.categoryTitle, ac.value, ac.effectiveWager, ac.verdict,
               ac.mediaKind, ac.mediaURL, ac.isPlayingClueAudio ? 'A' : 'N',
               (state.phase === 'playerAnswering' ? '' : ac.liveTranscript),
@@ -1941,17 +2130,6 @@ public enum WebAssets {
 
           function syncLiveElementsInPlace() {
             if (recordingMode) updateLiveCaptionDOM();
-            const wt = document.getElementById('watchingTranscript');
-            if (wt && state && state.activeClue) {
-              const t = state.activeClue.liveTranscript || '';
-              if (t) {
-                wt.style.display = 'flex';
-                wt.className = 'live-caption';
-                wt.textContent = `"${t}"`;
-              } else {
-                wt.style.display = 'none';
-              }
-            }
             const bb = document.getElementById('boardLiveBanner');
             if (bb && state) {
               if (state.hostBannerText) {
@@ -1979,6 +2157,7 @@ public enum WebAssets {
             const activeId = activeEl ? activeEl.id : null;
             if (activeId === 'finalTextInput') draftFinalText = activeEl.value;
             if (activeId === 'textAnsInput') draftAnswerText = activeEl.value;
+            syncRulingPanel(joined ? player : null);
 
             const screenKey = computeScreenKey(player);
             if (!force && screenKey === lastRenderedScreenKey && (activeId === 'finalTextInput' || activeId === 'textAnsInput' || activeId === 'lobbyColorPicker' || activeId === 'joinColorPicker' || isInteractingWithSlider || recordingMode || (state && (state.phase === 'playerAnswering' || state.phase === 'board')))) {
@@ -2115,12 +2294,14 @@ public enum WebAssets {
             }
             container.innerHTML = `
               <div class="card tablet-centered" id="joinForm" style="border-top:6px solid ${escapeHtml(myColor)};box-shadow:0 12px 30px rgba(0,0,0,0.45), 0 0 22px ${escapeHtml(myColor)}38;">
-                <h2 style="color:var(--gold);text-align:center;">Step Up to Your Podium</h2>
-                <p class="subtle">Your phone or iPad is your studio buzzer, mic &amp; voice board picker.</p>
+                <h2>Join the game</h2>
+                <p>Your phone is your buzzer and microphone.</p>
                 <div id="joinErr" style="color:#FF7B89;font-size:13px;font-weight:700;text-align:center;margin-top:6px;">${lastError || ''}</div>
-                <label>Contestant Name</label>
+                <label for="nameInput">Your name</label>
                 <input id="nameInput" type="text" maxlength="20" value="${escapeHtml(myName)}" placeholder="Enter your name">
-                <label>Career / Job &amp; Hometown (Optional — for Show Intro)</label>
+                <details>
+                <summary>Optional intro and pronunciation</summary>
+                <label for="occupationInput">Job or hometown</label>
                 <input id="occupationInput" type="text" maxlength="60" value="${escapeHtml(myOccupation)}" placeholder="e.g. Software engineer from Seattle">
                 <label>Pronunciation (Optional — TV still shows your real spelling)</label>
                 <input id="spokenNameInput" type="text" maxlength="36" value="${escapeHtml(mySpokenName)}" placeholder="Sounds like… (e.g. Shuh-vawn)">
@@ -2129,15 +2310,16 @@ public enum WebAssets {
                   <button type="button" class="btn btn-glass" id="testNameBtn" style="padding:10px 10px;font-size:13px;">🔊 Hear Host</button>
                 </div>
                 <div id="pronunciationStatusEl" class="subtle" style="margin-top:6px;color:var(--gold);font-weight:700;display:${pronunciationStatus ? 'block' : 'none'};">${escapeHtml(pronunciationStatus)}</div>
-                <label>Podium Highlight Color</label>
+                </details>
+                <label>Podium color</label>
                 ${renderColorPickerHTML(myColor, 'joinColorPicker')}
-                <label id="sigLabel">${mySigDataURL ? 'Podium Signature (Saved — tap Clear to redraw)' : 'Sign Your Podium (Light-Pen / Apple Pencil)'}</label>
+                <label id="sigLabel">${mySigDataURL ? 'Podium Signature (Saved — tap Clear to redraw)' : 'Draw your name for the TV'}</label>
                 <div class="sig-wrap">
                   <canvas id="sigCanvas" width="560" height="150"></canvas>
                   <button type="button" class="sig-clear" id="sigClear">Clear</button>
                 </div>
                 <div style="height:14px;"></div>
-                <button class="btn btn-gold" id="joinBtn">Join the Game!</button>
+                <button class="btn btn-gold" id="joinBtn">Join game</button>
               </div>
             `;
             bindColorPicker(container, 'joinColorPicker', (hex) => {
@@ -2183,8 +2365,12 @@ public enum WebAssets {
               localStorage.setItem('peril_player_color', myColor);
               saveSignatureLocally(mySigDataURL);
               playPhoneBeep('click');
-              if (micAvailable) { try { await ensureMic(); } catch (_) {} }
-              send({ type: 'join', playerId: myPlayerId, name: myName, spokenName: mySpokenName || undefined, occupation: myOccupation || undefined, colorHex: myColor, signatureDataURL: mySigDataURL });
+              if (micAvailable && autoMicEnabled) ensureMic().catch(() => {});
+              triedSavedSeat = sendJoin();
+              if (!triedSavedSeat) {
+                lastError = 'Connecting to the game. Try joining again in a moment.';
+                render(true);
+              }
             };
           }
 
@@ -2249,24 +2435,180 @@ public enum WebAssets {
             };
           }
 
+          let openRulingId = null;
+          let rulingPanelKey = '';
+          const rulingDrafts = new Map();
+
+          function syncRulingPanel(player) {
+            const shortcut = document.getElementById('rulingShortcut');
+            const panel = document.getElementById('rulingPanel');
+            const reviews = player && !state?.isPaused ? state?.rulingChallenges || [] : [];
+            if (!reviews.some(review => review.id === openRulingId)) openRulingId = null;
+            for (const id of rulingDrafts.keys()) {
+              if (!reviews.some(review => review.id === id)) rulingDrafts.delete(id);
+            }
+            const controls = reviews.map(review => {
+              const mine = review.playerId === player.id;
+              const name = state.players.find(p => p.id === review.playerId)?.name || 'player';
+              const title = mine ? (review.stage === 'offered' ? 'Challenge ruling' : 'Your challenge')
+                : (review.waitingForClue ? `Review for ${name} · After clue` : `Review for ${name}`);
+              const context = reviews.length > 1 ? ` · ${review.category}` : '';
+              return `<button type="button" class="btn btn-glass" data-ruling-open="${escapeHtml(review.id)}"
+                aria-controls="rulingPanel" aria-expanded="${openRulingId === review.id}">${escapeHtml(title + context)}</button>`;
+            }).join('');
+            if (shortcut.dataset.controls !== controls) {
+              shortcut.dataset.controls = controls;
+              shortcut.hidden = !controls;
+              shortcut.innerHTML = controls;
+              shortcut.querySelectorAll('[data-ruling-open]').forEach(button => {
+                button.onclick = () => {
+                  const id = button.dataset.rulingOpen;
+                  openRulingId = openRulingId === id ? null : id;
+                  syncRulingPanel(player);
+                  if (openRulingId) {
+                    panel.scrollIntoView({ block: 'nearest' });
+                    panel.querySelector('h2')?.focus({ preventScroll: true });
+                  }
+                };
+              });
+            }
+            const review = reviews.find(item => item.id === openRulingId);
+            const key = JSON.stringify(review || null);
+            if (rulingPanelKey === key) return;
+            rulingPanelKey = key;
+            panel.hidden = !review;
+            if (review) renderRulingReview(panel, player, review);
+            else panel.replaceChildren();
+          }
+
+          function syncPhaseCountdowns() {
+            document.querySelectorAll('[data-phase-end]').forEach(el => {
+              const seconds = Math.max(0, Math.ceil((Number(el.dataset.phaseEnd) - Date.now() - serverClockOffsetMs) / 1000));
+              if (el.textContent !== String(seconds)) el.textContent = String(seconds);
+            });
+          }
+          setInterval(syncPhaseCountdowns, 200);
+          function phaseClock(deadline, label) {
+            return deadline ? `<div class="phase-status">${label} · <span data-phase-end="${Number(deadline)}">${Math.max(0, Math.ceil((deadline - Date.now() - serverClockOffsetMs) / 1000))}</span>s</div>` : '';
+          }
+          function readyPanel(player, nextGame) {
+            const room = state.readyRoom;
+            if (!room || room.leavingPlayerIds?.includes(player.id) || !room.humanPlayerCount || player.isAI) return '';
+            const ready = room.readyPlayerIds.includes(player.id);
+            return `<section class="phase-panel">
+              <div class="ready-stage">
+                <strong>${escapeHtml(state.boardTitle)}</strong>
+                ${room.countdownEndsAt ? `<span>Starting in</span><div class="countdown-number" data-phase-end="${Number(room.countdownEndsAt)}">${Math.max(1, Math.ceil((room.countdownEndsAt - Date.now() - serverClockOffsetMs) / 1000))}</div>`
+                  : `<h2>${ready ? 'You’re ready' : (nextGame ? 'Ready for the next game?' : 'Ready to play?')}</h2>`}
+                <p>${room.readyPlayerIds.length} of ${room.humanPlayerCount} ready</p>
+              </div>
+              <button class="btn ${ready ? 'btn-glass' : 'btn-gold'}" type="button" id="groupReady" aria-pressed="${ready}">${ready ? 'I’m not ready' : 'I’m ready'}</button>
+              <button class="btn btn-glass" type="button" id="practiceBuzz">Try a practice buzz</button>
+              ${nextGame ? '<button class="btn btn-glass" type="button" id="leaveSeries">Leave series</button>' : ''}
+            </section>`;
+          }
+          function bindReadyPanel(container, player) {
+            const room = state.readyRoom;
+            if (!room) return;
+            const ready = container.querySelector('#groupReady');
+            if (ready) ready.onclick = () => {
+              send({ type: 'set_group_ready', reqId: room.id, mode: room.readyPlayerIds.includes(player.id) ? 'unready' : 'ready' });
+            };
+            const practice = container.querySelector('#practiceBuzz');
+            if (practice) practice.onclick = () => {
+              playPhoneBeep('click');
+              navigator.vibrate?.(35);
+              practice.textContent = 'Practice buzz received';
+            };
+            const leave = container.querySelector('#leaveSeries');
+            if (leave) leave.onclick = () => {
+              send({ type: 'leave_group_series', reqId: room.id });
+              leave.disabled = true;
+            };
+          }
+
+          function renderRulingReview(container, player, review) {
+            const own = review.playerId === player.id;
+            const contestant = state.players.find(p => p.id === review.playerId)?.name || 'the player';
+            const clue = review.prompt || '';
+            let headline = 'Checking the ruling';
+            let content = '<p>Voting opens after this clue ends.</p>';
+            let actions = '';
+            const heard = review.heard != null
+              ? `<div class="evidence"><b>Judge heard</b><p>${escapeHtml(review.heard || 'No words were transcribed.')}</p>
+                 ${review.correction ? `<b>Proposed correction</b><p>${escapeHtml(review.correction)}</p>` : ''}</div>` : '';
+            if (review.stage === 'offered' && own) {
+              headline = 'Ruled incorrect';
+              content = heard;
+              actions = '<button class="btn btn-gold" data-review="begin_ruling_challenge">Request review</button>'
+                + '<button class="btn btn-glass" data-review="withdraw_ruling_challenge">Dismiss this offer</button>';
+            } else if (review.stage === 'editing' && own) {
+              headline = 'Ask for a review';
+              if (!rulingDrafts.has(review.id)) rulingDrafts.set(review.id, review.heard || '');
+              content = heard + (review.canEdit
+                ? `<label for="rulingResponse">What did you say?</label><textarea id="rulingResponse" maxlength="240" ${review.heard ? '' : 'required'}>${escapeHtml(rulingDrafts.get(review.id) || '')}</textarea>
+                   <p>Use the words you originally said.</p>` : '<p>Ask the table to review the response you gave.</p>');
+              actions = `<button class="btn btn-blue" data-review="submit_ruling_challenge">${review.requiresHost ? 'Send to the host' : 'Send to the table'}</button>
+                <button class="btn btn-glass" data-review="withdraw_ruling_challenge">Cancel challenge</button>`;
+            } else if (review.stage === 'voting' && (review.canVote || own || review.hasVoted)) {
+              headline = own ? 'Waiting for a decision' : `Review ${contestant}’s ruling`;
+              content = heard + (review.requiresHost ? '<p>The host needs to decide this review.</p>'
+                : review.waitingForClue ? '<p>Voting opens after this clue ends.</p>'
+                : `<p>${review.approvalCount} of ${review.voterCount} approvals. Every other eligible player must agree, or the host can decide.</p>`);
+              if (review.canVote && !review.hasVoted) {
+                content += '<p>Credit the response if it matches what the player said and should count.</p>';
+                actions = '<div class="choices"><button class="btn btn-glass" data-review="vote_ruling_challenge" data-mode="credit">Credit answer</button>'
+                  + '<button class="btn btn-glass" data-review="vote_ruling_challenge" data-mode="keep">Keep ruling</button></div>';
+              } else if (review.hasVoted) {
+                actions = '<p role="status">Vote received.</p>';
+              } else if (own) {
+                actions = '<button class="btn btn-glass" data-review="withdraw_ruling_challenge">Withdraw challenge</button>';
+              }
+            }
+            container.innerHTML = `<section class="phase-panel" aria-label="Ruling review">
+              ${phaseClock(review.deadline, 'Time left')}<h2 tabindex="-1">${escapeHtml(headline)}</h2>
+              <p>Play continues during the review.</p>
+              ${review.stage === 'offered' && own ? actions + content : content + actions}
+              ${clue ? `<p>${escapeHtml(clue)}</p>` : ''}
+            </section>`;
+            const text = container.querySelector('#rulingResponse');
+            if (text) text.oninput = () => { rulingDrafts.set(review.id, text.value); };
+            container.querySelectorAll('[data-review]').forEach(button => {
+              button.onclick = () => {
+                const draft = rulingDrafts.get(review.id) || '';
+                if (button.dataset.review === 'submit_ruling_challenge' && text?.required && !draft.trim()) {
+                  text.value = '';
+                  text.reportValidity();
+                  return;
+                }
+                send({ type: button.dataset.review, reqId: review.id, mode: button.dataset.mode,
+                       text: button.dataset.review === 'submit_ruling_challenge' ? draft : undefined });
+                button.disabled = true;
+              };
+            });
+          }
+
           function renderLobby(container, player) {
             if (document.activeElement && (document.activeElement.id === 'lobbyColorPicker' || document.activeElement.id === 'lobbySpokenNameInput' || document.activeElement.id === 'lobbyOccupationInput')) {
               updatePronunciationUI();
               return;
             }
             const activeColor = player.colorHex || myColor;
+            const profileWasOpen = container.querySelector('#playerProfile')?.open;
             const currentSpoken = (player.spokenName !== undefined && player.spokenName !== null) ? player.spokenName : mySpokenName;
             const currentOcc = (player.occupation !== undefined && player.occupation !== null) ? player.occupation : myOccupation;
             container.innerHTML = `
+              ${readyPanel(player, false)}
               <div class="card tablet-centered" style="text-align:center;">
-                <div style="font-size:44px;margin-bottom:6px;">🎙️</div>
-                <h2 style="color:var(--gold);">At the Podium, ${escapeHtml(player.name)}!</h2>
-                <p class="subtle">Look up at the TV! Waiting for the host to start <b>${escapeHtml(state.boardTitle)}</b>.</p>
+                <h2>You’re in, ${escapeHtml(player.name)}</h2>
+                <p class="subtle">${state.readyRoom ? 'Check your mic and player profile before the game.' : 'Your host will start the game.'}</p>
                 <div style="margin-top:14px;">
-                  <button class="btn btn-blue" id="testMicBtn">${micStream ? '✓ Studio Mic Ready' : 'Enable Microphone Now'}</button>
+                  <button class="btn btn-glass" id="testMicBtn">${micStream ? 'Microphone ready' : 'Test microphone'}</button>
                 </div>
-                <div style="margin-top:16px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.12);text-align:left;">
-                  <label style="margin-top:0;">Career / Job &amp; Hometown (Announcer Intro)</label>
+                <details id="playerProfile" style="margin-top:16px;text-align:left;">
+                <summary>Edit player profile</summary>
+                <div>
+                  <label for="lobbyOccupationInput">Job or hometown</label>
                   <input id="lobbyOccupationInput" type="text" maxlength="60" value="${escapeHtml(currentOcc || '')}" placeholder="e.g. Software engineer from Seattle">
                 </div>
                 <div style="margin-top:16px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.12);text-align:left;">
@@ -2282,9 +2624,12 @@ public enum WebAssets {
                   <label style="margin-top:0;">Podium Highlight Color (Live on TV)</label>
                   ${renderColorPickerHTML(activeColor, 'lobbyColorPicker')}
                 </div>
+                </details>
                 <p class="subtle" style="margin-top:14px;">${state.players.length} contestant${state.players.length === 1 ? '' : 's'} on stage</p>
               </div>
             `;
+            bindReadyPanel(container, player);
+            if (profileWasOpen) container.querySelector('#playerProfile').open = true;
             document.getElementById('testMicBtn').onclick = async () => {
               try { await ensureMic(); playPhoneBeep('click'); render(true); } catch (e) { alert('Mic permission error: ' + e.message); }
             };
@@ -2323,7 +2668,7 @@ public enum WebAssets {
             }
             updatePronunciationUI();
             bindColorPicker(container, 'lobbyColorPicker', (hex) => {
-              send({ type: 'join', playerId: myPlayerId, name: player.name, spokenName: mySpokenName || undefined, occupation: myOccupation || undefined, colorHex: hex, signatureDataURL: mySigDataURL });
+              send({ type: 'join', playerId: myPlayerId, seatToken, name: player.name, spokenName: mySpokenName || undefined, occupation: myOccupation || undefined, colorHex: hex, signatureDataURL: mySigDataURL });
             });
           }
 
@@ -2369,6 +2714,7 @@ public enum WebAssets {
                 <div class="subtle">${escapeHtml(localStatusText || 'Say "World Capitals for 600" or "Same category for 1000"')}</div>
                 ${!isRec && state.hostBannerText ? `<div class="banner" style="width:100%;">${escapeHtml(state.hostBannerText)}</div>` : ''}
               </div>
+              ${state.phoneGroupPlay ? '<button class="btn btn-glass" type="button" id="passPick">Pass pick</button>' : ''}
               <div class="subtle">— or tap any clue below —</div>
               <div class="board-grid">
                 ${state.categories.map(cat => `
@@ -2381,6 +2727,12 @@ public enum WebAssets {
                 `).join('')}
               </div>
             `;
+            const pass = container.querySelector('#passPick');
+            if (pass) pass.onclick = () => {
+              clearAutoMicTimer();
+              cancelRecording();
+              send({ type: 'pass_group_pick', reqId: state.pickToken });
+            };
             document.getElementById('voicePickBtn').onclick = () => {
               playPhoneBeep('click');
               if (recordingMode === 'board_pick') stopAndSendRecording();
@@ -2478,7 +2830,7 @@ public enum WebAssets {
                     : (isRec ? '⏹️ Mic Live — Tap Done to Send Now' : '🎙️ Tap to Speak Answer'));
               const pillLabel = !micReady
                 ? '🔔 YOU BUZZED IN — GET READY TO SPEAK...'
-                : (isRec ? 'MIC LIVE — SPEAK YOUR QUESTION!' : 'YOU BUZZED IN — MIC OPENING...');
+                : (isRec ? 'MIC LIVE — SPEAK YOUR QUESTION!' : 'YOUR TURN TO ANSWER');
               const liveShown = currentDisplayCaption();
               container.innerHTML = `
                 <div class="buzzer-stage">
@@ -2487,13 +2839,14 @@ public enum WebAssets {
                     <div class="clue-preview">
                       <div class="clue-cat">${escapeHtml(ac.categoryTitle || '')} • ${formatMoney(ac.effectiveWager || 0)}</div>
                       ${ac.mediaKind === 'photo' && ac.mediaURL ? `<img class="clue-photo" ${window.perilImgSrcAttr(ac.mediaURL)} alt="Clue photo" onerror="if(!window.PERIL_HOSTED && !this.dataset.r){this.dataset.r='1';setTimeout(()=>{this.src=this.src.split('?')[0]+'?r='+Date.now();},350);}">` : ''}
-                      ${ac.mediaKind === 'audio' ? `<div style="margin:6px 0;font-size:12px;font-weight:900;color:${ac.isPlayingClueAudio ? '#78F7BA' : '#FFCC00'};">🎵 ${ac.isPlayingClueAudio ? 'PLAYING MUSICAL CLUE...' : 'MUSICAL CLUE'}</div>` : ''}
+                      ${ac.mediaKind === 'audio' ? `<div style="margin:6px 0;font-size:12px;font-weight:900;color:${ac.isPlayingClueAudio ? '#78F7BA' : '#FFD651'};">🎵 ${ac.isPlayingClueAudio ? 'PLAYING MUSICAL CLUE...' : 'MUSICAL CLUE'}</div>` : ''}
                       <div class="clue-text">${escapeHtml(ac.prompt || '')}</div>
                     </div>
                   </div>
                   <div class="stage-action-col">
                     <div class="voice-hero ${isRec ? 'is-live' : ''}" style="width:100%;">
-                      <div class="live-onair-pill" style="${!micReady ? 'border-color:rgba(255,204,0,0.75);color:#FFE066;background:rgba(255,204,0,0.14);' : ''}"><span class="live-dot" style="${!micReady ? 'background:#FFCC00;box-shadow:0 0 10px #FFCC00;' : ''}"></span>${pillLabel}</div>
+                      <div class="phase-status" aria-label="Buzz won" style="color:#101B35;background:white;border-radius:5px;padding:6px 10px;font-weight:850;">● ● ● &nbsp; Buzz won</div>
+                      <div class="live-onair-pill" style="${!micReady ? 'border-color:rgba(255,204,0,0.75);color:#FFE066;background:rgba(255,204,0,0.14);' : ''}"><span class="live-dot" style="${!micReady ? 'background:#FFD651;box-shadow:0 0 10px #FFD651;' : ''}"></span>${pillLabel}</div>
                       <div class="eq-bars" id="eqBars">${'<div class="eq-bar"></div>'.repeat(7)}</div>
                       <div class="meter-bar"><div class="meter-fill" id="meterFill"></div></div>
                       <div id="liveCaptionBox" class="live-caption ${liveShown ? '' : 'empty'}" data-placeholder="Listening — live transcription appears here as you speak...">${liveShown ? '&quot;' + escapeHtml(liveShown) + '&quot;' : 'Listening — live transcription appears here as you speak...'}</div>
@@ -2608,10 +2961,9 @@ public enum WebAssets {
                   <div class="clue-preview">
                     <div class="clue-cat">${escapeHtml(ac.categoryTitle || '')} • ${formatMoney(ac.effectiveWager || 0)}</div>
                     ${ac.mediaKind === 'photo' && ac.mediaURL ? `<img class="clue-photo" ${window.perilImgSrcAttr(ac.mediaURL)} alt="Clue photo" onerror="if(!window.PERIL_HOSTED && !this.dataset.r){this.dataset.r='1';setTimeout(()=>{this.src=this.src.split('?')[0]+'?r='+Date.now();},350);}">` : ''}
-                    ${ac.mediaKind === 'audio' ? `<div style="margin:6px 0;font-size:12px;font-weight:900;color:${ac.isPlayingClueAudio ? '#78F7BA' : '#FFCC00'};">🎵 ${ac.isPlayingClueAudio ? 'PLAYING MUSICAL CLUE...' : 'MUSICAL CLUE'}</div>` : ''}
+                    ${ac.mediaKind === 'audio' ? `<div style="margin:6px 0;font-size:12px;font-weight:900;color:${ac.isPlayingClueAudio ? '#78F7BA' : '#FFD651'};">🎵 ${ac.isPlayingClueAudio ? 'PLAYING MUSICAL CLUE...' : 'MUSICAL CLUE'}</div>` : ''}
                     <div class="clue-text">${escapeHtml(ac.prompt || '')}</div>
                   </div>
-                  ${state.phase === 'playerAnswering' ? `<div id="watchingTranscript" class="live-caption" style="display:${ac.liveTranscript ? 'flex' : 'none'};">${ac.liveTranscript ? '&quot;' + escapeHtml(ac.liveTranscript) + '&quot;' : ''}</div>` : ''}
                   ${state.hostBannerText ? `<div class="banner" style="width:100%;">${escapeHtml(state.hostBannerText)}</div>` : ''}
                 </div>
                 <div class="stage-action-col">
@@ -2626,15 +2978,17 @@ public enum WebAssets {
             `;
             const buzzEl = document.getElementById('bigBuzzer');
             if (buzzEl && !disabled) {
-              buzzEl.addEventListener('pointerdown', (e) => {
-                e.preventDefault();
+              buzzEl.addEventListener('click', () => {
                 playPhoneBeep('click');
                 if (navigator.vibrate) navigator.vibrate(25);
                 // Pre-warm mic & resume AudioContext inside the user tap gesture so auto-mic opens seamlessly the moment you win the buzz!
                 if (autoMicEnabled && micAvailable) {
                   ensureMic().catch(() => {});
                 }
-                send({ type: 'buzz', playerId: myPlayerId });
+                if (!send({ type: 'buzz', playerId: myPlayerId })) {
+                  localStatusText = 'Reconnecting to the game…';
+                  render(true);
+                }
               });
             }
           }
@@ -2658,6 +3012,7 @@ public enum WebAssets {
                   <div style="color:var(--gold);font-weight:900;font-size:22px;letter-spacing:1.5px;">FINAL PERIL WAGER</div>
                   <div style="font-size:19px;font-weight:800;margin-top:6px;">${escapeHtml(fs.category)}</div>
                   <div class="subtle">Secretly risk $0 up to ${formatMoney(maxW)}</div>
+                  ${state.finalWagerEndsAt ? `<div>${phaseClock(state.finalWagerEndsAt, 'Wager closes in')}<p>A missing wager becomes $0.</p></div>` : ''}
                 </div>
                 <label>Secret Wager: <span id="fwVal" style="color:var(--gold);font-size:20px;">${formatMoney(finalWagerDraft)}</span></label>
                 <input type="range" id="fwSlider" min="0" max="${maxW}" step="10" value="${finalWagerDraft}" style="width:100%;">
@@ -2749,17 +3104,19 @@ public enum WebAssets {
                 ? (rank === 1 ? 'CHAMPION OF CHAMPIONS!' : `TOURNAMENT #${rank}!`)
                 : `GAME ${t.currentGameNumber} OF ${t.totalGames} COMPLETE`;
               subExtra = `<p style="font-size:13px;font-weight:800;color:#FFE066;margin:6px 0;">${escapeHtml(breakdown)}</p>`
-                + (!t.isComplete ? `<p class="subtle">Currently #${rank} overall — waiting for host to start Game ${t.currentGameNumber + 1}!</p>` : '');
+                + (!t.isComplete ? `<p class="subtle">Currently #${rank} overall — ${state.readyRoom ? 'getting ready for Game' : 'waiting for the host to start Game'} ${t.currentGameNumber + 1}!</p>` : '');
             }
             container.innerHTML = `
+              ${readyPanel(player, true)}
               <div class="dd-card tablet-centered" style="text-align:center;">
-                <div style="font-size:52px;">${rank === 1 ? '🏆' : '🎉'}</div>
-                <div class="dd-title" style="margin-top:6px;">${escapeHtml(titleText)}</div>
+                ${state.resultsAreProvisional ? '' : `<div style="font-size:52px;">${rank === 1 ? '🏆' : '🎉'}</div>`}
+                <div class="dd-title" style="margin-top:6px;">${escapeHtml(state.resultsAreProvisional ? 'Scores under review' : titleText)}</div>
                 <p style="font-size:34px;font-weight:900;margin:10px 0;color:white;">${formatMoney(myDisplayScore)}</p>
                 ${subExtra}
                 <p class="subtle">${player.stats.correctCount} correct • ${player.stats.incorrectCount} incorrect${fastest}</p>
               </div>
             `;
+            bindReadyPanel(container, player);
           }
 
           function escapeHtml(s) {
@@ -2804,7 +3161,7 @@ public enum WebAssets {
           :root {
             --stage-bg: #02041A;
             --board-blue: #060CE9;
-            --gold: #FFCC00;
+            --gold: #FFD651;
             --green: #16D67D;
             --red: #FF4757;
           }
@@ -2837,7 +3194,7 @@ public enum WebAssets {
           .room-tag { background: rgba(255,255,255,0.1); border: 1.5px solid rgba(255,204,0,0.5); padding: 6px 16px; border-radius: 999px; font-weight: 800; letter-spacing: 2px; color: var(--gold); font-size: 17px; }
           .tv-timer-track { width: 100%; height: 10px; border-radius: 999px; background: rgba(255,255,255,0.12); overflow: hidden; display: none; }
           .tv-timer-track.active { display: block; }
-          .tv-timer-fill { height: 100%; width: 100%; background: linear-gradient(90deg, #FF4757, #FFCC00, #16D67D); transition: width 0.08s linear; }
+          .tv-timer-fill { height: 100%; width: 100%; background: linear-gradient(90deg, #FF4757, #FFD651, #16D67D); transition: width 0.08s linear; }
           .stage { flex: 1; min-height: 0; display: flex; align-items: stretch; justify-content: center; }
           .board-grid {
             width: 100%; height: 100%; display: grid;
@@ -2872,6 +3229,18 @@ public enum WebAssets {
           .verdict-wrong { border-color: var(--red); color: #FFB3BA; }
           .tv-spin { width: 22px; height: 22px; border-radius: 50%; border: 3px solid rgba(255,204,0,0.25); border-top-color: var(--gold); border-right-color: #00D2FF; animation: tvSpin 0.75s linear infinite; display: inline-block; }
           .tv-dot { width: 12px; height: 12px; border-radius: 50%; background: #FF4757; box-shadow: 0 0 10px #FF4757; animation: tvPulse 0.8s ease-in-out infinite alternate; display: inline-block; }
+          .tv-mic-meter { display: inline-flex; align-items: center; gap: 4px; height: 26px; }
+          .tv-mic-meter i { width: 5px; height: 5px; border-radius: 4px; background: rgba(255,255,255,0.45); }
+          .tv-mic-meter.is-hearing i { background: var(--green); animation: tvMic 0.44s ease-in-out infinite alternate; }
+          .tv-mic-meter i:nth-child(2) { animation-delay: -0.18s; }
+          .tv-mic-meter i:nth-child(3) { animation-delay: -0.31s; }
+          .tv-mic-meter i:nth-child(4) { animation-delay: -0.07s; }
+          .tv-mic-meter i:nth-child(5) { animation-delay: -0.26s; }
+          @keyframes tvMic { from { height: 7px; } to { height: 24px; } }
+          @media (prefers-reduced-motion: reduce) {
+            .tv-mic-meter.is-hearing i { animation: none; height: 15px; }
+          }
+          .tv-streak { color: var(--gold); font-size: clamp(20px, 2vw, 29px); font-weight: 900; }
           @keyframes tvSpin { to { transform: rotate(360deg); } }
           @keyframes tvPulse { from { opacity: 0.4; transform: scale(0.85); } to { opacity: 1; transform: scale(1.2); } }
           .stage { perspective: 1200px; overflow: hidden; }
@@ -2942,6 +3311,19 @@ public enum WebAssets {
             transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
           }
           .podium.selector { border-color: var(--gold); }
+          .podium-status { color: #dce6ff; font-size: clamp(18px, 1.65vw, 24px); font-weight: 850; }
+          .podium.selector::after {
+            content: ''; position: absolute; pointer-events: none; inset: -3px 5px auto; height: 4px; border-radius: 999px;
+            background: linear-gradient(105deg, transparent 39%, var(--gold) 47%, #fff5c8 50%, var(--gold) 53%, transparent 61%);
+            background-size: 260% 100%; animation: podiumControlShimmer 3.4s ease-in-out infinite;
+          }
+          @keyframes podiumControlShimmer {
+            0% { background-position: 100% 0; }
+            65%, 100% { background-position: 0% 0; }
+          }
+          @media (prefers-reduced-motion: reduce) {
+            .podium.selector::after { animation: none; background: var(--gold); }
+          }
           .podium.buzzed { border-color: var(--green); box-shadow: 0 0 28px rgba(22, 214, 125, 0.85); transform: translateY(-4px); }
           .delta-badge { position: absolute; top: -22px; right: 10px; font-size: 16px; font-weight: 900; padding: 3px 10px; border-radius: 999px; color: #03150B; box-shadow: 0 4px 12px rgba(0,0,0,0.45); }
           .delta-pos { background: var(--green); }
@@ -2955,6 +3337,19 @@ public enum WebAssets {
             background: var(--gold); color: #050838; font-weight: 900;
             border: none; border-radius: 999px; padding: 12px 20px; cursor: pointer;
             box-shadow: 0 6px 20px rgba(0,0,0,0.5); font-size: 15px;
+          }
+
+          .podiums { display: grid; grid-template-columns: repeat(var(--podium-columns, 4), minmax(0, 1fr)); height: auto; }
+          .podium { min-width: 0; width: auto; max-width: none; min-height: 84px; }
+          .podium.buzzed { outline: 3px solid white; outline-offset: 3px; box-shadow: inset 0 0 0 2px white; }
+          .podium-name { font-size: clamp(18px, 1.9vw, 30px); overflow-wrap: anywhere; }
+          .podium-score { font-size: clamp(23px, 2.5vw, 42px); background: none; }
+          .podium-sig { height: clamp(28px, 3.8vh, 52px); max-width: 78%; }
+          @font-face { font-family: "Peril Fraunces"; src: url("/fraunces.ttf") format("truetype"); font-weight: 400 900; font-display: swap; }
+          .clue-prompt, .answer-reveal { font-family: var(--stage-clue-font, "Peril Fraunces"), Georgia, serif; }
+          .ready-tv-count { font-weight: 800; font-variant-numeric: tabular-nums; }
+          @media (prefers-reduced-motion: reduce) {
+            .clue-stage, .clue-stage *, .edge-lights { animation-duration: .01ms !important; transition-duration: .01ms !important; }
           }
         </style>
         </head>
@@ -2985,6 +3380,13 @@ public enum WebAssets {
           let timerStartMs = null;
           let timerEndMs = null;
           let lastClueRevealKey = '';
+          function updateTVReadyClock() {
+            const el = document.querySelector('.ready-tv-count');
+            if (!el || !state?.readyRoom?.countdownEndsAt) return;
+            const seconds = Math.max(1, Math.ceil((state.readyRoom.countdownEndsAt - Date.now()) / 1000));
+            if (el.textContent !== String(seconds)) el.textContent = String(seconds);
+          }
+          setInterval(updateTVReadyClock, 200);
 
           const audioEl = document.getElementById('hostAudioEl');
           const clueAudioEl = document.getElementById('clueMediaAudioEl');
@@ -3077,7 +3479,10 @@ public enum WebAssets {
           function connect() {
             const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
             const ws = window.createPerilTransport(`${proto}//${location.host}/ws`);
-            ws.onopen = () => ws.send(JSON.stringify({ type: 'tv_subscribe' }));
+            ws.onopen = () => {
+              window.perilLoadStageFont();
+              ws.send(JSON.stringify({ type: 'tv_subscribe' }));
+            };
             ws.onmessage = (ev) => {
               const msg = JSON.parse(ev.data);
               if (msg.snapshot) {
@@ -3145,6 +3550,8 @@ public enum WebAssets {
           setInterval(() => {
             const track = document.getElementById('tvTimerTrack');
             const fill = document.getElementById('tvTimerFill');
+            const meter = document.getElementById('tvMicMeter');
+            if (meter) meter.classList.toggle('is-hearing', (state?.activeClue?.micActivityUntilEpochMs || 0) > Date.now() + clockOffsetMs);
             if (!track || !fill) return;
             if (timerEndMs && timerStartMs) {
               const now = Date.now() + clockOffsetMs;
@@ -3192,12 +3599,19 @@ public enum WebAssets {
                   <div style="font-size:26px;font-weight:700;color:#DCE4FF;margin-top:14px;">Stand by — we'll be right back!</div>
                 </div>
               `;
+            } else if (state.readyRoom?.countdownEndsAt) {
+              stage.innerHTML = `<div class="clue-stage">
+                <div class="clue-meta">EVERYONE IS READY</div>
+                <div class="clue-prompt" style="font-family:inherit">Starting in <span class="ready-tv-count"></span></div>
+              </div>`;
+              updateTVReadyClock();
             } else if (state.phase === 'lobby') {
               stage.innerHTML = `
                 <div class="lobby-wrap">
                   <div>
                     <div style="font-size:72px;font-weight:900;color:var(--gold);letter-spacing:6px;text-shadow:0 6px 24px rgba(0,0,0,0.6);">PERIL!</div>
                     <div style="font-size:28px;font-weight:700;margin:10px 0 22px;color:#DCE4FF;">${esc(state.boardTitle)}</div>
+                    ${state.readyRoom ? `<div style="font-size:28px;font-weight:850;">${state.readyRoom.humanPlayerCount === 0 ? 'Waiting for players' : `${state.readyRoom.readyPlayerIds.length} of ${state.readyRoom.humanPlayerCount} ready`}</div>` : ''}
                     <div style="font-size:21px;line-height:1.65;color:#C2CEFF;">
                       Scan the QR code on your phone to join from the couch.<br>
                       Use your phone as your <b>buzzer</b>, <b>voice board picker</b>, and <b>microphone</b>!
@@ -3216,7 +3630,7 @@ public enum WebAssets {
               if (sp) {
                 const spIdx = (state.players || []).findIndex(p => p.id === sp.id);
                 const slot = (state.players.length > 1 && spIdx >= 0) ? `CONTESTANT ${spIdx + 1} OF ${state.players.length}` : 'MEET TONIGHT\'S CONTESTANT';
-                const accent = sp.colorHex || '#FFCC00';
+                const accent = sp.colorHex || '#FFD651';
                 stage.innerHTML = `
                   <div class="clue-stage" style="border:3px solid ${esc(accent)};box-shadow:0 0 36px ${esc(accent)}55;">
                     <div class="clue-meta">${slot}</div>
@@ -3307,13 +3721,13 @@ public enum WebAssets {
               const sorted = [...state.players].sort((a, b) => tCum(b) - tCum(a));
               const champ = sorted[0];
               const champScore = champ ? tCum(champ) : 0;
-              const metaTitle = t
+              const metaTitle = state.resultsAreProvisional ? 'SCORES UNDER REVIEW' : t
                 ? (t.isComplete ? `CHAMPION OF CHAMPIONS • ${t.totalGames}-GAME TOTAL` : `GAME ${t.currentGameNumber} OF ${t.totalGames} COMPLETE • TOURNAMENT LEADER`)
                 : "TONIGHT'S PERIL CHAMPION";
               const standingsHTML = t
                 ? `<div style="display:flex;gap:18px;margin-top:24px;flex-wrap:wrap;justify-content:center;">${sorted.map((p, idx) => {
                     const gs = ((t.gameScoresByPlayerId && t.gameScoresByPlayerId[p.id]) || []).map((s, i) => `G${i + 1}: ${money(s)}`).join(' • ');
-                    return `<div style="background:rgba(0,0,0,0.45);border:2px solid ${esc(p.colorHex || '#FFCC00')};border-radius:14px;padding:12px 20px;min-width:190px;"><div style="font-size:20px;font-weight:900;">#${idx + 1} ${esc(p.name)}</div><div style="font-size:26px;font-weight:900;color:var(--gold);margin:4px 0;">${money(tCum(p))}</div><div style="font-size:13px;opacity:0.85;">${esc(gs)}</div></div>`;
+                    return `<div style="background:rgba(0,0,0,0.45);border:2px solid ${esc(p.colorHex || '#FFD651')};border-radius:14px;padding:12px 20px;min-width:190px;"><div style="font-size:20px;font-weight:900;">#${idx + 1} ${esc(p.name)}</div><div style="font-size:26px;font-weight:900;color:var(--gold);margin:4px 0;">${money(tCum(p))}</div><div style="font-size:13px;opacity:0.85;">${esc(gs)}</div></div>`;
                   }).join('')}</div>`
                 : '';
               const clueKey = `clue-${ac.categoryIndex ?? 0}-${ac.clueIndex ?? 0}-${ac.value ?? 0}`;
@@ -3324,7 +3738,7 @@ public enum WebAssets {
               stage.innerHTML = `
                 <div class="clue-stage${fxClass}" style="${fromDD ? '--tile-x:50%;--tile-y:50%;' : tileAnchorStyle(ac)}">
                   <div class="clue-meta">${esc(metaTitle)}</div>
-                  <div style="font-size:74px;font-weight:900;color:var(--gold);">${esc(champ ? champ.name : 'Game Over')}</div>
+                  <div style="font-size:74px;font-weight:900;color:var(--gold);">${esc(champ && !state.resultsAreProvisional ? champ.name : 'Game Over')}</div>
                   <div style="font-size:48px;font-weight:900;margin-top:14px;">${champ ? money(champScore) : ''}</div>
                   ${standingsHTML}
                 </div>
@@ -3338,7 +3752,7 @@ public enum WebAssets {
               const answeringBadge = (state.phase === 'playerAnswering' && bp)
                 ? (ac.micReady === false
                   ? `<div style="margin-top:20px;display:inline-flex;align-items:center;gap:12px;background:rgba(0,0,0,0.55);border:2.5px solid var(--gold);border-radius:999px;padding:10px 26px;font-size:22px;font-weight:900;color:var(--gold);box-shadow:0 0 24px rgba(255,204,0,0.4);"><span>🔔 ${esc(bp.name.toUpperCase())} BUZZED IN!</span></div>`
-                  : `<div style="margin-top:20px;display:inline-flex;align-items:center;gap:12px;background:rgba(0,0,0,0.55);border:2.5px solid var(--green);border-radius:999px;padding:10px 26px;font-size:22px;font-weight:900;box-shadow:0 0 24px rgba(22,214,125,0.45);"><span class="tv-dot"></span><span>MIC LIVE • ${esc(bp.name.toUpperCase())} IS SPEAKING</span></div>`)
+                  : `<div style="margin-top:20px;display:inline-flex;align-items:center;gap:12px;background:rgba(0,0,0,0.55);border:2.5px solid rgba(255,255,255,0.6);border-radius:999px;padding:10px 26px;font-size:24px;font-weight:900;"><span>${esc(bp.name.toUpperCase())} IS ANSWERING</span><span id="tvMicMeter" class="tv-mic-meter" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span></div>`)
                 : (state.phase === 'judging'
                   ? `<div style="margin-top:20px;display:inline-flex;align-items:center;gap:12px;background:rgba(0,0,0,0.58);border:2.5px solid var(--gold);border-radius:999px;padding:10px 26px;font-size:22px;font-weight:900;color:var(--gold);box-shadow:0 0 24px rgba(255,204,0,0.4);"><span class="tv-spin"></span><span>JUDGING ${esc(bp ? bp.name.toUpperCase() + "'S RESPONSE" : 'RESPONSE')}...</span></div>`
                   : '');
@@ -3365,7 +3779,7 @@ public enum WebAssets {
                   <div class="clue-meta">${esc(ac.categoryTitle)} — ${money(ac.effectiveWager || 0)}</div>
                   ${mainClueBody}
                   ${answeringBadge}
-                  ${ac.liveTranscript ? `<div class="transcript-pill ${verdictClass}">"${esc(ac.liveTranscript)}"</div>` : ''}
+                  ${state.phase !== 'playerAnswering' && ac.liveTranscript ? `<div class="transcript-pill ${verdictClass}">"${esc(ac.liveTranscript)}"</div>` : ''}
                   ${ac.revealedAnswer ? `<div class="answer-reveal">What is ${esc(ac.revealedAnswer)}?</div>` : ''}
                 </div>
               `;
@@ -3374,17 +3788,20 @@ public enum WebAssets {
             const podiums = document.getElementById('podiums');
             window.perilHydrateAssets(stage);
             const ac = state.activeClue || {};
+            podiums.style.setProperty('--podium-columns', Math.max(1, Math.min(4, state.players.length)));
             const activeBuzz = ac.activeBuzzerPlayerId;
             const showDelta = (state.phase === 'clueResult' || state.phase === 'reboundPause') && ac.lastAnsweredPlayerId && ac.lastAwardedDelta;
             podiums.innerHTML = (state.players || []).map(p => {
-              const isSel = state.selectingPlayerId === p.id && state.phase === 'board';
+              const streak = state.streakByPlayerId?.[p.id] || 0;
+              const disconnected = p.isConnected === false && !p.isAI;
+              const isSel = state.selectingPlayerId === p.id && state.phase === 'board' && !disconnected;
               const isBuzz = activeBuzz === p.id && (state.phase === 'playerAnswering' || state.phase === 'judging');
               const deltaHTML = (showDelta && ac.lastAnsweredPlayerId === p.id)
                 ? `<div class="delta-badge ${ac.lastAwardedDelta >= 0 ? 'delta-pos' : 'delta-neg'}">${ac.lastAwardedDelta >= 0 ? '+' : ''}${money(ac.lastAwardedDelta)}</div>`
                 : '';
               const pColor = esc(p.colorHex || '#F5B700');
               const podStyle = isBuzz
-                ? `border-top:8px solid ${pColor};border-color:var(--green);background:linear-gradient(180deg, ${pColor}66 0%, #0D1992 42%, #060B4E 100%);`
+                ? `border:2px solid #fff;border-top:5px solid ${pColor};background:#1A2B53;`
                 : (isSel
                     ? `border-top:8px solid ${pColor};border-color:var(--gold);background:linear-gradient(180deg, ${pColor}52 0%, #0D1992 42%, #060B4E 100%);box-shadow:0 0 22px ${pColor}77;`
                     : `border-top:8px solid ${pColor};border-color:${pColor};background:linear-gradient(180deg, ${pColor}44 0%, #0D1992 42%, #060B4E 100%);box-shadow:0 0 18px ${pColor}66;`);
@@ -3395,6 +3812,11 @@ public enum WebAssets {
                   ${t ? `<div style="font-size:12px;font-weight:900;color:var(--gold);letter-spacing:0.6px;">TOTAL ${money(tCum(p))}</div>` : ''}
                   ${p.signatureDataURL ? `<img class="podium-sig" src="${p.signatureDataURL}" alt="">` : ''}
                   <div class="podium-name"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${pColor};box-shadow:0 0 8px ${pColor};margin-right:7px;vertical-align:middle;"></span>${esc(p.name)}${isSel ? ' 🎙️' : ''}</div>
+                  ${streak >= 3 ? `<div class="tv-streak">${streak} in a row</div>` : ''}
+                  ${disconnected ? '<div class="podium-status">Disconnected</div>'
+                    : isBuzz ? '<div class="podium-status">● ● ● &nbsp; Buzz won</div>'
+                    : isSel ? '<div class="podium-status">Picks next</div>'
+                    : state.readyRoom && !p.isAI ? `<div class="podium-status">${state.readyRoom.readyPlayerIds.includes(p.id) ? 'Ready' : 'Getting ready'}</div>` : ''}
                 </div>
               `;
             }).join('');
@@ -3417,7 +3839,7 @@ public enum WebAssets {
         <html lang="en">
         <head>
         <meta charset="utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
         <meta name="apple-mobile-web-app-capable" content="yes">
         <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
         <link rel="icon" type="image/png" href="/icon.png">
@@ -3425,10 +3847,10 @@ public enum WebAssets {
         <title>PERIL! — Host Remote</title>
         <style>
           :root {
-            --bg-top: #040836;
-            --bg-bot: #091378;
+            --bg-top: #101B35;
+            --bg-bot: #18274A;
             --card: rgba(8, 16, 84, 0.90);
-            --gold: #FFCC00;
+            --gold: #FFD651;
             --gold-bright: #FFE76B;
             --green: #16D67D;
             --red: #FF4757;
@@ -3562,7 +3984,7 @@ public enum WebAssets {
           }
           .opt-pill.active { background: rgba(255,204,0,0.22); border-color: var(--gold); color: var(--gold-bright); }
           .meter-bar { width: 100%; height: 9px; border-radius: 999px; background: rgba(255,255,255,0.14); overflow: hidden; margin-top: 8px; }
-          .meter-fill { height: 100%; width: 4%; background: linear-gradient(90deg, #16D67D, #FFCC00, #FF4757); transition: width 0.06s linear; }
+          .meter-fill { height: 100%; width: 4%; background: linear-gradient(90deg, #16D67D, #FFD651, #FF4757); transition: width 0.06s linear; }
           .board-item {
             display: flex; align-items: center; justify-content: space-between; gap: 8px;
             padding: 9px 11px; border-radius: 10px; margin-bottom: 6px;
@@ -3606,6 +4028,41 @@ public enum WebAssets {
               grid-template-columns: repeat(3, minmax(0, 1fr));
             }
           }
+
+          [hidden] { display: none !important; }
+          .remote-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 10px; }
+          .remote-tabs .btn { font-size: .93rem; min-height: 44px; padding: 6px 3px; }
+          .remote-tabs [aria-pressed="true"] { background: #FFD651; color: #101B35; font-weight: 850; }
+          .host-desk-grid { display: block; }
+          .host-col input[type=number] { min-width: 0; width: 100%; padding: 8px; font-size: 1rem; }
+          .host-desk-grid .btn { min-height: 44px; }
+
+          :root { color-scheme: dark; --stage: #101b35; --stage-panel: #192a52; --stage-blue: #2147dd; }
+          html, body { color: white; background: var(--stage); }
+          .hdr { background: var(--stage-panel); border: 1px solid #576d9e; border-bottom: 3px solid #ffd651;
+            border-radius: 9px; box-shadow: none; }
+          .brand { font-size: 23px; letter-spacing: -.04em; }
+          #content .card { background: var(--stage-panel); border: 1px solid #576d9e; box-shadow: none; border-radius: 10px; }
+          #content .sec-title { color: #ffd651; font-size: 1.25rem; text-transform: none; letter-spacing: -.02em; }
+          #content .subtle, #content label { color: #cad7f4; font-size: .94rem; }
+          #content .btn-glass, #content .mini-btn, #content .speed-btn, #content .board-item {
+            background: var(--stage); color: white; border: 1px solid #7286b1; box-shadow: none;
+          }
+          #content .btn-gold, #content .speed-btn.active, #content .remote-tabs [aria-pressed="true"] {
+            background: #ffd651; color: var(--stage); border: 0; box-shadow: none;
+          }
+          #content .btn-green { background: #c7efdd; color: #073d2c; }
+          #content .btn-red { background: #f8cad2; color: #6f1731; }
+          #content .secret-box { background: var(--stage); color: white; border-color: #7188b9; }
+          #content .banner { background: var(--stage-blue); color: white; border-color: #7188b9; }
+          #content .p-row { background: var(--stage); border-color: #576d9e; }
+          #content .p-score, #content .cat-name { color: #ffd651; }
+          #content .board-item.selected { background: var(--stage-blue); color: white; border-color: #7a98ff; }
+          #content .card input, #content .card textarea, #content .card select {
+            background: var(--stage) !important; color: white !important; border-color: #7286b1 !important; font-size: 1rem;
+          }
+          #content .speed-btn, #content .mini-btn { min-height: 44px; }
+          #content :focus-visible { outline: 3px solid white; outline-offset: 2px; }
         </style>
         </head>
         <body>
@@ -3629,6 +4086,9 @@ public enum WebAssets {
           let authed = false;
           let lastError = null;
           let peekedAnswer = null;
+          let remoteTab = 'Game';
+          const remoteTabs = ['Game', 'Players', 'Boards', 'TV & sound'];
+          let answerPeekRequest = null;
           let lastClueKey = '';
           let showMiniBoard = false;
           let showCreditPicker = false;
@@ -3818,8 +4278,9 @@ public enum WebAssets {
                 if (msg.type === 'error') {
                   lastError = msg.error;
                 }
-                if (msg.type === 'host_answer') {
+                if (msg.type === 'host_answer' && answerPeekRequest && msg.reqId === answerPeekRequest) {
                   peekedAnswer = msg.secretAnswer || null;
+                  answerPeekRequest = null;
                 }
                 if (msg.type === 'host_airplay') {
                   if (typeof msg.tvWindowOpen === 'boolean') tvWindowOpen = msg.tvWindowOpen;
@@ -3843,9 +4304,12 @@ public enum WebAssets {
                 if (msg.snapshot) {
                   const ac = msg.snapshot.activeClue;
                   const newKey = ac ? `${ac.categoryTitle}|${ac.value}|${ac.prompt}` : (msg.snapshot.finalState ? `FINAL|${msg.snapshot.finalState.category}` : '');
-                  if (newKey !== lastClueKey) {
+                  if (newKey !== lastClueKey || msg.snapshot.phase !== state?.phase ||
+                      msg.snapshot.isPaused !== state?.isPaused ||
+                      msg.snapshot.finalState?.currentRevealPlayerId !== state?.finalState?.currentRevealPlayerId) {
                     lastClueKey = newKey;
-                    peekedAnswer = null; // Auto-hide spoiler whenever clue changes!
+                    answerPeekRequest = null;
+                    peekedAnswer = null;
                     showCreditPicker = false;
                   }
                   state = msg.snapshot;
@@ -3854,10 +4318,21 @@ public enum WebAssets {
               } catch (e) { console.error(e); }
             };
             ws.onclose = () => {
+              authed = false;
+              answerPeekRequest = null;
+              peekedAnswer = null;
               setTimeout(connect, 1500);
               render();
             };
           }
+
+          window.addEventListener('blur', () => {
+            answerPeekRequest = null;
+            if (peekedAnswer) {
+              peekedAnswer = null;
+              render();
+            }
+          });
 
           function tournamentCum(p) {
             if (!state || !state.tournament) return p.score;
@@ -3975,7 +4450,8 @@ public enum WebAssets {
               heroHTML = `
                 ${resumeBlock}
                 ${savedGamesBlock}
-                <button class="btn btn-gold" data-act="start_game" ${state.players.length === 0 ? 'disabled' : ''}>▶ Start Game (${state.players.length} Player${state.players.length === 1 ? '' : 's'})</button>
+                ${state.readyRoom ? '' : '<button class="btn btn-gold" data-act="open_group_lobby">Start together</button>'}
+                <button class="btn btn-glass" id="hostStartNow" ${state.players.length === 0 ? 'disabled' : ''}>Start now</button>
                 <div style="height:8px;"></div>
                 <button class="btn btn-glass btn-sm" data-act="toggle_lobby_music">🎵 Toggle Lobby Music</button>
               `;
@@ -4039,7 +4515,7 @@ public enum WebAssets {
               const waitingWager = !!(curSub && curSub.isRevealed && !curSub.isWagerRevealed);
               heroHTML = `<button class="btn btn-gold" data-act="reveal_next_final">${waitingWager ? '▶ Reveal Wager' : '▶ Reveal Next Contestant'}</button>`;
             } else if (phase === 'gameOver') {
-              if (t && !t.isComplete) {
+              if (t && !t.isComplete && !state.resultsAreProvisional) {
                 heroHTML = `
                   <button class="btn btn-gold" data-act="start_next_tournament_game">🏆 Start Game ${t.currentGameNumber + 1} of ${t.totalGames}</button>
                   <div style="height:8px;"></div>
@@ -4050,6 +4526,18 @@ public enum WebAssets {
               }
             }
 
+            const reviewsHTML = (state.rulingChallenges || []).map(review => {
+              const who = state.players.find(p => p.id === review.playerId)?.name || 'player';
+              return `<div class="card"><h2>Review ${esc(who)}’s ruling</h2>
+                <p>${esc(review.category)} · ${esc(review.prompt)}</p>
+                ${review.waitingForClue ? '<p>Response details appear after this clue ends.</p>'
+                  : `<p>Judge heard <b>${esc(review.heard || 'No words were transcribed.')}</b></p>`}
+                ${review.correction ? `<p>Proposed correction <b>${esc(review.correction)}</b></p>` : ''}
+                <p>${review.approvalCount} of ${review.voterCount} player approvals</p>
+                <div class="grid2"><button class="btn btn-glass" data-review-host="credit" data-review-id="${esc(review.id)}" ${review.waitingForClue ? 'disabled' : ''}>Credit answer</button>
+                <button class="btn btn-glass" data-review-host="keep" data-review-id="${esc(review.id)}">Keep ruling</button></div></div>`;
+            }).join('');
+
             // Active clue spoiler-safe peek + musical replay
             const hasClueOrFinal = !!(ac || state.finalState || state.canRetryLastClue || state.canCreditLastClue);
             const mediaAudioBtn = (ac && ac.mediaKind === 'audio')
@@ -4057,7 +4545,7 @@ public enum WebAssets {
               : '';
             const peekHTML = hasClueOrFinal
               ? `
-                <button class="btn btn-glass btn-sm" id="peekBtn" style="margin-top:8px;">${peekedAnswer ? '🙈 Hide Secret Answer' : '👁️ Peek Secret Answer (Spoiler Shield)'}</button>
+                <button class="btn btn-glass btn-sm" id="peekBtn" style="margin-top:8px;">${peekedAnswer ? 'Hide answer details' : 'Show answer details'}</button>
                 ${peekedAnswer ? `<div class="secret-box">${esc(peekedAnswer)}</div>` : ''}
                 ${mediaAudioBtn}
               `
@@ -4090,8 +4578,8 @@ public enum WebAssets {
                 ? `<span style="margin-left:6px;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:900;background:rgba(0,210,255,0.2);color:#7CE8FF;border:1px solid rgba(0,210,255,0.45);">${esc(aiModelTag)} · ${aiSpeedTag}</span>`
                 : '';
               return `
-                <div class="p-row" style="border-left:5px solid ${esc(p.colorHex || '#FFCC00')};">
-                  <div class="p-dot" style="background:${esc(p.colorHex || '#FFCC00')};"></div>
+                <div class="p-row" style="border-left:5px solid ${esc(p.colorHex || '#FFD651')};">
+                  <div class="p-dot" style="background:${esc(p.colorHex || '#FFD651')};"></div>
                   <div class="p-info">
                     <div class="p-name">${esc(p.name)}${aiBadge}</div>
                     <div class="p-score">${money(p.score)}${totStr}</div>
@@ -4132,7 +4620,7 @@ public enum WebAssets {
             `;
 
             // Voice Board Studio & Switcher card (always visible in Lobby/GameOver, toggleable mid-game)
-            const studioExpanded = (phase === 'lobby' || phase === 'gameOver' || showBoardStudioInGame || boardGenRunning || hostRecording);
+            const studioExpanded = remoteTab === 'Boards' || phase === 'lobby' || phase === 'gameOver' || showBoardStudioInGame || boardGenRunning || hostRecording;
             const httpsHint = (!hostMicAvailable && state.httpsJoinURL && location.protocol !== 'https:')
               ? `<div class="gen-box err" style="margin-bottom:8px;">For voice mic on mobile, open the secure Host Remote:<br><a href="${esc(state.httpsJoinURL.replace(/\/?$/, '/host?token=' + encodeURIComponent(hostToken)))}" style="color:#FFE066;font-weight:900;">Switch to HTTPS Mic Mode</a></div>`
               : '';
@@ -4221,26 +4709,31 @@ public enum WebAssets {
             root.innerHTML = `
               ${state.hostBannerText ? `<div class="banner">${esc(state.hostBannerText)}</div>` : ''}
               ${miniBoardHTML}
+              <nav class="remote-tabs" aria-label="Host remote">
+                ${remoteTabs.map(tab => `<button class="btn btn-glass" data-remote-tab="${tab}" aria-pressed="${remoteTab === tab}">${tab}</button>`).join('')}
+              </nav>
               <div class="host-desk-grid">
                 <div class="host-col">
-                  <div class="card">
-                    <div class="sec-title">Live Director Controls</div>
+                  <div class="card" ${remoteTab !== 'Game' ? 'hidden' : ''}>
+                    <div class="sec-title">Game</div>
+                    ${state.readyRoom ? `<p>${state.readyRoom.humanPlayerCount === 0 ? 'Waiting for players' : `${state.readyRoom.readyPlayerIds.length} of ${state.readyRoom.humanPlayerCount} ready`}</p>` : ''}
                     ${heroHTML}
                     ${peekHTML}
                     ${pauseBtnHTML}
                     ${endGameHTML}
                   </div>
-                  ${voiceStudioCardHTML}
-                  <div class="card">
+                  ${remoteTab === 'Game' ? reviewsHTML : ''}
+                  ${remoteTab === 'Boards' ? voiceStudioCardHTML : ''}
+                  <div class="card" ${remoteTab !== 'Game' ? 'hidden' : ''}>
                     <div class="sec-title">Host Delivery Speed (${curSpeed.toFixed(2)}×)</div>
                     <div class="speed-row">
                       ${speeds.map(sp => `<button class="speed-btn ${Math.abs(curSpeed - sp) < 0.03 ? 'active' : ''}" data-spd="${sp}">${sp.toFixed(1)}×</button>`).join('')}
                     </div>
                   </div>
                   ${(tvDisplays.length > 0 || audioOutputs.length > 0) ? `
-                  <div class="card">
+                  <div class="card" ${remoteTab !== 'TV & sound' ? 'hidden' : ''}>
                     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-                      <div class="sec-title" style="margin:0;">📺 AirPlay Display &amp; Audio</div>
+                      <div class="sec-title" style="margin:0;">Picture and sound</div>
                       <button class="btn btn-glass btn-sm" style="width:auto;padding:5px 10px;font-size:11px;" data-act="airplay_refresh">↻ Refresh</button>
                     </div>
                     ${tvDisplays.length > 0 ? `
@@ -4262,7 +4755,7 @@ public enum WebAssets {
                   </div>
                   ` : ''}
                 </div>
-                <div class="host-col">
+                <div class="host-col" ${remoteTab !== 'Players' ? 'hidden' : ''}>
                   <div class="card">
                     <div class="sec-title">Contestant Podiums</div>
                     ${playersHTML}
@@ -4272,6 +4765,22 @@ public enum WebAssets {
               </div>
             `;
 
+            root.querySelectorAll('[data-remote-tab]').forEach(button => {
+              button.onclick = () => {
+                remoteTab = button.dataset.remoteTab;
+                render();
+                root.querySelector('[data-remote-tab][aria-pressed="true"]')?.focus();
+              };
+            });
+            const startNow = root.querySelector('#hostStartNow');
+            if (startNow) startNow.onclick = () => {
+              if (!state.readyRoom || window.confirm('Start without waiting for the countdown?')) {
+                act('start_game');
+              }
+            };
+            root.querySelectorAll('[data-review-host]').forEach(button => {
+              button.onclick = () => act('decide_ruling_challenge', { reqId: button.dataset.reviewId, mode: button.dataset.reviewHost });
+            });
             root.querySelectorAll('[data-act]').forEach(el => {
               el.onclick = () => act(el.dataset.act);
             });
@@ -4371,7 +4880,10 @@ public enum WebAssets {
             if (peekBtn) {
               peekBtn.onclick = () => {
                 if (peekedAnswer) { peekedAnswer = null; render(); }
-                else act('peek_answer');
+                else {
+                  answerPeekRequest = String(Date.now()) + Math.random();
+                  act('peek_answer', { reqId: answerPeekRequest });
+                }
               };
             }
             const toggleBoardBtn = document.getElementById('toggleBoardBtn');

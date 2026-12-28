@@ -263,7 +263,7 @@ public final class STTService: Sendable {
     }
 
     /// Fast, $0 local on-device transcription on the Mac used to stream live interim captions
-    /// back to iOS Safari phones & the TV while a contestant is still speaking.
+    /// back to the speaking contestant's phone while they are still answering.
     public func transcribeOnDevicePreview(
         audioData: Data,
         mimeType: String,

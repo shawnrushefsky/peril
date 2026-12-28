@@ -6,7 +6,14 @@ public final class GameEngine: ObservableObject {
     // MARK: - Published Core State
 
     @Published public private(set) var hostToken: String
-    @Published public private(set) var phase: GamePhase = .lobby
+    @Published public private(set) var phase: GamePhase = .lobby {
+        didSet {
+            if phase != oldValue {
+                privateCommandCaption = nil
+                micActivityUntilEpochMs = nil
+            }
+        }
+    }
     @Published public private(set) var round: RoundKind = .single
     @Published public var selectedBoard: GameBoard
     @Published public private(set) var activeSingleCategories: [TriviaCategory] = []
@@ -34,6 +41,56 @@ public final class GameEngine: ObservableObject {
     @Published public private(set) var resumableSession: SavedGameSession?
     @Published public private(set) var savedGameSlots: [SavedGameSlot] = []
     @Published public private(set) var eventLog: [String] = []
+
+    @Published public private(set) var readyRoom: PlayerReadyRoom?
+    @Published public private(set) var phoneGroupPlay = false
+    private var groupStartTask: Task<Void, Never>?
+    private var readyPlayers: Set<String> = []
+    private var leavingSeries: Set<String> = []
+    private var readyRoomID = UUID()
+    private var readyRoster: Set<String> = []
+    private var groupStartQueue: [String] = []
+    private var groupStartGames = 1
+    private var groupStartSeriesTitle: String?
+    private var groupActivityTask: Task<Void, Never>?
+    private var groupActivityKey: String?
+    private var boardPickToken = UUID()
+    private var finalWagerEndsAt: Int64?
+    private var pausedWagerMs: Int64?
+    private var finalWagerTask: Task<Void, Never>?
+
+    private enum ChallengeStage: String { case offered, editing, voting }
+
+    private struct PendingRuling {
+        let id = UUID()
+        let playerId: String
+        let clueId: String?
+        let prompt: String
+        let category: String
+        let round: RoundKind
+        let stake: Int
+        let createdAt = Date()
+        let result: JudgeResult
+        let canEdit: Bool
+        let officialAnswerIsPublic: Bool
+        var stage: ChallengeStage = .offered
+        var voters: Set<String> = []
+        var votes: [String: Bool] = [:]
+        var correction: String?
+        var deadline: Int64?
+        var remaining: Int64?
+        var voteClockStartsAfterClue = false
+        var requiresHost: Bool { voters.isEmpty || (officialAnswerIsPublic && correction != nil) }
+    }
+
+    @Published private var pendingRulings: [UUID: PendingRuling] = [:]
+    private var rulingTimers: [UUID: Task<Void, Never>] = [:]
+    private var gameResultAnnounced = false
+    public var hasSubmittedRulingReviews: Bool { pendingRulings.values.contains { $0.stage == .voting } }
+    private var connectedPodiumIds: Set<String> = []
+    private var privateCommandCaption: (playerId: String, text: String)?
+    private let questionBank: QuestionBankStore?
+    @Published public private(set) var micActivityUntilEpochMs: Int64?
 
     // Network URLs populated by LocalGameServer
     @Published public var joinURL: String = "http://localhost:8080"
@@ -83,7 +140,7 @@ public final class GameEngine: ObservableObject {
     private var prefetchedDoubleAhead = false
     private var prefetchedFinalAhead = false
     private var latestClipIdForWeb: String?
-    private var streakByPlayerId: [String: Int] = [:]
+    public private(set) var streakByPlayerId: [String: Int] = [:]
     public private(set) var narrativeTracker = GameNarrativeTracker()
     private var boardVoiceRetryCount: Int = 0
     private var wagerVoiceRetryCount: Int = 0
@@ -100,10 +157,12 @@ public final class GameEngine: ObservableObject {
         voiceCommandParser: VoiceCommandParser = VoiceCommandParser(),
         aiContestantService: AIContestantService = AIContestantService(),
         hostPromptSynthesizer: HostPromptSynthesizerService = HostPromptSynthesizerService(),
+        questionBank: QuestionBankStore? = nil,
         savedSessionURL: URL? = nil,
         savedGamesDirectory: URL? = nil
     ) {
         self.settings = settings
+        self.questionBank = questionBank
         self.selectedBoard = initialBoard
         self.hostAudio = hostAudio ?? HostAudioService()
         self.sfx = sfx ?? SoundEffectsEngine(customSoundsDirectory: settings.customSoundsDirectory)
@@ -120,6 +179,7 @@ public final class GameEngine: ObservableObject {
         self.savedSessionURL = resolvedSessionURL
         self.savedGamesDirectory = resolvedSavesDir
         let loadedSession = Self.loadSavedSession(from: resolvedSessionURL)
+        if let loadedSession { questionBank?.recoverRecentPlay(from: loadedSession) }
         self.resumableSession = loadedSession
         self.savedGameSlots = Self.loadSavedGameSlots(from: resolvedSavesDir)
         // Reuse saved hostToken on launch so an already-open phone Host Remote stays paired across restarts!
@@ -223,7 +283,8 @@ public final class GameEngine: ObservableObject {
         colorHex: String?,
         signatureDataURL: String?,
         spokenName: String? = nil,
-        occupation: String? = nil
+        occupation: String? = nil,
+        fromPodium: Bool = false
     ) -> Result<Player, EngineError> {
         let cleanName = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(20))
         guard !cleanName.isEmpty else {
@@ -239,6 +300,7 @@ public final class GameEngine: ObservableObject {
         }()
 
         if let existingId, let idx = players.firstIndex(where: { $0.id == existingId }) {
+            if fromPodium { connectedPodiumIds.insert(existingId) }
             players[idx].name = cleanName
             players[idx].isConnected = true
             if let c = colorHex, !c.isEmpty { players[idx].colorHex = c }
@@ -254,6 +316,7 @@ public final class GameEngine: ObservableObject {
         // Also allow reconnect by exact name match (case-insensitive) among human contestants only
         // so a human sharing a preset name with an AI opponent never hijacks the AI's podium.
         if let idx = players.firstIndex(where: { !$0.isAI && $0.name.caseInsensitiveCompare(cleanName) == .orderedSame }) {
+            if fromPodium { connectedPodiumIds.insert(players[idx].id) }
             players[idx].isConnected = true
             if let c = colorHex, !c.isEmpty { players[idx].colorHex = c }
             if let sig = signatureDataURL, !sig.isEmpty { players[idx].signatureDataURL = sig }
@@ -280,6 +343,7 @@ public final class GameEngine: ObservableObject {
             isConnected: true,
             signatureDataURL: signatureDataURL
         )
+        if fromPodium { connectedPodiumIds.insert(player.id) }
         players.append(player)
         if selectingPlayerId == nil {
             selectingPlayerId = player.id
@@ -376,14 +440,18 @@ public final class GameEngine: ObservableObject {
     }
 
     public func markPlayerDisconnected(_ playerId: String) {
+        connectedPodiumIds.remove(playerId)
         if let idx = players.firstIndex(where: { $0.id == playerId }) {
             players[idx].isConnected = false
+            readyPlayers.remove(playerId)
             broadcast()
         }
     }
 
     public func removePlayer(_ playerId: String) {
+        connectedPodiumIds.remove(playerId)
         players.removeAll { $0.id == playerId }
+        readyPlayers.remove(playerId)
         if selectingPlayerId == playerId {
             selectingPlayerId = players.first?.id
         }
@@ -569,6 +637,7 @@ public final class GameEngine: ObservableObject {
     // MARK: - Game Lifecycle
 
     public func selectBoard(_ board: GameBoard) {
+        if selectedBoard.id != board.id { clearReadyVotes() }
         selectedBoard = board
         if phase == .lobby || phase == .gameOver {
             activeSingleCategories = resetUsage(board.singleRound)
@@ -631,7 +700,7 @@ public final class GameEngine: ObservableObject {
         let categories = selectedBoard.singleRound
         let currentPlayers = players
         let playerNames = currentPlayers.map(\.name)
-        let contestantBeats = Player.buildContestantIntroSequence(players: currentPlayers)
+        let contestantBeats = Player.buildContestantIntroSequence(players: currentPlayers, includeWithoutBio: phoneGroupPlay)
         let modelKey = localModelWarmKey(for: llmCfg)
 
         lobbyWarmUpTask?.cancel()
@@ -683,7 +752,148 @@ public final class GameEngine: ObservableObject {
         log("Rotated Host Remote QR token.")
     }
 
+    public func enableGroupStart(games: Int = 1, boardIDs: [String] = [], seriesTitle: String? = nil) {
+        guard phase == .lobby else { return }
+        if !phoneGroupPlay || games != groupStartGames || boardIDs != groupStartQueue {
+            clearReadyVotes()
+        }
+        phoneGroupPlay = true
+        groupStartGames = max(1, games)
+        groupStartQueue = boardIDs
+        groupStartSeriesTitle = seriesTitle
+        broadcast()
+    }
+
+    public func disableGroupStart() {
+        guard phase == .lobby else { return }
+        phoneGroupPlay = false
+        clearReadyVotes()
+        broadcast()
+    }
+
+    private func clearReadyVotes() {
+        readyRoomID = UUID()
+        readyPlayers.removeAll()
+        readyRoster.removeAll()
+        groupStartTask?.cancel()
+        groupStartTask = nil
+        readyRoom = nil
+    }
+
+    public func setGroupReady(playerId: String, roomID: UUID, ready: Bool) {
+        guard readyRoom?.id == roomID, let p = player(id: playerId), !p.isAI,
+              p.isConnected, !leavingSeries.contains(playerId) else { return }
+        if ready { readyPlayers.insert(playerId) }
+        else { readyPlayers.remove(playerId) }
+        broadcast()
+    }
+
+    public func leaveGroupSeries(playerId: String, roomID: UUID) {
+        guard phase == .gameOver, readyRoom?.id == roomID,
+              let p = player(id: playerId), !p.isAI, p.isConnected else { return }
+        leavingSeries.insert(playerId)
+        readyPlayers.remove(playerId)
+        groupStartTask?.cancel()
+        groupStartTask = nil
+        readyRoom = nil
+        broadcast()
+    }
+
+    private func refreshGroupStart() {
+        let isNextGame = phase == .gameOver && tournament?.isComplete == false && !hasSubmittedRulingReviews
+        guard phoneGroupPlay, phase == .lobby || isNextGame else {
+            if readyRoom != nil { clearReadyVotes() }
+            return
+        }
+        let humans = players.filter { !$0.isAI && $0.isConnected && !leavingSeries.contains($0.id) }
+        let roster = Set(humans.map(\.id))
+        let activeReady = humans.filter { readyPlayers.contains($0.id) }.map(\.id)
+        let canStart = !humans.isEmpty && activeReady.count == humans.count
+        var deadline = readyRoom?.countdownEndsAt
+        if roster != readyRoster {
+            readyRoster = roster
+            deadline = nil
+            groupStartTask?.cancel()
+            groupStartTask = nil
+        }
+        if canStart, groupStartTask == nil {
+            let startTime = Self.nowEpochMs() + 5000
+            deadline = startTime
+            let boardID = selectedBoard.id
+            let roomID = readyRoomID
+            groupStartTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(5))
+                guard !Task.isCancelled, let self, self.readyRoom?.id == roomID,
+                      self.readyRoom?.countdownEndsAt == startTime,
+                      self.selectedBoard.id == boardID, self.readyRoster == roster,
+                      self.readyRoom?.readyPlayerIds.count == roster.count,
+                      self.phase == (isNextGame ? .gameOver : .lobby) else { return }
+                if isNextGame {
+                    self.startNextTournamentGame()
+                } else {
+                    self.players.removeAll { !$0.isConnected && !$0.isAI }
+                    self.startGame(tournamentGames: self.groupStartGames, queuedBoardIds: self.groupStartQueue,
+                                   seriesTitle: self.groupStartSeriesTitle)
+                }
+            }
+        } else if !canStart {
+            deadline = nil
+            groupStartTask?.cancel()
+            groupStartTask = nil
+        }
+        let room = PlayerReadyRoom(id: readyRoomID, humanPlayerCount: humans.count, readyPlayerIds: activeReady,
+                                   leavingPlayerIds: leavingSeries.sorted(), countdownEndsAt: deadline)
+        if readyRoom != room { readyRoom = room }
+    }
+
+    public func passGroupPick(playerId: String, token: UUID) {
+        guard token == boardPickToken else { return }
+        passGroupPick(playerId: playerId)
+    }
+
+    private func passGroupPick(playerId: String) {
+        guard phoneGroupPlay, phase == .board, !isPaused, selectingPlayerId == playerId,
+              let index = players.firstIndex(where: { $0.id == playerId }) else { return }
+        let seats = players[(index + 1)...] + players[..<index]
+        guard let next = seats.first(where: { $0.isConnected || $0.isAI }) else { return }
+        boardPickToken = UUID()
+        selectingPlayerId = next.id
+        hostBannerText = "\(next.name) has the next pick."
+        broadcast()
+        scheduleAIBoardSelectionIfNeeded()
+    }
+
+    private func refreshGroupActivity() {
+        let candidate: (String, Int)?
+        if phoneGroupPlay, !isPaused, phase == .board, let picker = player(id: selectingPlayerId), !picker.isAI,
+           players.contains(where: { $0.id != picker.id && ($0.isAI || $0.isConnected) }) {
+            let used = currentCategories.flatMap(\.clues).count(where: \.isUsed)
+            candidate = ("pick-\(round)-\(used)-\(picker.id)-\(picker.isConnected)", picker.isConnected ? 45 : 12)
+        } else if phoneGroupPlay, !isPaused, phase == .dailyDoubleWager,
+                  let clue = activeClue, let p = player(id: clue.dailyDoublePlayerId), !p.isConnected, !p.isAI {
+            candidate = ("wager-\(clue.clue.id)-\(p.id)", 20)
+        } else {
+            candidate = nil
+        }
+        guard candidate?.0 != groupActivityKey else { return }
+        groupActivityTask?.cancel()
+        groupActivityKey = candidate?.0
+        guard let (key, delay) = candidate else { return }
+        groupActivityTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self, self.groupActivityKey == key else { return }
+            if self.phase == .board, let id = self.selectingPlayerId {
+                self.passGroupPick(playerId: id)
+            } else if self.phase == .dailyDoubleWager {
+                self.hostReturnToBoard()
+            }
+        }
+    }
+
     public func resetToLobby(keepPlayers: Bool = true) {
+        clearRulingReview()
+        leavingSeries.removeAll()
+        clearReadyVotes()
         cancelTimersAndSpeech()
         cancelAIThoughtTasks()
         clearPauseState()
@@ -781,8 +991,11 @@ public final class GameEngine: ObservableObject {
     /// Launches the next game in an active multi-game Champion of Champions tournament,
     /// preserving all players and cumulative scores while resetting per-game scores to $0.
     public func startNextTournamentGame(board nextBoard: GameBoard? = nil) {
-        guard var t = tournament, !t.isComplete, t.currentGameNumber < t.totalGames else { return }
-        guard !players.isEmpty else { return }
+        guard !hasSubmittedRulingReviews, var t = tournament, !t.isComplete, t.currentGameNumber < t.totalGames else { return }
+        guard players.contains(where: { !leavingSeries.contains($0.id) }) else { return }
+        clearRulingReview()
+        players.removeAll { leavingSeries.contains($0.id) }
+        leavingSeries.removeAll()
 
         if let nextBoard {
             selectedBoard = nextBoard
@@ -861,7 +1074,7 @@ public final class GameEngine: ObservableObject {
         let llmCfg = currentLLMConfig()
         let ttsCfg = currentTTSConfig()
         let boardTitle = selectedBoard.title
-        let contestantBeats = (targetRound == .single) ? Player.buildContestantIntroSequence(players: players) : []
+        let contestantBeats = (targetRound == .single) ? Player.buildContestantIntroSequence(players: players, includeWithoutBio: phoneGroupPlay) : []
 
         let modelKey = localModelWarmKey(for: llmCfg)
         let needsModelWarmUp = (targetRound == .single && modelKey != nil && warmedLocalModelKey != modelKey)
@@ -1025,7 +1238,7 @@ public final class GameEngine: ObservableObject {
         pregeneratedIntro: String?,
         playerNames: [String]
     ) {
-        let contestantBeats = (targetRound == .single) ? Player.buildContestantIntroSequence(players: players) : []
+        let contestantBeats = (targetRound == .single) ? Player.buildContestantIntroSequence(players: players, includeWithoutBio: phoneGroupPlay) : []
         let doubleIntroBanner: String = {
             if let customDouble = selectedBoard.dialogueHelpers?.doubleRoundIntro, !customDouble.isEmpty {
                 let rendered = DialogueTemplateRenderer.render(customDouble, variables: ["selector": selectorName, "player": selectorName])
@@ -1074,7 +1287,7 @@ public final class GameEngine: ObservableObject {
                     self.introSpotlightPlayerId = beat.playerId
                     self.hostBannerText = beat.line
                     self.broadcast()
-                    await self.speakHost(beat.line)
+                    await self.playIntroBeat(beat.line, minimumMilliseconds: beat.playerId == nil ? 1250 : 1800)
                     guard !Task.isCancelled, self.phase == .roundIntro else { return }
                     try? await Task.sleep(for: .milliseconds(beat.playerId == nil ? 120 : 220))
                 }
@@ -1102,14 +1315,14 @@ public final class GameEngine: ObservableObject {
             guard !Task.isCancelled, self.phase == .roundIntro else { return }
             self.hostBannerText = introLine
             self.broadcast()
-            await self.speakHost(introLine)
+            await self.playIntroBeat(introLine, minimumMilliseconds: 1400)
             guard !Task.isCancelled, self.phase == .roundIntro else { return }
 
             for (idx, cat) in categories.enumerated() {
                 self.roundIntroCategoryIndex = idx
                 self.hostBannerText = cat.spokenIntroduction
                 self.broadcast()
-                await self.speakHost(cat.spokenIntroduction)
+                await self.playIntroBeat(cat.spokenIntroduction, minimumMilliseconds: 1400)
                 if Task.isCancelled || self.phase != .roundIntro { return }
                 try? await Task.sleep(for: .milliseconds(120))
             }
@@ -1169,6 +1382,12 @@ public final class GameEngine: ObservableObject {
         }
 
         prePauseBannerText = hostBannerText
+        for (id, review) in pendingRulings {
+            guard let deadline = review.deadline else { continue }
+            pendingRulings[id]?.remaining = max(0, deadline - now)
+            pendingRulings[id]?.deadline = nil
+            rulingTimers[id]?.cancel()
+        }
         cancelTimersAndSpeech()
         sfx.stopThinkingMusic()
         if var ctx = activeClue, ctx.isPlayingClueAudio {
@@ -1195,6 +1414,12 @@ public final class GameEngine: ObservableObject {
 
         hostBannerText = restoredBanner
         log("Game resumed.")
+        for (id, review) in pendingRulings {
+            if let remaining = review.remaining {
+                pendingRulings[id]?.remaining = nil
+                armRulingTimer(id: id, ms: remaining)
+            }
+        }
 
         switch phase {
         case .roundIntro:
@@ -1209,7 +1434,7 @@ public final class GameEngine: ObservableObject {
                     self.roundIntroCategoryIndex = idx
                     self.hostBannerText = cat.spokenIntroduction
                     self.broadcast()
-                    await self.speakHost(cat.spokenIntroduction)
+                    await self.playIntroBeat(cat.spokenIntroduction, minimumMilliseconds: 1400)
                     if Task.isCancelled || self.phase != .roundIntro || self.isPaused { return }
                     try? await Task.sleep(for: .milliseconds(120))
                 }
@@ -1296,6 +1521,8 @@ public final class GameEngine: ObservableObject {
         case .finalCategoryWager:
             broadcast()
             scheduleAIFinalWagersIfNeeded()
+            armGroupFinalWagerTimer(after: pausedWagerMs)
+            pausedWagerMs = nil
 
         case .finalReveal, .judging, .lobby, .gameOver:
             broadcast()
@@ -1372,7 +1599,8 @@ public final class GameEngine: ObservableObject {
             tournament: tournament,
             streakByPlayerId: streakByPlayerId,
             narrativeTracker: narrativeTracker,
-            hostToken: hostToken
+            hostToken: hostToken,
+            phoneGroupPlay: phoneGroupPlay
         )
     }
 
@@ -1472,6 +1700,7 @@ public final class GameEngine: ObservableObject {
     }
 
     private func restoreSession(_ saved: SavedGameSession, label: String) {
+        clearRulingReview()
         cancelTimersAndSpeech()
         cancelAIThoughtTasks()
         clearPauseState()
@@ -1483,6 +1712,9 @@ public final class GameEngine: ObservableObject {
         let alreadyConnectedNames = Set(players.filter(\.isConnected).map { $0.name.lowercased() })
 
         resumableSession = nil
+        leavingSeries.removeAll()
+        clearReadyVotes()
+        phoneGroupPlay = saved.phoneGroupPlay == true
         selectedBoard = saved.board
         round = saved.round
         activeSingleCategories = saved.activeSingleCategories
@@ -1515,6 +1747,8 @@ public final class GameEngine: ObservableObject {
             log("Loaded saved Final Peril wager phase: \(label)")
             broadcast()
             scheduleAIFinalWagersIfNeeded()
+            armGroupFinalWagerTimer(after: pausedWagerMs)
+            pausedWagerMs = nil
 
         case .finalClueAnswering:
             phase = .finalClueAnswering
@@ -1566,6 +1800,7 @@ public final class GameEngine: ObservableObject {
     }
 
     private func enterBoardPhase(announceSelector: Bool) {
+        boardPickToken = UUID()
         introSpotlightPlayerId = nil
         if let completed = activeClue {
             lastCompletedClue = completed
@@ -1717,7 +1952,7 @@ public final class GameEngine: ObservableObject {
         mode: String?
     ) {
         // Coalesce so rapid chunks never pile up
-        guard livePreviewSTTTask == nil else { return }
+        guard !isPaused, livePreviewSTTTask == nil else { return }
 
         let hints: [String]
         switch phase {
@@ -1735,6 +1970,9 @@ public final class GameEngine: ObservableObject {
         }
 
         let expectedPhase = phase
+        let expectedClueId = activeClue?.clue.id
+        let expectedVoiceRetry = voiceRetryNonce
+        let expectedPickToken = boardPickToken
         livePreviewSTTTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.livePreviewSTTTask = nil }
@@ -1742,20 +1980,21 @@ public final class GameEngine: ObservableObject {
                 audioData: audioData,
                 mimeType: mimeType ?? "audio/wav",
                 hintPhrases: hints
-            ), !Task.isCancelled, self.phase == expectedPhase {
+            ), !Task.isCancelled, !self.isPaused, self.phase == expectedPhase,
+               self.activeClue?.clue.id == expectedClueId, self.voiceRetryNonce == expectedVoiceRetry,
+               self.boardPickToken == expectedPickToken {
                 self.handleLiveTranscript(playerId: playerId, text: text, mode: mode)
             }
         }
     }
 
     public func handleLiveTranscript(playerId: String, text: String, mode: String?) {
+        guard !isPaused else { return }
         let collapsed = text
             .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !collapsed.isEmpty else { return }
         let clean = collapsed.count > 160 ? String(collapsed.prefix(160)) + "…" : collapsed
-        let pName = player(id: playerId)?.name ?? "Contestant"
-
         switch phase {
         case .playerAnswering:
             guard var ctx = activeClue, ctx.activeBuzzerPlayerId == playerId else { return }
@@ -1766,21 +2005,40 @@ public final class GameEngine: ObservableObject {
 
         case .board:
             guard selectingPlayerId == playerId else { return }
-            let banner = "🎙️ \(pName): \"\(clean)\""
-            guard hostBannerText != banner else { return }
-            hostBannerText = banner
-            broadcast()
+            setPrivateCommandCaption(playerId: playerId, text: clean)
 
         case .dailyDoubleIntro, .dailyDoubleWager:
             guard activeClue?.dailyDoublePlayerId == playerId else { return }
-            let banner = "🎙️ \(pName): \"\(clean)\""
-            guard hostBannerText != banner else { return }
-            hostBannerText = banner
-            broadcast()
+            setPrivateCommandCaption(playerId: playerId, text: clean)
 
         default:
             break
         }
+    }
+
+    private func setPrivateCommandCaption(playerId: String, text: String) {
+        guard privateCommandCaption?.playerId != playerId || privateCommandCaption?.text != text else { return }
+        privateCommandCaption = (playerId, text)
+        onBroadcastState?(makePublicSnapshot(), nil, nil)
+    }
+
+    public func applyPrivateCaptions(to snapshot: inout PublicGameSnapshot, for playerId: String) {
+        if phase == .playerAnswering && playerId == activeClue?.activeBuzzerPlayerId {
+            snapshot.activeClue?.liveTranscript = activeClue?.liveTranscript
+        } else if let caption = privateCommandCaption, caption.playerId == playerId,
+                  (phase == .board && selectingPlayerId == playerId)
+                    || ((phase == .dailyDoubleIntro || phase == .dailyDoubleWager) && activeClue?.dailyDoublePlayerId == playerId) {
+            snapshot.privateVoiceTranscript = caption.text
+        }
+    }
+
+    public func noteMicActivity(playerId: String) {
+        guard phase == .playerAnswering, !isPaused, let clue = activeClue, clue.micReady,
+              clue.activeBuzzerPlayerId == playerId else { return }
+        let now = Self.nowEpochMs()
+        guard (micActivityUntilEpochMs ?? 0) <= now + 550 else { return }
+        micActivityUntilEpochMs = now + 800
+        onBroadcastState?(makePublicSnapshot(), nil, nil)
     }
 
     // MARK: - Board Clue Selection (Tap OR Voice!)
@@ -2157,6 +2415,7 @@ public final class GameEngine: ObservableObject {
 
     private func beginReadingActiveClue(prefixAnnouncement: String? = nil) {
         guard let ctx = activeClue else { return }
+        questionBank?.recordPlayed(ClueFact(ctx.clue))
         cancelTimersAndSpeech()
         phase = .clueReading
         buzzerLockoutUntilEpochMs = [:]
@@ -2305,6 +2564,7 @@ public final class GameEngine: ObservableObject {
                 boardHasDialogueHelpers: boardHelpers != nil,
                 judgeOnlyMode: judgeOnly,
                 rotationSeed: rotSeed,
+                recentHostResponses: self.narrativeTracker.recentHostResponses,
                 llmConfig: llmCfg
             )
             guard !Task.isCancelled, self.phase == .buzzersOpen else { return }
@@ -2472,9 +2732,12 @@ public final class GameEngine: ObservableObject {
         let playerObj = player(id: playerId)
         let playerName = playerObj?.name ?? "Contestant"
         let alreadyWarned = playerObj?.usedSingleRoundPhrasingWarning ?? false
-        let liveFallback = (liveTranscriptFallback ?? ctx.liveTranscript ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !liveFallback.isEmpty, var updated = activeClue, (updated.liveTranscript ?? "").isEmpty {
-            updated.liveTranscript = liveFallback
+        let typedText = textAnswer?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let liveFallback = (liveTranscriptFallback ?? (audioData?.isEmpty == false ? ctx.liveTranscript : nil) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if var updated = activeClue {
+            let submitted = typedText.isEmpty ? liveFallback : typedText
+            updated.liveTranscript = submitted.isEmpty ? nil : submitted
             activeClue = updated
         }
         hostBannerText = "Judging \(playerName)'s response..."
@@ -2489,7 +2752,6 @@ public final class GameEngine: ObservableObject {
         let currentRound = round
         let strictness = settings.questionStrictness
         let hints = [ctx.categoryTitle, ctx.clue.answer] + ctx.clue.acceptableAnswers + ["What is", "Who is", "Where is"]
-        let typedText = textAnswer?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let isServerTimeout = (audioData == nil && typedText.isEmpty)
         let nowMs = Self.nowEpochMs()
         let remainingMsBeforeDeadline: Int64? = ctx.answerDeadlineEpochMs.map { $0 - nowMs }
@@ -2555,7 +2817,7 @@ public final class GameEngine: ObservableObject {
                         self.activeClue = updated
                         self.broadcast()
                     }
-                    await self.applyJudgeResult(directResult, forPlayerId: playerId)
+                    await self.applyJudgeResult(directResult, forPlayerId: playerId, spoken: true)
                     return
                 }
             }
@@ -2629,7 +2891,8 @@ public final class GameEngine: ObservableObject {
                 )
                 return
             }
-            await self.applyJudgeResult(result, forPlayerId: playerId)
+            let attemptedSpeech = typedText.isEmpty && (!isServerTimeout || priorCutoffRetries > 0)
+            await self.applyJudgeResult(result, forPlayerId: playerId, spoken: attemptedSpeech)
         }
     }
 
@@ -2644,8 +2907,6 @@ public final class GameEngine: ObservableObject {
         let currentScore = player(id: playerId)?.score ?? 0
         let projectedScore = currentScore + ctx.effectiveWager
         let exitsNegatives = currentScore < 0 && projectedScore >= 0
-        let topOtherScore = players.filter { $0.id != playerId }.map(\.score).max() ?? Int.min
-        let takesLead = players.count > 1 && currentScore <= topOtherScore && projectedScore > topOtherScore
         let streak = streakByPlayerId[playerId, default: 0]
         let completesCat = currentCategories.indices.contains(ctx.categoryIndex)
             && currentCategories[ctx.categoryIndex].clues.allSatisfy(\.isUsed)
@@ -2663,7 +2924,7 @@ public final class GameEngine: ObservableObject {
             canRebound: canRebound,
             allowBeMoreSpecific: allowSpecific,
             allowCutoffRetry: allowCutoffRetry,
-            takesLeadIfCorrect: takesLead,
+            takesLeadIfCorrect: takesLead(playerId: playerId, gaining: ctx.effectiveWager),
             exitsNegativesIfCorrect: exitsNegatives,
             projectedScoreIfCorrect: projectedScore,
             currentStreak: streak,
@@ -2678,8 +2939,16 @@ public final class GameEngine: ObservableObject {
             narrativeMotif: narrative.primaryMotif,
             boardDialogueHelpers: selectedBoard.dialogueHelpers,
             boardHasDialogueHelpers: selectedBoard.dialogueHelpers != nil,
-            rotationSeed: narrativeTracker.totalOutcomesRecorded + ctx.categoryIndex * 5 + ctx.clueIndex
+            rotationSeed: narrativeTracker.totalOutcomesRecorded,
+            leadRotationSeed: narrativeTracker.leadAnnouncementCount,
+            recentHostResponses: narrativeTracker.recentHostResponses
         )
+    }
+
+    private func takesLead(playerId: String, gaining amount: Int) -> Bool {
+        guard let score = player(id: playerId)?.score,
+              let bestOpponent = players.filter({ $0.id != playerId }).map(\.score).max() else { return false }
+        return score <= bestOpponent && score + amount > bestOpponent
     }
 
     /// Automatically turns the contestant's microphone back on without docking points when
@@ -2734,13 +3003,203 @@ public final class GameEngine: ObservableObject {
         armAnswerTimer(clueId: liveCtx.clue.id, playerId: playerId, durationMs: rescueSecs * 1000, graceMs: 500)
     }
 
-    private func applyJudgeResult(_ result: JudgeResult, forPlayerId playerId: String) async {
+    private func isClueStillOpen(for review: PendingRuling) -> Bool {
+        guard let clueId = review.clueId else { return false }
+        guard activeClue?.clue.id == clueId else { return false }
+        switch phase {
+        case .clueReading, .buzzersOpen, .playerAnswering, .judging, .reboundPause: return true
+        default: return false
+        }
+    }
+
+    public func rulingReviews(playerId: String? = nil, host: Bool = false) -> [PublicRulingChallenge] {
+        pendingRulings.values.sorted { $0.createdAt < $1.createdAt }.compactMap { review in
+            let isAuthor = playerId == review.playerId
+            let isVoter = playerId.map(review.voters.contains) ?? false
+            let submitted = review.stage == .voting
+            guard isAuthor || (submitted && (host || (isVoter && !review.requiresHost))) else { return nil }
+            let waitingForClue = isClueStillOpen(for: review)
+            let seesEvidence = isAuthor || !waitingForClue
+            return PublicRulingChallenge(
+                id: review.id, playerId: review.playerId, prompt: review.prompt, category: review.category,
+                stage: review.stage.rawValue, deadline: review.deadline,
+                approvalCount: review.votes.values.filter { $0 }.count,
+                voterCount: review.voters.count, canVote: submitted && isVoter && !review.requiresHost && !waitingForClue,
+                hasVoted: playerId.flatMap { review.votes[$0] } != nil,
+                canEdit: isAuthor && review.canEdit, requiresHost: review.requiresHost, waitingForClue: waitingForClue,
+                heard: seesEvidence ? review.result.transcript : nil,
+                correction: seesEvidence ? review.correction : nil
+            )
+        }
+    }
+
+    private func offerRulingReview(result: JudgeResult, playerId: String, clueId: String?,
+                                   prompt: String, category: String, stake: Int,
+                                   canEdit: Bool, officialAnswerIsPublic: Bool = false) {
+        guard connectedPodiumIds.contains(playerId), let p = player(id: playerId), p.isConnected, !p.isAI,
+              canEdit || !result.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let review = PendingRuling(playerId: playerId, clueId: clueId, prompt: prompt, category: category,
+                                   round: round, stake: stake, result: result, canEdit: canEdit,
+                                   officialAnswerIsPublic: officialAnswerIsPublic)
+        pendingRulings[review.id] = review
+        armRulingTimer(id: review.id, ms: settings.extendedRulingReview ? 45_000 : 25_000)
+    }
+
+    private func armRulingTimer(id: UUID, ms: Int64) {
+        rulingTimers[id]?.cancel()
+        pendingRulings[id]?.deadline = Self.nowEpochMs() + ms
+        rulingTimers[id] = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(ms))
+            guard !Task.isCancelled else { return }
+            self?.resolveRulingReview(id: id, accept: false)
+        }
+    }
+
+    public func beginRulingChallenge(id: UUID, playerId: String) {
+        guard !isPaused, var review = pendingRulings[id], review.playerId == playerId,
+              review.stage == .offered, review.deadline.map({ $0 > Self.nowEpochMs() }) == true else { return }
+        review.voters = Set(players.filter {
+            !$0.isAI && $0.isConnected && $0.id != playerId && connectedPodiumIds.contains($0.id)
+        }.map(\.id))
+        review.stage = .editing
+        pendingRulings[id] = review
+        armRulingTimer(id: id, ms: settings.extendedRulingReview ? 70_000 : 45_000)
+        broadcast()
+    }
+
+    public func submitRulingChallenge(id: UUID, playerId: String, wording: String?) {
+        guard !isPaused, var review = pendingRulings[id], review.playerId == playerId,
+              review.stage == .editing, review.deadline.map({ $0 > Self.nowEpochMs() }) == true else { return }
+        let clean = String((wording ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(240))
+        guard !clean.isEmpty || !review.result.transcript.isEmpty else { return }
+        if review.canEdit, !clean.isEmpty, clean != review.result.transcript { review.correction = clean }
+        review.stage = .voting
+        review.voteClockStartsAfterClue = isClueStillOpen(for: review)
+        pendingRulings[id] = review
+        if review.voteClockStartsAfterClue {
+            rulingTimers.removeValue(forKey: id)?.cancel()
+            pendingRulings[id]?.deadline = nil
+        } else {
+            armRulingTimer(id: id, ms: settings.extendedRulingReview ? 70_000 : 45_000)
+        }
+        if phase == .gameOver {
+            hostBannerText = "Scores are provisional while a ruling is under review."
+        }
+        broadcast()
+    }
+
+    public func voteOnRulingChallenge(id: UUID, playerId: String, approve: Bool) {
+        guard !isPaused, var review = pendingRulings[id],
+              review.stage == .voting, !review.requiresHost, !isClueStillOpen(for: review), review.voters.contains(playerId),
+              review.deadline.map({ $0 > Self.nowEpochMs() }) == true,
+              player(id: playerId)?.isConnected == true, review.votes[playerId] == nil else { return }
+        review.votes[playerId] = approve
+        pendingRulings[id] = review
+        if review.voters.allSatisfy({ review.votes[$0] == true }) {
+            resolveRulingReview(id: id, accept: true)
+        } else {
+            broadcast()
+        }
+    }
+
+    public func withdrawRulingChallenge(id: UUID, playerId: String) {
+        guard !isPaused, pendingRulings[id]?.playerId == playerId else { return }
+        resolveRulingReview(id: id, accept: false)
+    }
+
+    public func decideRulingChallenge(id: UUID, accept: Bool) {
+        guard !isPaused, let review = pendingRulings[id], review.stage == .voting,
+              review.voteClockStartsAfterClue || review.deadline.map({ $0 > Self.nowEpochMs() }) == true else { return }
+        resolveRulingReview(id: id, accept: accept)
+    }
+
+    private func clearRulingReview() {
+        for timer in rulingTimers.values { timer.cancel() }
+        rulingTimers.removeAll()
+        pendingRulings.removeAll()
+    }
+
+    private func cancelReviewOfAnswer(clueId: String, playerId: String) {
+        for review in pendingRulings.values where review.clueId == clueId && review.playerId == playerId {
+            removeRulingReview(id: review.id)
+        }
+    }
+
+    private func removeRulingReview(id: UUID) {
+        rulingTimers.removeValue(forKey: id)?.cancel()
+        pendingRulings.removeValue(forKey: id)
+    }
+
+    private func resolveRulingReview(id: UUID, accept: Bool) {
+        guard let review = pendingRulings[id] else { return }
+        removeRulingReview(id: id)
+        if accept, let index = players.firstIndex(where: { $0.id == review.playerId }) {
+            creditReviewedAnswer(review, playerIndex: index)
+        }
+        if phase == .gameOver && review.stage == .voting && !hasSubmittedRulingReviews {
+            announceGameResultIfReady()
+        } else {
+            broadcast()
+        }
+    }
+
+    private func creditReviewedAnswer(_ review: PendingRuling, playerIndex index: Int) {
+        let name = players[index].name
+        var result = review.result
+        result.verdict = .correct
+        result.hostResponse = "Ruling overturned. We’re crediting \(name)’s response."
+        result.reasoning = "Approved after ruling review."
+        result.transcript = review.correction ?? review.result.transcript
+
+        if let clueId = review.clueId {
+            players[index].score += 2 * review.stake
+            players[index].stats.incorrectCount = max(0, players[index].stats.incorrectCount - 1)
+            players[index].stats.correctCount += 1
+            narrativeTracker.correctRecordedMiss(playerId: review.playerId, round: review.round, categoryTitle: review.category)
+            if var clue = activeClue, clue.clue.id == clueId {
+                updateReviewedClue(&clue, playerId: review.playerId, stake: review.stake, result: result)
+                activeClue = clue
+            }
+            if var clue = lastCompletedClue, clue.clue.id == clueId {
+                updateReviewedClue(&clue, playerId: review.playerId, stake: review.stake, result: result)
+                lastCompletedClue = clue
+            }
+        } else if var fc = finalContext, var sub = fc.submissions[review.playerId],
+                  sub.judgeResult?.verdict != .correct {
+            if sub.isWagerRevealed { players[index].score += 2 * review.stake }
+            sub.judgeResult = result
+            sub.responseText = result.transcript
+            fc.isAnswerRevealed = true
+            fc.submissions[review.playerId] = sub
+            finalContext = fc
+        }
+
+        if var t = tournament, t.hasRecordedCurrentGame,
+           var scores = t.gameScoresByPlayerId[review.playerId], !scores.isEmpty {
+            scores[scores.count - 1] = players[index].score
+            t.gameScoresByPlayerId[review.playerId] = scores
+            tournament = t
+        }
+        log(result.hostResponse)
+    }
+
+    private func updateReviewedClue(_ clue: inout ActiveClueContext, playerId: String, stake: Int, result: JudgeResult) {
+        clue.setAwardedDelta(stake, for: playerId)
+        if clue.lastAnsweredPlayerId == playerId {
+            clue.lastJudgeResult = result
+            clue.lastAwardedDelta = stake
+        }
+    }
+
+    private func applyJudgeResult(_ result: JudgeResult, forPlayerId playerId: String,
+                                  spoken: Bool = false) async {
         guard var ctx = activeClue else { return }
         let pName = player(id: playerId)?.name ?? "Player"
 
         // Authentic Jeopardy "Be more specific!" follow-up — gives the player 4 seconds to clarify without docking points!
         if result.verdict == .needsMoreSpecific && !ctx.promptedSpecificityPlayerIds.contains(playerId) {
             ctx.promptedSpecificityPlayerIds.append(playerId)
+            narrativeTracker.rememberHostResponse(result.hostResponse)
             ctx.lastJudgeResult = result
             activeClue = ctx
             phase = .reboundPause
@@ -2755,7 +3214,11 @@ public final class GameEngine: ObservableObject {
         }
 
         let isCorrect = (result.verdict == .correct || result.verdict == .phrasingWarning)
+        narrativeTracker.rememberHostResponse(result.hostResponse)
         let delta = isCorrect ? ctx.effectiveWager : -ctx.effectiveWager
+        if isCorrect && takesLead(playerId: playerId, gaining: delta) {
+            narrativeTracker.recordLeadAnnouncement()
+        }
 
         if let idx = players.firstIndex(where: { $0.id == playerId }) {
             players[idx].score += delta
@@ -2788,6 +3251,10 @@ public final class GameEngine: ObservableObject {
             ctx.attemptedPlayerIds.append(playerId)
         }
         activeClue = ctx
+        if !isCorrect {
+            offerRulingReview(result: result, playerId: playerId, clueId: ctx.clue.id, prompt: ctx.clue.prompt,
+                              category: ctx.categoryTitle, stake: ctx.effectiveWager, canEdit: spoken)
+        }
 
         log("\(pName) said \"\(result.transcript)\" -> \(result.verdict.rawValue.uppercased()) (\(delta >= 0 ? "+" : "")$\(delta)). \(result.reasoning)")
 
@@ -2888,9 +3355,11 @@ public final class GameEngine: ObservableObject {
                 boardHasDialogueHelpers: boardHelpers != nil,
                 judgeOnlyMode: judgeOnly,
                 rotationSeed: rotSeed,
+                recentHostResponses: self.narrativeTracker.recentHostResponses,
                 llmConfig: llmCfg
             )
             guard !Task.isCancelled, self.phase == .clueResult else { return }
+            self.narrativeTracker.rememberHostResponse(revealText)
             self.hostBannerText = revealText
             self.broadcast()
             await self.speakHost(revealText)
@@ -2919,6 +3388,7 @@ public final class GameEngine: ObservableObject {
 
         cancelTimersAndSpeech()
 
+        cancelReviewOfAnswer(clueId: ctx.clue.id, playerId: targetId)
         // Reverse any score & stat change if this player was already judged on this clue
         if let prevDelta = ctx.awardedDelta(for: targetId),
            let idx = players.firstIndex(where: { $0.id == targetId }) {
@@ -2955,6 +3425,7 @@ public final class GameEngine: ObservableObject {
             ?? (players.count == 1 ? players.first?.id : nil)
         guard let targetPlayerId = resolvedPlayerId,
               let idx = players.firstIndex(where: { $0.id == targetPlayerId }) else { return }
+        cancelReviewOfAnswer(clueId: ctx.clue.id, playerId: targetPlayerId)
         if restoringFromBoard {
             lastCompletedClue = nil
         }
@@ -3057,6 +3528,7 @@ public final class GameEngine: ObservableObject {
 
     public func hostGiveBoardControl(toPlayerId playerId: String) {
         guard let p = player(id: playerId) else { return }
+        boardPickToken = UUID()
         selectingPlayerId = playerId
         log("Host gave board control to \(p.name).")
         if phase == .board {
@@ -3153,7 +3625,22 @@ public final class GameEngine: ObservableObject {
             // Wait until the host finishes announcing the category before AI contestants lock wagers
             // (prevents all-AI matches from cutting off the category announcement mid-sentence!).
             self.scheduleAIFinalWagersIfNeeded()
+            self.armGroupFinalWagerTimer()
         }
+    }
+
+    private func armGroupFinalWagerTimer(after remaining: Int64? = nil) {
+        guard phoneGroupPlay, phase == .finalCategoryWager, !isPaused,
+              settings.groupFinalWagerSeconds > 0 else { return }
+        let ms = remaining ?? Int64(settings.groupFinalWagerSeconds * 1000)
+        finalWagerTask?.cancel()
+        finalWagerEndsAt = Self.nowEpochMs() + ms
+        finalWagerTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(ms))
+            guard !Task.isCancelled, let self, !self.isPaused else { return }
+            self.startFinalPerilClue()
+        }
+        broadcast()
     }
 
     public func submitFinalWager(playerId: String, wager: Int) {
@@ -3177,6 +3664,9 @@ public final class GameEngine: ObservableObject {
 
     public func startFinalPerilClue() {
         guard phase == .finalCategoryWager, var fc = finalContext else { return }
+        questionBank?.recordPlayed(ClueFact(selectedBoard.finalClue))
+        finalWagerTask?.cancel()
+        finalWagerEndsAt = nil
         cancelTimersAndSpeech()
 
         // Default any missing wagers to 0
@@ -3234,9 +3724,13 @@ public final class GameEngine: ObservableObject {
                 )) ?? ""
             }
 
-            guard var latestFC = self.finalContext else { return }
+            guard self.phase == .finalClueAnswering, var latestFC = self.finalContext,
+                  latestFC.eligiblePlayerIds.contains(playerId) else { return }
             var sub = latestFC.submissions[playerId] ?? FinalSubmission(playerId: playerId)
+            guard sub.responseText == nil else { return }
             sub.responseText = answerText
+            sub.wasSpoken = (textAnswer?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                && audioData?.isEmpty == false
             latestFC.submissions[playerId] = sub
             self.finalContext = latestFC
             self.broadcast()
@@ -3496,6 +3990,13 @@ public final class GameEngine: ObservableObject {
 
         let pName = player(id: pid)?.name ?? "Player"
         let wrote = sub.responseText?.isEmpty == false ? sub.responseText! : "nothing"
+        if !isCorrect, let result = sub.judgeResult, sub.responseText?.isEmpty == false {
+            var lockedResult = result
+            lockedResult.transcript = wrote
+            offerRulingReview(result: lockedResult, playerId: pid, clueId: nil, prompt: fc.prompt,
+                              category: fc.category, stake: sub.wager ?? 0, canEdit: sub.wasSpoken == true,
+                              officialAnswerIsPublic: fc.isAnswerRevealed)
+        }
         let outcome = isCorrect ? "Correct! Now for the wager..." : "Not quite — let's see the wager..."
         hostBannerText = "\(pName): \"\(wrote)\" — \(outcome)"
         playSFX(isCorrect ? .correct : .incorrect)
@@ -3518,24 +4019,34 @@ public final class GameEngine: ObservableObject {
     }
 
     public func finishGame() {
+        guard phase != .gameOver else { return }
+        gameResultAnnounced = false
         clearPauseState()
         cancelTimersAndSpeech()
         sfx.stopThinkingMusic()
         phase = .gameOver
 
-        let winLine: String
-        if var t = tournament {
-            if !t.hasRecordedCurrentGame {
-                for p in players {
-                    t.gameScoresByPlayerId[p.id, default: []].append(p.score)
-                }
-                t.completedBoardIds.append(selectedBoard.id)
-                t.completedBoardTitles.append(selectedBoard.title)
-                t.hasRecordedCurrentGame = true
-                t.isComplete = (t.currentGameNumber >= t.totalGames)
-                tournament = t
+        if var t = tournament, !t.hasRecordedCurrentGame {
+            for p in players {
+                t.gameScoresByPlayerId[p.id, default: []].append(p.score)
             }
+            t.completedBoardIds.append(selectedBoard.id)
+            t.completedBoardTitles.append(selectedBoard.title)
+            t.hasRecordedCurrentGame = true
+            t.isComplete = (t.currentGameNumber >= t.totalGames)
+            tournament = t
+        }
+        announceGameResultIfReady()
+    }
 
+    private func announceGameResultIfReady() {
+        guard !hasSubmittedRulingReviews else {
+            hostBannerText = "Scores are provisional while a ruling is under review."
+            broadcast()
+            return
+        }
+        let winLine: String
+        if let t = tournament {
             let ranked = players.sorted { t.priorTotal(for: $0.id) > t.priorTotal(for: $1.id) }
             let leader = ranked.first
             if t.isComplete {
@@ -3560,9 +4071,11 @@ public final class GameEngine: ObservableObject {
 
         hostBannerText = winLine
         log(winLine)
-        playSFX(.gameWin)
+        if !gameResultAnnounced { playSFX(.gameWin) }
         broadcast()
 
+        guard !gameResultAnnounced else { return }
+        gameResultAnnounced = true
         speechFlowTask = Task { @MainActor [weak self] in
             await self?.speakHost(winLine)
         }
@@ -3598,7 +4111,8 @@ public final class GameEngine: ObservableObject {
                 attemptedPlayerIds: ctx.attemptedPlayerIds,
                 answerDeadlineEpochMs: ctx.answerDeadlineEpochMs,
                 micReady: ctx.micReady,
-                liveTranscript: ctx.liveTranscript,
+                liveTranscript: phase == .playerAnswering ? nil : ctx.liveTranscript,
+                micActivityUntilEpochMs: phase == .playerAnswering && !isPaused ? micActivityUntilEpochMs : nil,
                 verdict: ctx.lastJudgeResult?.verdict,
                 hostResponse: ctx.lastJudgeResult?.hostResponse,
                 revealedAnswer: revealAnswer,
@@ -3619,6 +4133,10 @@ public final class GameEngine: ObservableObject {
                 // Hide the wager from public snapshots until Stage B (wager reveal) to preserve suspense!
                 if !sub.isWagerRevealed {
                     sub.wager = nil
+                }
+                if let result = sub.judgeResult {
+                    sub.judgeResult = JudgeResult(verdict: result.verdict, confidence: result.confidence,
+                                                  hostResponse: "", reasoning: "", transcript: "")
                 }
                 return sub
             }
@@ -3677,7 +4195,13 @@ public final class GameEngine: ObservableObject {
             lastClueAwardedDeltas: creditDeltas,
             lastCompletedPlayerName: player(id: activeClue?.lastAnsweredPlayerId ?? activeClue?.activeBuzzerPlayerId ?? lastCompletedClue?.lastAnsweredPlayerId)?.name,
             resumableSessionSummary: (phase == .lobby) ? resumableSession?.shortSummary : nil,
-            savedGames: savedGameSlots.isEmpty ? nil : savedGameSlots.map(\.publicSummary)
+            savedGames: savedGameSlots.isEmpty ? nil : savedGameSlots.map(\.publicSummary),
+            readyRoom: readyRoom,
+            finalWagerEndsAt: phase == .finalCategoryWager ? finalWagerEndsAt : nil,
+            phoneGroupPlay: phoneGroupPlay,
+            pickToken: phase == .board && phoneGroupPlay ? boardPickToken : nil,
+            resultsAreProvisional: phase == .gameOver && hasSubmittedRulingReviews,
+            streakByPlayerId: streakByPlayerId.filter { $0.value >= 3 }
         )
     }
 
@@ -3693,6 +4217,15 @@ public final class GameEngine: ObservableObject {
         }
         log("Host spoke custom line: \"\(clean)\"")
         await speakHost(clean)
+    }
+
+    private func playIntroBeat(_ text: String, minimumMilliseconds: Int) async {
+        let clock = ContinuousClock()
+        let visibleUntil = clock.now + .milliseconds(minimumMilliseconds)
+        await speakHost(text)
+        if phoneGroupPlay, !Task.isCancelled, phase == .roundIntro {
+            try? await clock.sleep(until: visibleUntil)
+        }
     }
 
     private func speakHost(_ text: String) async {
@@ -3719,6 +4252,21 @@ public final class GameEngine: ObservableObject {
     }
 
     public func broadcast(sfx: String? = nil, audioURL: String? = nil) {
+        if !isPaused {
+            for (id, review) in pendingRulings where review.voteClockStartsAfterClue && !isClueStillOpen(for: review) {
+                pendingRulings[id]?.voteClockStartsAfterClue = false
+                armRulingTimer(id: id, ms: settings.extendedRulingReview ? 70_000 : 45_000)
+            }
+        }
+        if phase != .finalCategoryWager || isPaused {
+            if phase == .finalCategoryWager, let deadline = finalWagerEndsAt {
+                pausedWagerMs = max(0, deadline - Self.nowEpochMs())
+            }
+            finalWagerTask?.cancel()
+            finalWagerEndsAt = nil
+        }
+        refreshGroupStart()
+        refreshGroupActivity()
         persistSessionSnapshotIfNeeded()
         onBroadcastState?(makePublicSnapshot(), sfx, audioURL)
     }

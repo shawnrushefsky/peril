@@ -746,6 +746,7 @@ public final class MCPServerHandler {
                 mode: mode,
                 trulyRandom: isRandom,
                 bankCandidates: candidates,
+                recentClues: boardStore.questionBank.recentlyPlayedClues,
                 hostProfile: settings.activeHostProfile,
                 config: llmCfg,
                 onProgress: { _ in }

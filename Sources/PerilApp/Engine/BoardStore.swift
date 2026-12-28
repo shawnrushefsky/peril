@@ -163,20 +163,20 @@ public final class BoardStore: ObservableObject {
 
         // 1. The Trivia API (fast, parallel)
         openSyncStatus = "Loading 61-clue board from The Trivia API..."
-        if let board = try? await openTriviaService.fetchTheTriviaAPIBoard() {
+        if let board = try? await openTriviaService.fetchTheTriviaAPIBoard(recentClues: questionBank.recentlyPlayedClues) {
             try? saveCustomBoard(board)
             added.append(board)
         }
 
         // 2. OpenTriviaQA (GitHub CC BY-SA 4.0)
         openSyncStatus = "Loading 61-clue board from OpenTriviaQA (CC BY-SA 4.0)..."
-        if let board = try? await openTriviaService.fetchOpenTriviaQABoard() {
+        if let board = try? await openTriviaService.fetchOpenTriviaQABoard(recentClues: questionBank.recentlyPlayedClues) {
             try? saveCustomBoard(board)
             added.append(board)
         }
 
         // 3. OpenTDB (CC BY-SA 4.0, respects 5s rate limit)
-        if let board = try? await openTriviaService.fetchOpenTDBBoard(onStatus: { [weak self] msg in
+        if let board = try? await openTriviaService.fetchOpenTDBBoard(recentClues: questionBank.recentlyPlayedClues, onStatus: { [weak self] msg in
             Task { @MainActor in self?.openSyncStatus = msg }
         }) {
             try? saveCustomBoard(board)
@@ -200,13 +200,13 @@ public final class BoardStore: ObservableObject {
         switch source {
         case .theTriviaAPI:
             openSyncStatus = "Fetching fresh board from The Trivia API..."
-            board = try await openTriviaService.fetchTheTriviaAPIBoard()
+            board = try await openTriviaService.fetchTheTriviaAPIBoard(recentClues: questionBank.recentlyPlayedClues)
         case .openTriviaQA:
             openSyncStatus = "Fetching fresh board from OpenTriviaQA (GitHub CC BY-SA 4.0)..."
-            board = try await openTriviaService.fetchOpenTriviaQABoard()
+            board = try await openTriviaService.fetchOpenTriviaQABoard(recentClues: questionBank.recentlyPlayedClues)
         case .openTDB:
             openSyncStatus = "Fetching fresh board from Open Trivia DB..."
-            board = try await openTriviaService.fetchOpenTDBBoard { [weak self] msg in
+            board = try await openTriviaService.fetchOpenTDBBoard(recentClues: questionBank.recentlyPlayedClues) { [weak self] msg in
                 Task { @MainActor in self?.openSyncStatus = msg }
             }
         }

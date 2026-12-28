@@ -34,6 +34,8 @@ public struct JudgeMatchContext: Sendable, Equatable {
     public let boardHasDialogueHelpers: Bool
     /// Rotating turn counter so consecutive clues cycle smoothly through the board's template pools.
     public let rotationSeed: Int
+    public let leadRotationSeed: Int
+    public let recentHostResponses: [String]
 
     public var hasDynamicMatchNote: Bool {
         takesLeadIfCorrect || exitsNegativesIfCorrect || currentStreak >= 2 || completesCategory || !narrativeBeats.isEmpty
@@ -58,7 +60,9 @@ public struct JudgeMatchContext: Sendable, Equatable {
         narrativeMotif: NarrativeMotifEvent? = nil,
         boardDialogueHelpers: BoardDialogueHelpers? = nil,
         boardHasDialogueHelpers: Bool = false,
-        rotationSeed: Int = 0
+        rotationSeed: Int = 0,
+        leadRotationSeed: Int = 0,
+        recentHostResponses: [String] = []
     ) {
         self.canRebound = canRebound
         self.allowBeMoreSpecific = allowBeMoreSpecific
@@ -84,6 +88,8 @@ public struct JudgeMatchContext: Sendable, Equatable {
         self.boardDialogueHelpers = boardDialogueHelpers
         self.boardHasDialogueHelpers = boardHasDialogueHelpers || (boardDialogueHelpers != nil)
         self.rotationSeed = rotationSeed
+        self.leadRotationSeed = leadRotationSeed
+        self.recentHostResponses = recentHostResponses
     }
 }
 
@@ -422,6 +428,7 @@ public final class JudgeService: Sendable {
         boardHasDialogueHelpers: Bool = false,
         judgeOnlyMode: Bool = false,
         rotationSeed: Int = 0,
+        recentHostResponses: [String] = [],
         llmConfig: LLMConfig?
     ) async -> String {
         let cleanTidbit = clueTidbit?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -436,7 +443,8 @@ public final class JudgeService: Sendable {
                 clueTidbit: cleanTidbit,
                 boardHelpers: boardDialogueHelpers,
                 hostProfile: hostProfile,
-                rotationSeed: rotationSeed
+                rotationSeed: rotationSeed,
+                recentHostResponses: recentHostResponses
             )
         }
 
@@ -446,7 +454,8 @@ public final class JudgeService: Sendable {
             clueTidbit: cleanTidbit,
             boardHelpers: boardDialogueHelpers,
             hostProfile: hostProfile,
-            rotationSeed: rotationSeed
+            rotationSeed: rotationSeed,
+            recentHostResponses: recentHostResponses
         )
 
         guard let config = llmConfig, config.isConfigured else {
@@ -456,7 +465,7 @@ public final class JudgeService: Sendable {
         let tidbitSig = hasTidbit ? (cleanTidbit ?? "") : "none"
         let cacheKey = "reveal_v3|\(config.provider.rawValue)|\(config.model)|\(hostProfile.cacheSignature)|\(cluePrompt.lowercased())|\(expectedAnswer.lowercased())|tid:\(tidbitSig)"
         if let cached = cache.lookupHostLine(rawKey: cacheKey) {
-            return cached
+            return DialogueTemplateRenderer.repeatsOpening(cached, in: recentHostResponses) ? fallback : cached
         }
 
         let rhymeNote = hostProfile.preset == .rhyming
@@ -474,7 +483,8 @@ public final class JudgeService: Sendable {
         \(hostProfile.effectivePersonaInstructions)
 
         Task: Nobody rang in on this clue. Reveal the canonical answer ("\(expectedAnswer)") cleanly and briskly (e.g. "We were looking for \(expectedAnswer).").
-        \(tidbitGuidance)\(rhymeNote)
+        \(tidbitGuidance)
+        Use a different opening from these recent ones: \(recentHostResponses.map(DialogueTemplateRenderer.openingWords).joined(separator: ", ")).\(rhymeNote)
         Never use AI clichés ("delve", "tapestry", "fascinating", "journey", "indeed").
         Return ONLY valid JSON: {"line": "..."}
         """
@@ -773,7 +783,7 @@ public final class JudgeService: Sendable {
         let hasQ = Self.isInFormOfQuestion(playerTranscript)
         if hasQ || strictness == .relaxed {
             let line: String
-            if judgeOnlyMode || matchContext.boardDialogueHelpers?.hasTemplatedDialoguePools == true {
+            if judgeOnlyMode || matchContext.boardDialogueHelpers?.hasTemplatedDialoguePools == true || !matchContext.recentHostResponses.isEmpty {
                 line = DialogueTemplateRenderer.resolveHostResponse(
                     verdict: .correct,
                     playerName: playerName,
@@ -795,7 +805,10 @@ public final class JudgeService: Sendable {
                             built = Self.appendDialogueHelper(quip, to: built)
                         }
                     } else if matchContext.takesLeadIfCorrect {
-                        built += " That puts \(playerName) in the lead!"
+                        built = Self.appendDialogueHelper(
+                            DialogueTemplateRenderer.leadChangeLine(playerName: playerName, seed: matchContext.leadRotationSeed),
+                            to: built
+                        )
                     } else if matchContext.currentStreak >= 2 {
                         built += " That's \(matchContext.currentStreak + 1) in a row!"
                     } else if matchContext.completesCategory {
@@ -874,7 +887,7 @@ public final class JudgeService: Sendable {
         )
         if (judgeOnlyMode || !matchContext.hasDynamicMatchNote),
            var cached = cache.lookupJudge(key: cacheKey, playerName: playerName, transcript: playerTranscript) {
-            if judgeOnlyMode {
+            if judgeOnlyMode || DialogueTemplateRenderer.repeatsOpening(cached.hostResponse, in: matchContext.recentHostResponses) {
                 cached.hostResponse = DialogueTemplateRenderer.resolveHostResponse(
                     verdict: cached.verdict,
                     playerName: playerName,
@@ -1100,6 +1113,7 @@ public final class JudgeService: Sendable {
 
         Authentic Jeopardy host_response craft:
         \(styleRule)
+        - Vary how you open and alternate short rulings with an observation when there's a real change in the match. Recent openings to avoid: \(matchContext.recentHostResponses.map(DialogueTemplateRenderer.openingWords).joined(separator: " / ")).
         - When "correct": usually just confirm briskly and naturally (e.g. "Yes.", "Correct.", "Right you are.", "Good—your board.", "That's it."). \(tidbitPromptRule) \(correctMatchGuidance) Never lecture or add fluff.
         \(incorrectEtiquette)
         - Avoid AI clichés ("delve", "tapestry", "stellar", "brilliant", "fantastic", "impressive", "absolutely", "nailed it", "spot on", "kudos", "indeed", "marvelous", "splendid", "journey", "buckle up", "chef's kiss", "fascinating").
@@ -1178,6 +1192,13 @@ public final class JudgeService: Sendable {
             response = Self.ensureOutOfNegativesMention(response, newScore: matchContext.projectedScoreIfCorrect)
         }
 
+        if DialogueTemplateRenderer.repeatsOpening(response, in: matchContext.recentHostResponses) {
+            response = DialogueTemplateRenderer.resolveHostResponse(
+                verdict: verdict, playerName: playerName, expectedAnswer: expectedAnswer, categoryTitle: categoryTitle,
+                hostProfile: hostProfile, matchContext: matchContext, rotationSeed: matchContext.rotationSeed
+            )
+        }
+
         return JudgeResult(
             verdict: verdict,
             confidence: decoded.confidence ?? 0.9,
@@ -1249,7 +1270,7 @@ public final class JudgeService: Sendable {
         let factuallyCorrect = bestScore >= 0.78
 
         if !factuallyCorrect {
-            let line = judgeOnlyMode
+            let line = judgeOnlyMode || !matchContext.recentHostResponses.isEmpty
                 ? DialogueTemplateRenderer.resolveHostResponse(
                     verdict: .incorrect,
                     playerName: playerName,
@@ -1271,7 +1292,7 @@ public final class JudgeService: Sendable {
         }
 
         let correctHostLine: String
-        if judgeOnlyMode || matchContext.boardDialogueHelpers?.hasTemplatedDialoguePools == true {
+        if judgeOnlyMode || matchContext.boardDialogueHelpers?.hasTemplatedDialoguePools == true || !matchContext.recentHostResponses.isEmpty {
             correctHostLine = DialogueTemplateRenderer.resolveHostResponse(
                 verdict: .correct,
                 playerName: playerName,
@@ -1286,7 +1307,12 @@ public final class JudgeService: Sendable {
                 ? hostProfile.fallbackOutOfNegativesLine(playerName: playerName, newScore: matchContext.projectedScoreIfCorrect)
                 : hostProfile.fallbackCorrectLine(playerName: playerName)
             if !matchContext.exitsNegativesIfCorrect {
-                if matchContext.completesCategory, let quip = matchContext.categoryHostQuip, !quip.isEmpty {
+                if matchContext.takesLeadIfCorrect {
+                    built = Self.appendDialogueHelper(
+                        DialogueTemplateRenderer.leadChangeLine(playerName: playerName, seed: matchContext.leadRotationSeed),
+                        to: built
+                    )
+                } else if matchContext.completesCategory, let quip = matchContext.categoryHostQuip, !quip.isEmpty {
                     built = Self.appendDialogueHelper(quip, to: built)
                 } else if let tidbit = matchContext.clueTidbit, !tidbit.isEmpty {
                     built = Self.appendDialogueHelper(tidbit, to: built)

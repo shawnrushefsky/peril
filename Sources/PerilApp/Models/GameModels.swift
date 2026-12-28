@@ -405,7 +405,6 @@ public struct BoardDialogueHelpers: Codable, Sendable, Equatable {
     /// or any template slots omitted during generation, enabling 100% Judge-Only Mode for all 7 host personas.
     public static func defaultScript(for hostProfile: HostProfile) -> BoardDialogueHelpers {
         let baseNarratives: [String: String] = [
-            "takes_lead": "That puts {player} in the lead!",
             "streak": "That's {count} in a row for {player}!",
             "cat_sweep": "Five for five — {player} runs {category}!",
             "cat_near_sweep": "Four out of five in {category} for {player}.",
@@ -1050,10 +1049,12 @@ public struct Player: Identifiable, Codable, Sendable, Equatable {
         return "\(article) \(body)"
     }
 
-    /// Builds classic Jeopardy-style announcer contestant introduction beats when at least one player
-    /// provided a career/occupation. Returns empty if no players entered a career/bio.
-    public static func buildContestantIntroSequence(players: [Player]) -> [(playerId: String?, line: String)] {
-        guard !players.isEmpty, players.contains(where: { $0.hasOccupation }) else {
+    /// Builds contestant introductions, with an optional roll call for players without bios.
+    public static func buildContestantIntroSequence(
+        players: [Player],
+        includeWithoutBio: Bool = false
+    ) -> [(playerId: String?, line: String)] {
+        guard !players.isEmpty, includeWithoutBio || players.contains(where: { $0.hasOccupation }) else {
             return []
         }
 
@@ -1225,6 +1226,7 @@ public struct FinalSubmission: Codable, Sendable, Equatable {
     public var playerId: String
     public var wager: Int?
     public var responseText: String?
+    public var wasSpoken: Bool?
     public var judgeResult: JudgeResult?
     public var isRevealed: Bool
     /// Two-stage authentic Jeopardy! reveal: first reveal the player's answer (`isRevealed = true`),
@@ -1248,7 +1250,7 @@ public struct FinalSubmission: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case playerId, wager, responseText, judgeResult, isRevealed, isWagerRevealed
+        case playerId, wager, responseText, judgeResult, isRevealed, isWagerRevealed, wasSpoken
     }
 
     public init(from decoder: Decoder) throws {
@@ -1256,6 +1258,7 @@ public struct FinalSubmission: Codable, Sendable, Equatable {
         self.playerId = try c.decode(String.self, forKey: .playerId)
         self.wager = try c.decodeIfPresent(Int.self, forKey: .wager)
         self.responseText = try c.decodeIfPresent(String.self, forKey: .responseText)
+        self.wasSpoken = try c.decodeIfPresent(Bool.self, forKey: .wasSpoken)
         self.judgeResult = try c.decodeIfPresent(JudgeResult.self, forKey: .judgeResult)
         let revealed = try c.decodeIfPresent(Bool.self, forKey: .isRevealed) ?? false
         self.isRevealed = revealed

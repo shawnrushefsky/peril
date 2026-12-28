@@ -12,10 +12,11 @@ final class AppCoordinator: ObservableObject {
     let updater: AppUpdaterService
 
     init() {
+        let localPlaytest = Bundle.main.object(forInfoDictionaryKey: "PerilLocalPlaytest") as? Bool == true
         let settings = SettingsStore()
         let boardStore = BoardStore(settings: settings)
         let initialBoard = boardStore.boards.first ?? BundledBoards.openingNightBoard()
-        let engine = GameEngine(settings: settings, initialBoard: initialBoard)
+        let engine = GameEngine(settings: settings, initialBoard: initialBoard, questionBank: boardStore.questionBank)
         let tvManager = TVWindowManager()
         let audioOutput = AudioOutputManager()
         tvManager.audioOutput = audioOutput
@@ -24,7 +25,8 @@ final class AppCoordinator: ObservableObject {
             settings: settings,
             boardStore: boardStore,
             tvManager: tvManager,
-            audioOutput: audioOutput
+            audioOutput: audioOutput,
+            localOnly: localPlaytest
         )
         let updater = AppUpdaterService()
 

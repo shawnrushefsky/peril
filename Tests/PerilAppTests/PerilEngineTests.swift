@@ -146,7 +146,7 @@ final class PerilEngineTests: XCTestCase {
 
     @MainActor
     func testGameEngineFlowAndRoomResetHook() {
-        let settings = SettingsStore()
+        let settings = SettingsStore(persistToDisk: false)
         settings.hostVoiceEnabled = false
         settings.soundEffectsEnabled = false
 
@@ -218,7 +218,7 @@ final class PerilEngineTests: XCTestCase {
 
     @MainActor
     func testTVBoardViewLaysOutCleanlyAt1080p() {
-        let settings = SettingsStore()
+        let settings = SettingsStore(persistToDisk: false)
         settings.hostVoiceEnabled = false
         settings.soundEffectsEnabled = false
         let engine = GameEngine(
@@ -468,7 +468,7 @@ final class PerilEngineTests: XCTestCase {
         try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tmpDir) }
 
-        let settings = SettingsStore()
+        let settings = SettingsStore(persistToDisk: false)
         let bankStore = QuestionBankStore(settings: settings, storageDirectory: tmpDir)
         XCTAssertGreaterThan(bankStore.totalCount, 5000)
 
@@ -692,7 +692,7 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertEqual(decoded.mode, "answer")
 
         // 2. GameEngine streams live captions only for the active player in .board and .playerAnswering
-        let engine = GameEngine(settings: SettingsStore(), initialBoard: BundledBoards.openingNightBoard())
+        let engine = GameEngine(settings: SettingsStore(persistToDisk: false), initialBoard: BundledBoards.openingNightBoard())
         let p1 = try engine.registerOrReconnectPlayer(existingId: nil, name: "Alice", colorHex: nil, signatureDataURL: nil).get()
         let p2 = try engine.registerOrReconnectPlayer(existingId: nil, name: "Bob", colorHex: nil, signatureDataURL: nil).get()
         engine.startGame()
@@ -703,7 +703,11 @@ final class PerilEngineTests: XCTestCase {
         XCTAssertFalse(engine.hostBannerText?.contains("Ignored") == true)
 
         engine.handleLiveTranscript(playerId: p1.id, text: "World Capitals for 200", mode: "board_pick")
-        XCTAssertTrue(engine.hostBannerText?.contains("World Capitals for 200") == true)
+        var selectorSnapshot = engine.makePublicSnapshot()
+        XCTAssertFalse(selectorSnapshot.hostBannerText?.contains("World Capitals for 200") == true)
+        XCTAssertNil(selectorSnapshot.privateVoiceTranscript)
+        engine.applyPrivateCaptions(to: &selectorSnapshot, for: p1.id)
+        XCTAssertEqual(selectorSnapshot.privateVoiceTranscript, "World Capitals for 200")
 
         // Pick a non-DD clue, open buzzers, buzz in as p1, and stream answer live
         engine.selectClue(categoryIndex: 0, clueIndex: 0, byPlayerId: p1.id)
@@ -721,6 +725,12 @@ final class PerilEngineTests: XCTestCase {
 
         engine.handleLiveTranscript(playerId: p1.id, text: "What is   Paris", mode: "answer")
         XCTAssertEqual(engine.activeClue?.liveTranscript, "What is Paris")
+        var bystanderSnapshot = engine.makePublicSnapshot()
+        engine.applyPrivateCaptions(to: &bystanderSnapshot, for: p2.id)
+        XCTAssertNil(bystanderSnapshot.activeClue?.liveTranscript)
+        var answeringSnapshot = engine.makePublicSnapshot()
+        engine.applyPrivateCaptions(to: &answeringSnapshot, for: p1.id)
+        XCTAssertEqual(answeringSnapshot.activeClue?.liveTranscript, "What is Paris")
 
         // 3. JudgeMatchContext dynamic match flag only triggers on real 2+ prior streak (3+ in a row) or lead/category event
         XCTAssertFalse(JudgeMatchContext(currentStreak: 0).hasDynamicMatchNote)
@@ -3497,6 +3507,8 @@ final class PerilEngineTests: XCTestCase {
         settings.maxPlayers = 6
         settings.llmProvider = .ollama
         settings.ollamaModel = "qwen4:35b-a3b"
+        // Exercise offline rejection and rebound without waiting on a developer's running model.
+        settings.ollamaBaseURL = "http://127.0.0.1:1"
         settings.anthropicAPIKey = "sk-ant-test"
 
         let engine = GameEngine(settings: settings, initialBoard: BundledBoards.openingNightBoard())

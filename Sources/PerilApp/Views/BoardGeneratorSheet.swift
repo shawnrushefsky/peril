@@ -48,24 +48,13 @@ public struct BoardGeneratorSheet: View {
     ]
 
     public var body: some View {
-        ZStack {
-            StudioBackdrop(animated: false)
-            VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("CREATE CUSTOM PERIL BOARD")
-                            .font(.system(size: 20, weight: .black, design: .rounded))
-                            .tracking(1.5)
-                            .foregroundStyle(StudioPalette.goldGradient)
-                        Text("Curate from pre-validated open trivia clues, blend with AI, or generate 100% original clues.")
-                            .font(.subheadline)
-                            .foregroundStyle(StudioPalette.softText.opacity(0.85))
-                    }
-                    Spacer()
-                    Button("Close") { dismiss() }
-                        .buttonStyle(StudioGlassButtonStyle())
-                }
-
+        VStack(spacing: 0) {
+            StudioSheetHeader(title: "Create a board", subtitle: "Choose a theme and how you want to build the clues.") {
+                Button("Close") { dismiss() }
+                    .buttonStyle(StudioGoldButtonStyle())
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
             // Local Pre-Validated Question Bank Status Bar
             HStack(spacing: 10) {
                 Image(systemName: "books.vertical.fill")
@@ -127,7 +116,7 @@ public struct BoardGeneratorSheet: View {
                 if let vStatus = voiceStatusText ?? micRecorder.errorMessage {
                     Text(vStatus)
                         .font(.caption)
-                        .foregroundStyle(micRecorder.errorMessage != nil ? Color.orange : StudioPalette.goldBright)
+                        .foregroundStyle(micRecorder.errorMessage != nil ? Color.orange : StudioPalette.boardBlueTop)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
                     Text("Say e.g. \"Make a 3-game hard series about 90s sci-fi movies\" or \"Winter holidays board\" — auto-fills theme, series length & difficulty!")
@@ -171,7 +160,7 @@ public struct BoardGeneratorSheet: View {
                     if mode != .bankOnly && settings.hasConfiguredBoardWriterLLM {
                         Label("Writer: \(settings.activeBoardWriterDisplayLabel)", systemImage: "sparkles")
                             .font(.caption2.bold())
-                            .foregroundStyle(StudioPalette.emerald)
+                            .foregroundStyle(StudioPalette.workspaceSuccess)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
                             .background(StudioPalette.emerald.opacity(0.14), in: Capsule())
@@ -206,7 +195,7 @@ public struct BoardGeneratorSheet: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(smallWarning)
                             .font(.caption)
-                            .foregroundStyle(.white.opacity(0.95))
+                            .foregroundStyle(StudioPalette.workspaceText)
                             .fixedSize(horizontal: false, vertical: true)
                         Button("Switch to Verified Bank Only (6,106 curated clues)") {
                             mode = .bankOnly
@@ -322,9 +311,13 @@ public struct BoardGeneratorSheet: View {
                     .buttonStyle(StudioGoldButtonStyle())
                     .disabled(isGenerating || (mode != .bankOnly && !settings.hasConfiguredBoardWriterLLM))
                 }
+                }
+                .padding(24)
             }
-            .padding(22)
         }
+        .foregroundStyle(StudioPalette.workspaceText)
+        .background(StudioPalette.workspace)
+        .tint(StudioPalette.boardBlueTop)
         .preferredColorScheme(.dark)
         .frame(width: 680, height: 735)
         .onAppear {
@@ -451,6 +444,7 @@ public struct BoardGeneratorSheet: View {
                         mode: chosenMode,
                         trulyRandom: isRandom,
                         bankCandidates: candidates,
+                        recentClues: questionBank.recentlyPlayedClues,
                         hostProfile: settings.activeHostProfile,
                         config: cfg
                     ) { status in
@@ -476,6 +470,7 @@ public struct BoardGeneratorSheet: View {
                         mode: chosenMode,
                         trulyRandom: isRandom,
                         bankCandidates: candidates,
+                        recentClues: questionBank.recentlyPlayedClues,
                         hostProfile: settings.activeHostProfile,
                         config: cfg
                     ) { status in

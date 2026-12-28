@@ -1,21 +1,37 @@
+import CoreText
 import SwiftUI
+
+enum StudioTypography {
+    static let clueFace: String = {
+        guard let url = Bundle.module.url(forResource: "Fraunces", withExtension: "ttf") else { return "Georgia-Bold" }
+        if CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil) { return "Fraunces" }
+        return "Georgia-Bold"
+    }()
+}
 
 /// Unified primetime broadcast design system shared across the TV Stage, Mac Host Console,
 /// Host Casting Studio, and all modal sheets.
 public enum StudioPalette {
-    public static let stageDeep = Color(red: 0.015, green: 0.025, blue: 0.14)
+    public static let stageDeep = Color(red: 16.0 / 255, green: 27.0 / 255, blue: 53.0 / 255)
     public static let stageMid = Color(red: 0.055, green: 0.105, blue: 0.42)
     public static let panelBg = Color(red: 0.045, green: 0.075, blue: 0.27)
     public static let panelBgElevated = Color(red: 0.07, green: 0.115, blue: 0.36)
-    public static let boardBlueTop = Color(red: 0.04, green: 0.08, blue: 0.95)
+    public static let boardBlueTop = Color(red: 33.0 / 255, green: 71.0 / 255, blue: 221.0 / 255)
     public static let boardBlueBottom = Color(red: 0.02, green: 0.05, blue: 0.68)
     public static let tileUsed = Color(red: 0.02, green: 0.03, blue: 0.26)
-    public static let gold = Color(red: 1.0, green: 0.80, blue: 0.0)
+    public static let gold = Color(red: 1, green: 214.0 / 255, blue: 81.0 / 255)
     public static let goldBright = Color(red: 1.0, green: 0.91, blue: 0.45)
     public static let goldDeep = Color(red: 0.85, green: 0.58, blue: 0.0)
     public static let emerald = Color(red: 0.09, green: 0.84, blue: 0.49)
     public static let crimson = Color(red: 1.0, green: 0.28, blue: 0.34)
     public static let cyanGlow = Color(red: 0.18, green: 0.82, blue: 1.0)
+    public static let workspace = stageDeep
+    public static let workspacePanel = Color(red: 26.0 / 255, green: 43.0 / 255, blue: 83.0 / 255)
+    public static let workspaceBorder = Color(red: 92.0 / 255, green: 114.0 / 255, blue: 162.0 / 255)
+    public static let workspaceText = Color(red: 0.95, green: 0.97, blue: 1)
+    public static let workspaceMuted = Color(red: 0.79, green: 0.84, blue: 0.96)
+    public static let workspaceSuccess = Color(red: 0.65, green: 0.93, blue: 0.79)
+    public static let workspaceError = Color(red: 1, green: 0.67, blue: 0.72)
     public static let softText = Color(red: 0.78, green: 0.85, blue: 0.98)
 
     public static var boardTileGradient: LinearGradient {
@@ -37,6 +53,7 @@ public enum StudioPalette {
 
 /// Rich cobalt studio backdrop with subtle moving stage spotlight beams.
 public struct StudioBackdrop: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     public var animated: Bool
 
     public init(animated: Bool = true) {
@@ -51,7 +68,7 @@ public struct StudioBackdrop: View {
                 endPoint: .bottom
             )
 
-            if animated {
+            if animated && !reduceMotion {
                 TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { timeline in
                     let t = timeline.date.timeIntervalSinceReferenceDate
                     let x1 = 0.25 + 0.14 * sin(t * 0.28)
@@ -86,7 +103,7 @@ public struct StudioBackdrop: View {
     }
 }
 
-/// Broadcast glass card container matching the TV stage aesthetic.
+/// Grouped controls on an editor surface, or a darker stage card when used over the board.
 public struct StudioCard<Content: View>: View {
     public let title: String?
     public let icon: String?
@@ -106,40 +123,51 @@ public struct StudioCard<Content: View>: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             if let title {
-                HStack(spacing: 6) {
+                HStack(spacing: 7) {
                     if let icon {
                         Image(systemName: icon)
-                            .font(.caption.bold())
+                            .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(accent)
                     }
-                    Text(title.uppercased())
-                        .font(.system(size: 11, weight: .black, design: .rounded))
-                        .tracking(1.4)
-                        .foregroundStyle(accent.opacity(0.95))
+                    Text(title)
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(StudioPalette.workspaceText)
                     Spacer()
                 }
             }
             content
         }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(StudioPalette.panelGradient)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(
-                    LinearGradient(
-                        colors: [accent.opacity(0.42), Color.white.opacity(0.10)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 1.2
-                )
-        )
-        .shadow(color: .black.opacity(0.32), radius: 10, y: 4)
+        .padding(16)
+        .background(StudioPalette.workspacePanel, in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(StudioPalette.workspaceBorder))
+    }
+}
+
+struct StudioSheetHeader<Actions: View>: View {
+    let title: String
+    let subtitle: String
+    @ViewBuilder var actions: Actions
+
+    var body: some View {
+        HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 21, weight: .heavy))
+                    .foregroundStyle(.white)
+                Text(subtitle)
+                    .font(.system(size: 13))
+                    .foregroundStyle(StudioPalette.softText)
+            }
+            Spacer(minLength: 10)
+            actions
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 15)
+        .background(StudioPalette.stageDeep)
+        .overlay(alignment: .bottom) { Rectangle().fill(StudioPalette.gold).frame(height: 2) }
+        .environment(\.colorScheme, .dark)
     }
 }
 
@@ -149,6 +177,8 @@ public struct StudioBeaconPill: View {
     public let color: Color
     public var pulsing: Bool = true
     @State private var pulse = false
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(_ label: String, color: Color, pulsing: Bool = true) {
         self.label = label
@@ -159,7 +189,7 @@ public struct StudioBeaconPill: View {
     public var body: some View {
         HStack(spacing: 6) {
             ZStack {
-                if pulsing {
+                if pulsing && !reduceMotion {
                     Circle()
                         .fill(color.opacity(0.45))
                         .frame(width: 12, height: 12)
@@ -173,14 +203,14 @@ public struct StudioBeaconPill: View {
             Text(label)
                 .font(.system(size: 11, weight: .black, design: .rounded))
                 .tracking(1.2)
-                .foregroundStyle(.white)
+                .foregroundStyle(colorScheme == .light ? StudioPalette.stageDeep : .white)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
         .background(color.opacity(0.22), in: Capsule())
         .overlay(Capsule().stroke(color.opacity(0.65), lineWidth: 1.2))
         .onAppear {
-            guard pulsing else { return }
+            guard pulsing && !reduceMotion else { return }
             withAnimation(.easeOut(duration: 1.25).repeatForever(autoreverses: false)) {
                 pulse = true
             }
@@ -196,26 +226,15 @@ public struct StudioGoldButtonStyle: ButtonStyle {
 
     public func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 13, weight: .black, design: .rounded))
-            .foregroundStyle(Color(red: 0.04, green: 0.06, blue: 0.24))
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
-            .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(StudioPalette.goldGradient)
-                    .opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1.0) : 0.35)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(Color.white.opacity(0.55), lineWidth: 1)
-            )
-            .shadow(color: isEnabled ? StudioPalette.gold.opacity(0.38) : .clear, radius: 10, y: 2)
-            .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .font(.system(size: 13, weight: .bold))
+            .foregroundStyle(StudioPalette.stageDeep)
+            .padding(.horizontal, 13)
+            .frame(minHeight: 34)
+            .background(StudioPalette.gold, in: RoundedRectangle(cornerRadius: 7))
+            .opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1) : 0.45)
     }
 }
 
-/// Secondary cobalt-glass button style for studio controls.
 public struct StudioGlassButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
     public var accent: Color
@@ -226,20 +245,14 @@ public struct StudioGlassButtonStyle: ButtonStyle {
 
     public func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 12, weight: .bold, design: .rounded))
-            .foregroundStyle(.white.opacity(isEnabled ? 0.96 : 0.45))
-            .padding(.horizontal, 11)
-            .padding(.vertical, 6)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.white.opacity(configuration.isPressed ? 0.16 : 0.09))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(accent.opacity(isEnabled ? 0.42 : 0.15), lineWidth: 1)
-            )
-            .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(StudioPalette.workspaceText)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 32)
+            .background(StudioPalette.stageDeep, in: RoundedRectangle(cornerRadius: 7))
+            .overlay(RoundedRectangle(cornerRadius: 7)
+                .strokeBorder(StudioPalette.workspaceBorder))
+            .opacity(isEnabled ? (configuration.isPressed ? 0.76 : 1) : 0.48)
     }
 }
 

@@ -34,6 +34,7 @@ public struct BankClue: Identifiable, Codable, Sendable, Equatable {
 public final class QuestionBankStore: ObservableObject {
     @Published public private(set) var clues: [BankClue] = []
     @Published public private(set) var playedClueIds: Set<String> = []
+    public private(set) var recentlyPlayedClues: [ClueFact] = []
     @Published public private(set) var isGrowingBank: Bool = false
     @Published public private(set) var bankStatus: String?
 
@@ -42,6 +43,7 @@ public final class QuestionBankStore: ObservableObject {
     private let openTriviaService = OpenTriviaService()
     private var promptIndex = Set<String>()
     private var userAddedClues: [BankClue] = []
+    private static let recentPlayLimit = 183
 
     private var userBankFileURL: URL {
         storageDirectory.appendingPathComponent("question_bank.json")
@@ -51,10 +53,18 @@ public final class QuestionBankStore: ObservableObject {
         storageDirectory.appendingPathComponent("played_clue_ids.json")
     }
 
+    private var recentPlayFileURL: URL {
+        storageDirectory.appendingPathComponent("recently_played_clues.json")
+    }
+
     public init(settings: SettingsStore, storageDirectory: URL? = nil) {
         self.settings = settings
         self.storageDirectory = storageDirectory ?? settings.appSupportDirectory
         loadPlayedIds()
+        if let data = try? Data(contentsOf: recentPlayFileURL),
+           let history = try? JSONDecoder().decode([ClueFact].self, from: data) {
+            recentlyPlayedClues = Array(history.suffix(Self.recentPlayLimit))
+        }
         loadBundledOfflineBank()
         loadUserBankFromDisk()
         seedBundledClassicCluesIfNeeded()
@@ -181,7 +191,37 @@ public final class QuestionBankStore: ObservableObject {
 
     public func resetPlayedHistory() {
         playedClueIds.removeAll()
+        recentlyPlayedClues.removeAll()
         savePlayedIds()
+        saveRecentPlay()
+    }
+
+    func recordPlayed(_ fact: ClueFact) {
+        guard !fact.promptKey.isEmpty else { return }
+        recentlyPlayedClues.removeAll { $0.promptKey == fact.promptKey }
+        recentlyPlayedClues.append(fact)
+        if recentlyPlayedClues.count > Self.recentPlayLimit { recentlyPlayedClues.removeFirst() }
+        saveRecentPlay()
+    }
+
+    func recoverRecentPlay(from saved: SavedGameSession) {
+        guard !FileManager.default.fileExists(atPath: recentPlayFileURL.path) else { return }
+        let used = (saved.activeSingleCategories + saved.activeDoubleCategories).flatMap(\.clues).filter(\.isUsed)
+        recentlyPlayedClues = used.map(ClueFact.init)
+        if saved.round == .final && saved.phase != .finalCategoryWager {
+            recentlyPlayedClues.append(ClueFact(saved.board.finalClue))
+        }
+        saveRecentPlay()
+    }
+
+    private func saveRecentPlay() {
+        guard let data = try? JSONEncoder().encode(recentlyPlayedClues) else { return }
+        try? data.write(to: recentPlayFileURL, options: .atomic)
+    }
+
+    private func freshClues() -> [BankClue] {
+        let recent = ClueQualityIndex(recentlyPlayedClues)
+        return clues.filter { !recent.repeats(ClueFact(prompt: $0.prompt, answer: $0.answer)) }
     }
 
     private func seedBundledClassicCluesIfNeeded() {
@@ -246,12 +286,9 @@ public final class QuestionBankStore: ObservableObject {
     /// Deals a brand-new, non-repeating 61-clue Jeopardy-style board directly from the offline bank
     /// with ZERO network requests and ZERO API keys!
     public func dealFreshOfflineBoard(theme: String? = nil) throws -> (board: GameBoard, dealtIds: [String]) {
-        var available = clues.filter { !playedClueIds.contains($0.id) }
-        // Auto-recycle history if fewer than 120 unplayed clues remain
-        if available.count < 120 {
-            resetPlayedHistory()
-            available = clues
-        }
+        let fresh = freshClues()
+        let unplayed = fresh.filter { !playedClueIds.contains($0.id) }
+        let available = unplayed.count >= 120 ? unplayed : fresh
 
         let pool: [BankClue]
         if let t = theme?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
@@ -283,7 +320,8 @@ public final class QuestionBankStore: ObservableObject {
             description: "Dealt 100% offline from your pre-translated \(clues.count)-clue Jeopardy bank (zero API calls).",
             difficulty: "Classic",
             idPrefix: "offline",
-            theme: theme
+            theme: theme,
+            recentClues: recentlyPlayedClues
         )
 
         let usedPrompts = (board.singleRound + board.doubleRound).flatMap(\.clues).map { $0.prompt.lowercased() } + [board.finalClue.prompt.lowercased()]
@@ -455,8 +493,9 @@ public final class QuestionBankStore: ObservableObject {
     }
 
     public func candidateSnapshot(forTheme theme: String, difficulty: String, limit: Int = 180, trulyRandom: Bool = false) -> [BankClue] {
-        let unplayed = clues.filter { !playedClueIds.contains($0.id) }
-        let source = unplayed.count >= limit ? unplayed : clues
+        let fresh = freshClues()
+        let unplayed = fresh.filter { !playedClueIds.contains($0.id) }
+        let source = unplayed.count >= limit ? unplayed : fresh
         return Self.selectCandidates(from: source, theme: theme, difficulty: difficulty, limit: limit, trulyRandom: trulyRandom)
     }
 

@@ -23,8 +23,12 @@ public final class LocalGameServer: ObservableObject {
 
     public let hostedRelay = HostedRelayManager()
 
+    private nonisolated static let frauncesFont = Bundle.module.url(forResource: "Fraunces", withExtension: "ttf")
+        .flatMap { try? Data(contentsOf: $0) }
+
     private let engine: GameEngine
     private let settings: SettingsStore
+    public let localOnly: Bool
     private let boardStore: BoardStore?
     private weak var tvManager: TVWindowManager?
     private weak var audioOutput: AudioOutputManager?
@@ -34,6 +38,7 @@ public final class LocalGameServer: ObservableObject {
     private var httpListener: NWListener?
     private var httpsListener: NWListener?
     private var tlsCertificateDER: Data?
+    private var playerSeatTokens: [String: String] = [:]
     private var hostBoardGenTask: Task<Void, Never>?
     private var hostBoardGenRunning: Bool = false
     private var hostBoardGenStatus: String?
@@ -80,10 +85,12 @@ public final class LocalGameServer: ObservableObject {
         settings: SettingsStore,
         boardStore: BoardStore? = nil,
         tvManager: TVWindowManager? = nil,
-        audioOutput: AudioOutputManager? = nil
+        audioOutput: AudioOutputManager? = nil,
+        localOnly: Bool = false
     ) {
         self.engine = engine
         self.settings = settings
+        self.localOnly = localOnly
         self.boardStore = boardStore
         self.tvManager = tvManager
         self.audioOutput = audioOutput
@@ -161,8 +168,8 @@ public final class LocalGameServer: ObservableObject {
     }
 
     public func syncHostedRelayConnection() {
-        let custom = settings.customPublicURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        if settings.hostedJoinEnabled && custom.isEmpty {
+        let custom = localOnly ? "" : settings.customPublicURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !localOnly && settings.hostedJoinEnabled && custom.isEmpty {
             hostedRelay.start(
                 baseURL: settings.hostedRelayBaseURL,
                 roomId: settings.hostedRoomId,
@@ -207,7 +214,7 @@ public final class LocalGameServer: ObservableObject {
     }
 
     private func updateEngineURLs() {
-        let custom = settings.customPublicURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let custom = localOnly ? "" : settings.customPublicURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let token = engine.hostToken
 
         if !custom.isEmpty {
@@ -215,7 +222,7 @@ public final class LocalGameServer: ObservableObject {
             engine.httpsJoinURL = custom.hasPrefix("https://") ? custom : nil
             engine.hostRemoteURL = "\(custom)/host?token=\(token)"
             engine.tvWebURL = "\(custom)/tv"
-        } else if settings.hostedJoinEnabled, hostedRelay.isConnected, let hostedJoin = hostedRelay.hostedJoinURL {
+        } else if !localOnly, settings.hostedJoinEnabled, hostedRelay.isConnected, let hostedJoin = hostedRelay.hostedJoinURL {
             engine.joinURL = hostedJoin
             engine.httpsJoinURL = hostedJoin
             engine.hostRemoteURL = hostedRelay.hostedHostRemoteURL ?? "\(hostedJoin)/host?token=\(token)"
@@ -388,6 +395,14 @@ public final class LocalGameServer: ObservableObject {
             }
             return
         }
+        if path == "/fraunces.ttf" {
+            if let data = Self.frauncesFont {
+                conn.sendHTTPResponse(contentType: "font/ttf", body: data)
+            } else {
+                conn.sendHTTPResponse(status: "404 Not Found", contentType: "text/plain", body: Data())
+            }
+            return
+        }
         if path == "/qr.png" {
             Task { @MainActor in
                 let target = self.engine.joinURL
@@ -465,7 +480,9 @@ public final class LocalGameServer: ObservableObject {
         Task { @MainActor in
             self.updateClientCount()
             if let pid {
-                self.engine.markPlayerDisconnected(pid)
+                if !self.allActiveSessions().contains(where: { $0.boundPlayerId == pid }) {
+                    self.engine.markPlayerDisconnected(pid)
+                }
             }
         }
     }
@@ -488,6 +505,7 @@ public final class LocalGameServer: ObservableObject {
         }
 
         Task { @MainActor in
+            let playerID = conn.boundPlayerId ?? (self.engine.phoneGroupPlay ? nil : msg.playerId)
             switch msg.type {
             case "fetch_asset":
                 self.handleFetchAsset(conn: conn, reqId: msg.reqId ?? "", path: msg.path ?? "")
@@ -505,7 +523,7 @@ public final class LocalGameServer: ObservableObject {
                     return
                 }
                 conn.isHostClient = true
-                let env = ServerEnvelope(type: "host_authed", snapshot: self.engine.makePublicSnapshot())
+                let env = ServerEnvelope(type: "host_authed", snapshot: self.snapshot(for: conn))
                 if let json = Self.encodeJSON(env) { conn.sendWebSocketText(json) }
                 self.sendHostBoardsState(to: conn)
                 self.sendHostAirPlayState(to: conn)
@@ -517,6 +535,11 @@ public final class LocalGameServer: ObservableObject {
                     return
                 }
                 switch msg.action ?? "" {
+                case "open_group_lobby":
+                    let series = self.boardStore?.seriesBoards(for: self.engine.selectedBoard) ?? []
+                    self.engine.enableGroupStart(games: max(1, min(3, series.count)),
+                                                 boardIDs: series.map(\.id),
+                                                 seriesTitle: self.engine.selectedBoard.seriesTitle)
                 case "start_game":
                     if let store = self.boardStore {
                         let series = store.seriesBoards(for: self.engine.selectedBoard)
@@ -591,6 +614,11 @@ public final class LocalGameServer: ObservableObject {
                     self.engine.hostForceOpenBuzzers()
                 case "retry_last_answer":
                     self.engine.hostRetryLastAnswer(playerId: msg.playerId)
+                case "decide_ruling_challenge":
+                    if let id = msg.reqId.flatMap(UUID.init(uuidString:)), let mode = msg.mode,
+                       ["credit", "keep"].contains(mode) {
+                        self.engine.decideRulingChallenge(id: id, accept: mode == "credit")
+                    }
                 case "override_accept":
                     self.engine.hostOverrideLastVerdict(accept: true, playerId: msg.playerId)
                 case "override_reject":
@@ -680,48 +708,91 @@ public final class LocalGameServer: ObservableObject {
                     }
                 case "peek_answer":
                     let ans = self.engine.hostSecretAnswerText() ?? "No active clue."
-                    let env = ServerEnvelope(type: "host_answer", secretAnswer: ans)
+                    let env = ServerEnvelope(type: "host_answer", secretAnswer: ans, reqId: msg.reqId)
                     if let json = Self.encodeJSON(env) { conn.sendWebSocketText(json) }
                 default:
                     break
                 }
 
             case "join":
+                let name = String((msg.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(20))
+                let seat = self.engine.player(id: msg.playerId)
+                    ?? self.engine.players.first { !$0.isAI && $0.name.caseInsensitiveCompare(name) == .orderedSame }
+                if let seat, let token = self.playerSeatTokens[seat.id],
+                   conn.boundPlayerId != seat.id, msg.seatToken != token {
+                    let env = ServerEnvelope(type: "error", error: "That podium is already claimed. Reopen it on the original device or choose another name.")
+                    if let json = Self.encodeJSON(env) { conn.sendWebSocketText(json) }
+                    return
+                }
                 let result = self.engine.registerOrReconnectPlayer(
-                    existingId: msg.playerId,
-                    name: msg.name ?? "",
+                    existingId: seat?.isAI == true ? nil : seat?.id,
+                    name: name,
                     colorHex: msg.colorHex,
                     signatureDataURL: msg.signatureDataURL,
                     spokenName: msg.spokenName,
-                    occupation: msg.occupation
+                    occupation: msg.occupation,
+                    fromPodium: true
                 )
                 switch result {
                 case .success(let player):
                     conn.boundPlayerId = player.id
-                    let joinedEnv = ServerEnvelope(type: "joined", snapshot: self.engine.makePublicSnapshot(), playerId: player.id, error: nil, lockoutMs: nil, sfx: nil, audioURL: nil)
+                    let token = self.playerSeatTokens[player.id] ?? UUID().uuidString
+                    self.playerSeatTokens[player.id] = token
+                    let joinedEnv = ServerEnvelope(type: "joined", snapshot: self.snapshot(for: conn), playerId: player.id, seatToken: token)
                     if let json = Self.encodeJSON(joinedEnv) { conn.sendWebSocketText(json) }
                 case .failure(let err):
                     let errEnv = ServerEnvelope(type: "error", snapshot: nil, playerId: nil, error: err.localizedDescription, lockoutMs: nil, sfx: nil, audioURL: nil)
                     if let json = Self.encodeJSON(errEnv) { conn.sendWebSocketText(json) }
                 }
 
+            case "begin_ruling_challenge", "submit_ruling_challenge", "vote_ruling_challenge", "withdraw_ruling_challenge":
+                guard let pid = conn.boundPlayerId, let id = msg.reqId.flatMap(UUID.init(uuidString:)) else { return }
+                switch msg.type {
+                case "begin_ruling_challenge":
+                    self.engine.beginRulingChallenge(id: id, playerId: pid)
+                case "submit_ruling_challenge":
+                    self.engine.submitRulingChallenge(id: id, playerId: pid, wording: msg.text)
+                case "vote_ruling_challenge":
+                    if let mode = msg.mode, ["credit", "keep"].contains(mode) {
+                        self.engine.voteOnRulingChallenge(id: id, playerId: pid, approve: mode == "credit")
+                    }
+                default:
+                    self.engine.withdrawRulingChallenge(id: id, playerId: pid)
+                }
+
+            case "set_group_ready":
+                if let pid = conn.boundPlayerId, let id = msg.reqId.flatMap(UUID.init(uuidString:)),
+                   let mode = msg.mode, ["ready", "unready"].contains(mode) {
+                    self.engine.setGroupReady(playerId: pid, roomID: id, ready: mode == "ready")
+                }
+
+            case "leave_group_series":
+                if let pid = conn.boundPlayerId, let id = msg.reqId.flatMap(UUID.init(uuidString:)) {
+                    self.engine.leaveGroupSeries(playerId: pid, roomID: id)
+                }
+
+            case "pass_group_pick":
+                if let pid = conn.boundPlayerId, let token = msg.reqId.flatMap(UUID.init(uuidString:)) {
+                    self.engine.passGroupPick(playerId: pid, token: token)
+                }
+
             case "set_spoken_name":
-                if let pid = conn.boundPlayerId ?? msg.playerId {
+                if let pid = playerID {
                     self.engine.setPlayerSpokenName(playerId: pid, spokenName: msg.spokenName)
                 }
 
             case "set_occupation":
-                if let pid = conn.boundPlayerId ?? msg.playerId {
+                if let pid = playerID {
                     self.engine.setPlayerOccupation(playerId: pid, occupation: msg.occupation)
                 }
 
             case "test_name_pronunciation":
-                let pid = conn.boundPlayerId ?? msg.playerId
+                let pid = playerID
                 let display = msg.name ?? (pid.flatMap { self.engine.player(id: $0)?.name }) ?? ""
                 self.engine.testPlayerSpokenName(displayName: display, spokenName: msg.spokenName)
 
             case "teach_name_pronunciation":
-                let pid = conn.boundPlayerId ?? msg.playerId
+                let pid = playerID
                 let display = msg.name ?? (pid.flatMap { self.engine.player(id: $0)?.name }) ?? ""
                 let audio = msg.audioBase64.flatMap { Data(base64Encoded: $0) }
                 let mime = msg.audioMimeType ?? "audio/wav"
@@ -745,19 +816,24 @@ public final class LocalGameServer: ObservableObject {
                 }
 
             case "buzz":
-                if let pid = conn.boundPlayerId ?? msg.playerId {
+                if let pid = conn.boundPlayerId {
                     self.engine.handleBuzz(playerId: pid)
                 }
 
+            case "mic_activity":
+                if let pid = conn.boundPlayerId {
+                    self.engine.noteMicActivity(playerId: pid)
+                }
+
             case "select_clue":
-                if let pid = conn.boundPlayerId ?? msg.playerId,
+                if let pid = playerID,
                    let cIdx = msg.categoryIndex,
                    let qIdx = msg.clueIndex {
                     self.engine.selectClue(categoryIndex: cIdx, clueIndex: qIdx, byPlayerId: pid)
                 }
 
             case "live_transcript":
-                if let pid = conn.boundPlayerId ?? msg.playerId {
+                if let pid = conn.boundPlayerId {
                     self.engine.handleLiveTranscript(
                         playerId: pid,
                         text: msg.text ?? msg.textAnswer ?? "",
@@ -766,7 +842,7 @@ public final class LocalGameServer: ObservableObject {
                 }
 
             case "live_audio_preview":
-                if let pid = conn.boundPlayerId ?? msg.playerId,
+                if let pid = conn.boundPlayerId,
                    let audio = msg.audioBase64.flatMap({ Data(base64Encoded: $0) }),
                    !audio.isEmpty {
                     self.engine.handleLiveAudioPreview(
@@ -778,7 +854,7 @@ public final class LocalGameServer: ObservableObject {
                 }
 
             case "select_clue_voice":
-                if let pid = conn.boundPlayerId ?? msg.playerId {
+                if let pid = playerID {
                     let audio = msg.audioBase64.flatMap { Data(base64Encoded: $0) }
                     self.engine.handleVoiceClueSelection(
                         playerId: pid,
@@ -790,12 +866,12 @@ public final class LocalGameServer: ObservableObject {
                 }
 
             case "submit_wager":
-                if let pid = conn.boundPlayerId ?? msg.playerId, let w = msg.wager {
+                if let pid = playerID, let w = msg.wager {
                     self.engine.submitDailyDoubleWager(playerId: pid, wager: w)
                 }
 
             case "submit_wager_voice":
-                if let pid = conn.boundPlayerId ?? msg.playerId {
+                if let pid = playerID {
                     let audio = msg.audioBase64.flatMap { Data(base64Encoded: $0) }
                     self.engine.handleVoiceWager(
                         playerId: pid,
@@ -807,7 +883,7 @@ public final class LocalGameServer: ObservableObject {
                 }
 
             case "submit_answer":
-                if let pid = conn.boundPlayerId ?? msg.playerId {
+                if let pid = conn.boundPlayerId {
                     let audio = msg.audioBase64.flatMap { Data(base64Encoded: $0) }
                     self.engine.evaluatePlayerResponse(
                         playerId: pid,
@@ -819,12 +895,12 @@ public final class LocalGameServer: ObservableObject {
                 }
 
             case "submit_final_wager":
-                if let pid = conn.boundPlayerId ?? msg.playerId, let w = msg.wager {
+                if let pid = playerID, let w = msg.wager {
                     self.engine.submitFinalWager(playerId: pid, wager: w)
                 }
 
             case "submit_final_answer":
-                if let pid = conn.boundPlayerId ?? msg.playerId {
+                if let pid = playerID {
                     let audio = msg.audioBase64.flatMap { Data(base64Encoded: $0) }
                     self.engine.submitFinalResponse(
                         playerId: pid,
@@ -844,6 +920,11 @@ public final class LocalGameServer: ObservableObject {
 
     private func handleFetchAsset(conn: any GameClientSession, reqId: String, path: String) {
         guard !reqId.isEmpty else { return }
+        if path == "/fraunces.ttf", let data = Self.frauncesFont {
+            let env = ServerEnvelope(type: "asset_response", reqId: reqId, mimeType: "font/ttf", dataBase64: data.base64EncodedString())
+            if let json = Self.encodeJSON(env) { conn.sendWebSocketText(json) }
+            return
+        }
         if path == "/qr.png" {
             let png = NetworkUtils.makeQRCodePNG(from: engine.joinURL, scale: 12) ?? Data()
             let env = ServerEnvelope(type: "asset_response", reqId: reqId, mimeType: "image/png", dataBase64: png.base64EncodedString())
@@ -885,12 +966,33 @@ public final class LocalGameServer: ObservableObject {
         return list
     }
 
+    private func snapshot(for client: any GameClientSession) -> PublicGameSnapshot {
+        var state = engine.makePublicSnapshot()
+        if let playerId = client.boundPlayerId, !client.isHostClient, !client.isTVClient {
+            engine.applyPrivateCaptions(to: &state, for: playerId)
+        }
+        if !client.isTVClient {
+            state.rulingChallenges = engine.rulingReviews(playerId: client.boundPlayerId, host: client.isHostClient)
+        }
+        return state
+    }
+
     private func broadcastSnapshot(_ snapshot: PublicGameSnapshot, sfx: String?, audioURL: String?) {
-        let env = ServerEnvelope(type: "state", snapshot: snapshot, playerId: nil, error: nil, lockoutMs: nil, sfx: sfx, audioURL: audioURL)
+        let env = ServerEnvelope(type: "state", snapshot: snapshot, sfx: sfx, audioURL: audioURL)
         guard let text = Self.encodeJSON(env) else { return }
 
         for client in allActiveSessions() {
-            client.sendWebSocketText(text)
+            if !client.isTVClient && (client.boundPlayerId != nil || client.isHostClient) {
+                var state = snapshot
+                if let playerId = client.boundPlayerId, !client.isHostClient, !client.isTVClient {
+                    engine.applyPrivateCaptions(to: &state, for: playerId)
+                }
+                state.rulingChallenges = engine.rulingReviews(playerId: client.boundPlayerId, host: client.isHostClient)
+                let personalized = ServerEnvelope(type: "state", snapshot: state, sfx: sfx, audioURL: audioURL)
+                if let json = Self.encodeJSON(personalized) { client.sendWebSocketText(json) }
+            } else {
+                client.sendWebSocketText(text)
+            }
         }
     }
 
@@ -1065,6 +1167,7 @@ public final class LocalGameServer: ObservableObject {
                         mode: effectiveMode,
                         trulyRandom: effectiveRandom,
                         bankCandidates: candidates,
+                        recentClues: store.questionBank.recentlyPlayedClues,
                         hostProfile: self.settings.activeHostProfile,
                         config: llmCfg
                     ) { status in
@@ -1093,6 +1196,7 @@ public final class LocalGameServer: ObservableObject {
                         mode: effectiveMode,
                         trulyRandom: effectiveRandom,
                         bankCandidates: candidates,
+                        recentClues: store.questionBank.recentlyPlayedClues,
                         hostProfile: self.settings.activeHostProfile,
                         config: llmCfg
                     ) { status in
