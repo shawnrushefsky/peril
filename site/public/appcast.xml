@@ -6,6 +6,38 @@
     <description>Official macOS releases for PERIL! — Living-Room Quiz Show.</description>
     <language>en</language>
     <item>
+      <title>Version 1.3.2</title>
+      <pubDate>Mon, 28 Dec 2026 18:50:30 +0000</pubDate>
+      <sparkle:version>6</sparkle:version>
+      <sparkle:shortVersionString>1.3.2</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[
+        <style>
+          body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; line-height: 1.5; margin: 12px 16px; }
+          h2 { font-size: 16px; margin: 0 0 8px; }
+          h3 { font-size: 13.5px; margin: 12px 0 4px; }
+          ul { margin: 6px 0 10px; padding-left: 18px; }
+          li { margin: 4px 0; }
+          code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; padding: 1px 4px; border-radius: 4px; background: rgba(127,127,127,0.16); }
+          .footer-link { margin-top: 12px; font-size: 12px; opacity: 0.78; }
+          @media (prefers-color-scheme: dark) { body { color: #f2f2f7; } a { color: #ffd460; } }
+        </style>
+        <h2>What's New in PERIL! v1.3.2</h2>
+        <ul>
+          <li>Challenge a ruling or vote on a review from prominent controls on the phone podium. Play continues while a review is open.</li>
+          <li>An overturned ruling credits the contestant and gives them the next board pick. TV and phones announce the reversal, and the host reads it aloud when spoken host audio is enabled.</li>
+          <li>Name doodles fill more of the TV nameplate without stretching, including drawings already saved.</li>
+        </ul>
+        <p class="footer-link"><a href="https://github.com/shawnrushefsky/peril/releases/tag/v1.3.2">View full release notes on GitHub</a></p>
+      ]]></description>
+      <enclosure
+        url="https://github.com/shawnrushefsky/peril/releases/download/v1.3.2/Peril.dmg"
+        length="32265771"
+        type="application/octet-stream"
+        sparkle:edSignature="soEsXFG8csX2BHGcW0za++vj77Z3Gg7s1M15fm5zUo0IaaVKCsQ+44OOoe75dl3McrYIPF2LKgeQmIoqHY6hAg=="
+      />
+    </item>
+    <item>
       <title>Version 1.3.1</title>
       <pubDate>Mon, 28 Dec 2026 17:52:16 +0000</pubDate>
       <sparkle:version>5</sparkle:version>
