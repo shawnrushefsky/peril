@@ -5,6 +5,7 @@ import SwiftUI
 /// Uses explicit viewport-driven GeometryReader sizing so it fills 1080p / 4K / windowed displays cleanly.
 public struct TVBoardView: View {
     @ObservedObject public var engine: GameEngine
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let tvManager: TVWindowManager?
     private let audioOutput: AudioOutputManager?
     private let interactivePlayerId: String?
@@ -18,10 +19,10 @@ public struct TVBoardView: View {
     @State private var transitioningFromDailyDouble: Bool = false
     @State private var clueTransitionCleanupTask: Task<Void, Never>?
 
-    private let stageDeep = Color(red: 0.015, green: 0.025, blue: 0.14)
-    private let boardBlueTop = Color(red: 0.04, green: 0.08, blue: 0.95)
+    private let stageDeep = StudioPalette.stageDeep
+    private let boardBlueTop = StudioPalette.boardBlueTop
     private let boardBlueBottom = Color(red: 0.02, green: 0.05, blue: 0.68)
-    private let gold = Color(red: 1.0, green: 0.80, blue: 0.0)
+    private let gold = StudioPalette.gold
     private let emerald = Color(red: 0.09, green: 0.84, blue: 0.49)
     private let crimson = Color(red: 1.0, green: 0.28, blue: 0.34)
 
@@ -48,7 +49,7 @@ public struct TVBoardView: View {
             let padTop = max(18, h * 0.022)
             let padBottom = max(16, h * 0.020)
             let topBarHeight = max(44, h * 0.062)
-            let podiumHeight = max(92, h * 0.135)
+            let podiumHeight = engine.players.count > 4 ? max(142, h * 0.235) : max(100, h * 0.15)
             let vGap = max(12, h * 0.016)
             let stageHeight = max(200, h - padTop - padBottom - topBarHeight - podiumHeight - vGap * 2)
             let stageWidth = max(400, w - padH * 2)
@@ -177,6 +178,12 @@ public struct TVBoardView: View {
                 columnCount: max(1, engine.currentCategories.count)
             )
 
+        guard !reduceMotion else {
+            clueRevealProgress = 1
+            isAnimatingClueEntrance = false
+            transitioningFromDailyDouble = false
+            return
+        }
         transitioningFromDailyDouble = fromDD
         activeTransitionStyle = style
         activeTransitionAnchor = anchor
@@ -254,6 +261,24 @@ public struct TVBoardView: View {
 
     @ViewBuilder
     private func stageContent(width: CGFloat, height: CGFloat, scale: CGFloat) -> some View {
+        if let end = engine.readyRoom?.countdownEndsAt {
+            clueCardBackground.overlay {
+                TimelineView(.periodic(from: .now, by: 0.2)) { context in
+                    let remaining = max(1, Int(ceil(Double(end) / 1000 - context.date.timeIntervalSince1970)))
+                    VStack(spacing: 18 * scale) {
+                        Text("EVERYONE IS READY")
+                            .font(.system(size: 35 * scale, weight: .black))
+                            .foregroundStyle(gold)
+                        Text("Starting in")
+                            .font(.system(size: 59 * scale, weight: .heavy))
+                            .foregroundStyle(.white)
+                        Text("\(remaining)")
+                            .font(.system(size: 128 * scale, weight: .black).monospacedDigit())
+                            .foregroundStyle(.white)
+                    }
+                }
+            }
+        } else {
         switch engine.phase {
         case .lobby:
             lobbyStage(width: width, height: height, scale: scale)
@@ -300,6 +325,7 @@ public struct TVBoardView: View {
             finalPerilStage(scale: scale)
         case .gameOver:
             gameOverStage(scale: scale)
+        }
         }
     }
 
@@ -372,9 +398,19 @@ public struct TVBoardView: View {
                         .font(.system(size: 24 * scale, weight: .black, design: .rounded))
                         .tracking(4 * scale)
                         .foregroundStyle(gold)
-                    Text("\(engine.players.count) contestant\(engine.players.count == 1 ? "" : "s") ready")
-                        .font(.system(size: 19 * scale, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.85))
+                    if let room = engine.readyRoom {
+                        Text(room.humanPlayerCount == 0 ? "Waiting for players" :
+                             "\(room.readyPlayerIds.count) of \(room.humanPlayerCount) ready")
+                            .font(.system(size: 28 * scale, weight: .semibold))
+                            .foregroundStyle(.white)
+                        Text("Tap Ready on your phone")
+                            .font(.system(size: 24 * scale, weight: .semibold))
+                            .foregroundStyle(.white)
+                    } else {
+                        Text("\(engine.players.count) players joined")
+                            .font(.system(size: 25 * scale, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
                 }
             }
             .padding(.horizontal, 48 * scale)
@@ -396,7 +432,7 @@ public struct TVBoardView: View {
         let spotlightIndex = spotlightPlayer.flatMap { sp in
             engine.players.firstIndex(where: { $0.id == sp.id })
         }
-        let hasContestantBios = (engine.round == .single && engine.players.contains(where: { $0.hasOccupation }))
+        let hasContestantBios = (engine.round == .single && (engine.phoneGroupPlay || engine.players.contains(where: { $0.hasOccupation })))
 
         return ZStack {
             clueCardBackground
@@ -747,7 +783,7 @@ public struct TVBoardView: View {
                             .overlay(Capsule().stroke(gold.opacity(0.75), lineWidth: 1.8))
 
                             Text(ctx.clue.prompt.uppercased())
-                                .font(.custom("Georgia-Bold", size: 34 * scale))
+                                .font(.custom(StudioTypography.clueFace, size: 34 * scale))
                                 .minimumScaleFactor(0.45)
                                 .multilineTextAlignment(.center)
                                 .lineSpacing(6 * scale)
@@ -777,7 +813,7 @@ public struct TVBoardView: View {
                     }
 
                     Text((ctx?.clue.prompt ?? "").uppercased())
-                        .font(.custom("Georgia-Bold", size: 48 * scale))
+                        .font(.custom(StudioTypography.clueFace, size: 48 * scale))
                         .minimumScaleFactor(0.45)
                         .multilineTextAlignment(.center)
                         .lineSpacing(7 * scale)
@@ -827,52 +863,33 @@ public struct TVBoardView: View {
                                 .overlay(Capsule().stroke(gold, lineWidth: 2.5))
                                 .shadow(color: gold.opacity(0.45), radius: 14 * scale)
                             } else {
-                                TimelineView(.animation(minimumInterval: 0.12)) { tl in
-                                    let t = tl.date.timeIntervalSinceReferenceDate
+                                TimelineView(.animation(minimumInterval: 0.1)) { timeline in
+                                    let now = timeline.date.timeIntervalSince1970
+                                    let pickingUpAudio = now * 1000 < Double(engine.micActivityUntilEpochMs ?? 0)
+                                    let height = 24 * scale
                                     HStack(spacing: 12 * scale) {
-                                        Circle()
-                                            .fill(emerald)
-                                            .frame(width: 12 * scale, height: 12 * scale)
-                                            .opacity(0.45 + 0.55 * abs(sin(t * 4.5)))
-                                            .shadow(color: emerald, radius: 6 * scale)
-                                        Text("MIC LIVE • \(bp.name.uppercased()) IS SPEAKING")
-                                            .font(.system(size: 22 * scale, weight: .black))
-                                            .tracking(1.4 * scale)
+                                        Image(systemName: "mic.fill")
+                                            .font(.system(size: 20 * scale, weight: .bold))
+                                            .foregroundStyle(pickingUpAudio ? emerald : .white)
+                                        Text("\(bp.name.uppercased()) IS ANSWERING")
+                                            .font(.system(size: 23 * scale, weight: .black))
                                             .foregroundStyle(.white)
-                                        HStack(spacing: 3.5 * scale) {
-                                            ForEach(0..<5, id: \.self) { idx in
-                                                let h = 8.0 + 14.0 * abs(sin(t * 6.5 + Double(idx) * 0.9))
+                                        HStack(spacing: 4 * scale) {
+                                            ForEach(0..<5, id: \.self) { index in
+                                                let pulse = abs(sin(now * 17 + Double(index) * 1.3))
                                                 Capsule()
-                                                    .fill(emerald)
-                                                    .frame(width: 4 * scale, height: h * scale)
+                                                    .fill(pickingUpAudio ? emerald : .white.opacity(0.35))
+                                                    .frame(width: 4 * scale, height: (pickingUpAudio ? 6 + 18 * pulse : 5) * scale)
                                             }
                                         }
-                                        .frame(height: 24 * scale)
+                                        .frame(height: height)
+                                        .accessibilityLabel(pickingUpAudio ? "Microphone picking up sound" : "Waiting for sound")
                                     }
                                     .padding(.horizontal, 26 * scale)
                                     .padding(.vertical, 10 * scale)
                                     .background(Color.black.opacity(0.55), in: Capsule())
-                                    .overlay(Capsule().stroke(emerald, lineWidth: 2.5))
-                                    .shadow(color: emerald.opacity(0.45), radius: 14 * scale)
+                                    .overlay(Capsule().stroke(pickingUpAudio ? emerald : .white.opacity(0.5), lineWidth: 2.5))
                                 }
-
-                                let liveText = ctx?.liveTranscript?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                                HStack(spacing: 10 * scale) {
-                                    Image(systemName: "waveform")
-                                        .font(.system(size: 22 * scale, weight: .bold))
-                                        .foregroundStyle(liveText.isEmpty ? emerald.opacity(0.75) : emerald)
-                                    Text(liveText.isEmpty ? "Listening for your question..." : "\"\(liveText)\"")
-                                        .font(.system(size: (liveText.isEmpty ? 24 : 30) * scale, weight: liveText.isEmpty ? .semibold : .bold))
-                                        .foregroundStyle(liveText.isEmpty ? .white.opacity(0.8) : .white)
-                                        .multilineTextAlignment(.center)
-                                        .minimumScaleFactor(0.7)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                                .padding(.horizontal, 30 * scale)
-                                .padding(.vertical, 12 * scale)
-                                .background(Color.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 16 * scale))
-                                .overlay(RoundedRectangle(cornerRadius: 16 * scale).stroke(emerald.opacity(liveText.isEmpty ? 0.5 : 0.95), lineWidth: 2.5))
-                                .shadow(color: emerald.opacity(0.35), radius: 14 * scale)
                             }
                         }
                     } else if engine.phase == .judging {
@@ -954,9 +971,11 @@ public struct TVBoardView: View {
                 Spacer()
 
                 if engine.phase == .finalCategoryWager {
-                    Text("LOCK IN YOUR WAGERS")
+                    Text(engine.finalWagersWaitingForReviews ? "WAGERS OPEN AFTER REVIEW" : "LOCK IN YOUR WAGERS")
                         .font(.system(size: 56 * scale, weight: .black))
                         .foregroundStyle(.white)
+                        .minimumScaleFactor(0.65)
+                        .lineLimit(1)
                     HStack(spacing: 16 * scale) {
                         ForEach(engine.players) { p in
                             let locked = fc?.submissions[p.id]?.wager != nil
@@ -970,7 +989,7 @@ public struct TVBoardView: View {
                     }
                 } else if engine.phase == .finalClueAnswering {
                     Text((fc?.prompt ?? "").uppercased())
-                        .font(.custom("Georgia-Bold", size: 44 * scale))
+                        .font(.custom(StudioTypography.clueFace, size: 44 * scale))
                         .minimumScaleFactor(0.5)
                         .multilineTextAlignment(.center)
                         .foregroundStyle(.white)
@@ -1004,7 +1023,7 @@ public struct TVBoardView: View {
                             .shadow(color: .black.opacity(0.85), radius: 4, y: 2)
                     } else if let prompt = fc?.prompt, !prompt.isEmpty {
                         Text(prompt.uppercased())
-                            .font(.custom("Georgia-Bold", size: 28 * scale))
+                            .font(.custom(StudioTypography.clueFace, size: 28 * scale))
                             .minimumScaleFactor(0.6)
                             .multilineTextAlignment(.center)
                             .foregroundStyle(.white.opacity(0.9))
@@ -1033,7 +1052,7 @@ public struct TVBoardView: View {
                                     .background((isRight ? emerald : crimson).opacity(0.9), in: Capsule())
                             }
                             Text("\"\(sub?.responseText?.isEmpty == false ? sub!.responseText! : "(No response)")\"")
-                                .font(.custom("Georgia-Bold", size: 36 * scale))
+                                .font(.custom(StudioTypography.clueFace, size: 36 * scale))
                                 .foregroundStyle(isRight ? emerald : crimson)
                                 .multilineTextAlignment(.center)
                             if wagerRevealed {
@@ -1093,7 +1112,9 @@ public struct TVBoardView: View {
         }
         let winner = ranked.first
         let headline: String
-        if let t = tournament {
+        if engine.hasActiveRulingReviews {
+            headline = "SCORES UNDER REVIEW"
+        } else if let t = tournament {
             let seriesPrefix = t.seriesTitle.map { "\($0.uppercased()) • " } ?? ""
             headline = t.isComplete
                 ? "\(seriesPrefix)CHAMPION OF CHAMPIONS • \(t.totalGames)-GAME TOTAL"
@@ -1121,7 +1142,7 @@ public struct TVBoardView: View {
                     .foregroundStyle(gold)
                     .multilineTextAlignment(.center)
 
-                if let winner {
+                if let winner, !engine.hasActiveRulingReviews {
                     let topScore = tournament.map { $0.priorTotal(for: winner.id) } ?? winner.score
                     Text(winner.name)
                         .font(.system(size: 72 * scale, weight: .black, design: .rounded))
@@ -1180,118 +1201,130 @@ public struct TVBoardView: View {
     // MARK: - Player Lecterns / Podium Strip
 
     private func podiumStrip(width: CGFloat, height: CGFloat, scale: CGFloat) -> some View {
-        HStack(spacing: 14 * scale) {
-            if engine.players.isEmpty {
-                Text("Waiting for couch players to scan the QR code...")
-                    .font(.system(size: 22 * scale, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.75))
+        let players = engine.players
+        let columns = min(4, max(1, players.count))
+        let rowCount = max(1, (players.count + columns - 1) / columns)
+        let spacing = 10 * scale
+        let rowHeight = (height - CGFloat(rowCount - 1) * spacing) / CGFloat(rowCount)
+        return VStack(spacing: spacing) {
+            if players.isEmpty {
+                Text("Scan the QR code to join")
+                    .font(.system(size: 24 * scale, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.85))
             } else {
-                ForEach(engine.players) { player in
-                    let isSelector = (engine.selectingPlayerId == player.id && engine.phase == .board)
-                    let isSpotlight = (engine.phase == .roundIntro && engine.introSpotlightPlayerId == player.id)
-                    let isBuzzed = (engine.activeClue?.activeBuzzerPlayerId == player.id && (engine.phase == .playerAnswering || engine.phase == .judging))
-                    let accent = Color(hex: player.colorHex) ?? gold
-                    let showDelta = (engine.phase == .clueResult || engine.phase == .reboundPause)
-                        && engine.activeClue?.lastAnsweredPlayerId == player.id
-                        && engine.activeClue?.lastAwardedDelta != nil
-                    let deltaVal = engine.activeClue?.lastAwardedDelta ?? 0
-
-                    VStack(spacing: 0) {
-                        // Prominent glowing podium highlight bar in player's chosen color
-                        Rectangle()
-                            .fill(accent)
-                            .frame(height: 7 * scale)
-                            .shadow(color: accent.opacity(0.95), radius: 8 * scale)
-
-                        VStack(spacing: 5 * scale) {
-                            Text(formatMoney(player.score))
-                                .font(.system(size: 26 * scale, weight: .black, design: .monospaced))
-                                .foregroundStyle(player.score < 0 ? crimson : .white)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 3 * scale)
-                                .background(Color(red: 0.01, green: 0.02, blue: 0.16), in: RoundedRectangle(cornerRadius: 8 * scale))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8 * scale)
-                                        .stroke(accent.opacity(0.6), lineWidth: 1.5)
-                                )
-
-                            if engine.tournament != nil {
-                                Text("TOTAL \(formatMoney(engine.tournamentCumulativeScore(for: player.id)))")
-                                    .font(.system(size: 11 * scale, weight: .black, design: .monospaced))
-                                    .foregroundStyle(gold)
-                            }
-
-                            if let sigImage = decodeSignatureImage(player.signatureDataURL) {
-                                Image(nsImage: sigImage)
-                                    .resizable()
-                                    .scaledToFit()
-                                    .frame(height: 24 * scale)
-                            }
-
-                            HStack(spacing: 6 * scale) {
-                                Circle()
-                                    .fill(player.isConnected ? accent : Color.gray)
-                                    .frame(width: 10 * scale, height: 10 * scale)
-                                    .shadow(color: player.isConnected ? accent.opacity(0.9) : .clear, radius: 4 * scale)
-                                Text(player.name)
-                                    .font(.system(size: 18 * scale, weight: .black))
-                                    .foregroundStyle(.white)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.72)
-                                if player.isAI {
-                                    Text("AI")
-                                        .font(.system(size: 10 * scale, weight: .black, design: .rounded))
-                                        .foregroundStyle(Color(red: 0.02, green: 0.05, blue: 0.22))
-                                        .padding(.horizontal, 5 * scale)
-                                        .padding(.vertical, 1.5 * scale)
-                                        .background(gold.opacity(0.92), in: Capsule())
-                                }
-                                if isSelector {
-                                    Image(systemName: "mic.fill")
-                                        .font(.system(size: 14 * scale))
-                                        .foregroundStyle(gold)
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 10 * scale)
-                        .padding(.vertical, 8 * scale)
-                    }
-                    .frame(maxWidth: 280 * scale, maxHeight: height)
-                    .background(
-                        LinearGradient(
-                            colors: [
-                                accent.opacity((isBuzzed || isSpotlight) ? 0.56 : (isSelector ? 0.42 : 0.30)),
-                                Color(red: 0.04, green: 0.08, blue: 0.48),
-                                Color(red: 0.02, green: 0.04, blue: 0.28)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 12 * scale))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12 * scale)
-                            .stroke(isBuzzed ? emerald : ((isSelector || isSpotlight) ? gold : accent), lineWidth: (isBuzzed || isSpotlight) ? 4.5 : (isSelector ? 3.5 : 2.8))
-                    )
-                    .overlay(alignment: .topTrailing) {
-                        if showDelta {
-                            Text("\(deltaVal >= 0 ? "+" : "")\(formatMoney(deltaVal))")
-                                .font(.system(size: 17 * scale, weight: .black, design: .monospaced))
-                                .foregroundStyle(deltaVal >= 0 ? Color.black : Color.white)
-                                .padding(.horizontal, 10 * scale)
-                                .padding(.vertical, 4 * scale)
-                                .background(deltaVal >= 0 ? emerald : crimson, in: Capsule())
-                                .shadow(color: .black.opacity(0.45), radius: 6, y: 2)
-                                .offset(x: -8 * scale, y: -16 * scale)
-                                .transition(.scale.combined(with: .opacity))
+                ForEach(0..<rowCount, id: \.self) { row in
+                    HStack(spacing: spacing) {
+                        ForEach(Array(players.dropFirst(row * columns).prefix(columns))) { player in
+                            podiumCard(player, height: rowHeight, scale: scale)
                         }
                     }
-                    .shadow(color: isBuzzed ? emerald.opacity(0.88) : ((isSelector || isSpotlight) ? gold.opacity(0.75) : accent.opacity(0.55)), radius: (isBuzzed || isSpotlight) ? 18 : 13)
-                    .offset(y: (isBuzzed || isSpotlight) ? -6 : 0)
                 }
             }
         }
         .frame(width: width, height: height)
+    }
+
+    private func podiumCard(_ player: Player, height: CGFloat, scale: CGFloat) -> some View {
+        let disconnected = !player.isAI && !player.isConnected
+        let picking = engine.phase == .board && engine.selectingPlayerId == player.id && !disconnected
+        let buzzWon = engine.activeClue?.activeBuzzerPlayerId == player.id
+            && (engine.phase == .playerAnswering || engine.phase == .judging)
+        let accent = Color(hex: player.colorHex) ?? gold
+        let delta = engine.activeClue?.lastAnsweredPlayerId == player.id
+            && (engine.phase == .clueResult || engine.phase == .reboundPause)
+            ? engine.activeClue?.lastAwardedDelta : nil
+
+        return VStack(spacing: 0) {
+            Rectangle().fill(accent).frame(height: 5 * scale)
+            HStack(spacing: 11 * scale) {
+                VStack(alignment: .leading, spacing: 2 * scale) {
+                    Text(player.name)
+                        .font(.system(size: 23 * scale, weight: .heavy))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.72)
+                    if let streak = engine.streakByPlayerId[player.id], streak >= 3 {
+                        Text("\(streak) in a row")
+                            .font(.system(size: 19 * scale, weight: .heavy).monospacedDigit())
+                            .foregroundStyle(gold)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                    if disconnected {
+                        Label("Disconnected", systemImage: "wifi.slash")
+                            .font(.system(size: 18 * scale, weight: .heavy))
+                            .foregroundStyle(StudioPalette.softText)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    } else if buzzWon {
+                        Label("Buzz won", systemImage: "ellipsis")
+                            .font(.system(size: 18 * scale, weight: .heavy))
+                    } else if let room = engine.readyRoom, !player.isAI {
+                        Text(room.readyPlayerIds.contains(player.id) ? "Ready" : "Getting ready")
+                            .font(.system(size: 18 * scale, weight: .semibold))
+                            .foregroundStyle(StudioPalette.softText)
+                    } else if picking {
+                        Text("Picks next")
+                            .font(.system(size: 18 * scale, weight: .semibold))
+                            .foregroundStyle(gold)
+                    }
+                }
+                if let sigImage = decodeSignatureImage(player.signatureDataURL) {
+                    Image(nsImage: sigImage)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(minWidth: 30 * scale, maxWidth: 116 * scale, maxHeight: 58 * scale)
+                        .accessibilityHidden(true)
+                }
+                Spacer(minLength: 0)
+                VStack(alignment: .trailing, spacing: 2 * scale) {
+                    Text(formatMoney(player.score))
+                        .font(.system(size: 30 * scale, weight: .black).monospacedDigit())
+                        .foregroundStyle(player.score < 0 ? crimson : gold)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                    if let delta, delta != 0 {
+                        Text((delta > 0 ? "+" : "") + formatMoney(delta))
+                            .font(.system(size: 19 * scale, weight: .heavy).monospacedDigit())
+                            .foregroundStyle(delta > 0 ? emerald : crimson)
+                    } else if engine.tournament != nil {
+                        Text("Total \(formatMoney(engine.tournamentCumulativeScore(for: player.id)))")
+                            .font(.system(size: 17 * scale, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(StudioPalette.softText)
+                    }
+                }
+            }
+            .padding(.horizontal, 13 * scale)
+            .frame(maxHeight: .infinity)
+        }
+        .foregroundStyle(.white)
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
+        .background(StudioPalette.panelBgElevated, in: RoundedRectangle(cornerRadius: 10 * scale))
+        .clipShape(RoundedRectangle(cornerRadius: 10 * scale))
+        .overlay {
+            if buzzWon {
+                RoundedRectangle(cornerRadius: 10 * scale)
+                    .strokeBorder(.white, lineWidth: 3 * scale)
+                RoundedRectangle(cornerRadius: 7 * scale)
+                    .strokeBorder(.white, lineWidth: 1.5 * scale)
+                    .padding(5 * scale)
+            } else if picking {
+                let frame = RoundedRectangle(cornerRadius: 10 * scale)
+                frame.strokeBorder(gold.opacity(0.7), lineWidth: 2 * scale)
+                if !reduceMotion {
+                    TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+                        let turn = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3.4) / 3.4
+                        frame.strokeBorder(
+                            AngularGradient(colors: [.clear, .clear, gold, .white, gold, .clear],
+                                            center: .center, angle: .degrees(turn * 360)),
+                            lineWidth: 3 * scale
+                        )
+                    }
+                    .accessibilityHidden(true)
+                    .allowsHitTesting(false)
+                }
+            }
+        }
     }
 
     /// Iconic symmetrical 9-segment Jeopardy podium countdown lights (extinguish inward from both ends!).

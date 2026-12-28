@@ -14,6 +14,8 @@ public struct HostStudioView: View {
     @State private var kokoroVoices: [ElevenLabsVoice] = []
     @State private var isFetchingVoices = false
     @State private var searchText = ""
+    @StateObject private var previewAudio = HostAudioService()
+    @State private var auditionTask: Task<Void, Never>?
     @State private var auditioningVoiceId: String? = nil
     @State private var isAuditioningIntro = false
     @State private var isSynthesizingPrompt = false
@@ -53,50 +55,57 @@ public struct HostStudioView: View {
     }
 
     public var body: some View {
-        ZStack {
-            StudioBackdrop(animated: false)
-            VStack(spacing: 0) {
-                if showHeaderBar {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("HOST CASTING STUDIO")
-                                .font(.system(size: 20, weight: .black, design: .rounded))
-                                .tracking(1.6)
-                                .foregroundStyle(StudioPalette.goldGradient)
-                            Text("Audition ElevenLabs, OpenAI Audio, or local Kokoro voices side-by-side while shaping your host's identity & Jeopardy personality.")
-                                .font(.caption)
-                                .foregroundStyle(StudioPalette.softText.opacity(0.85))
-                        }
-                        Spacer()
-                        if hostAudio.isSpeaking || auditioningVoiceId != nil || isAuditioningIntro {
-                            Button {
-                                stopAudition()
-                            } label: {
-                                Label("Stop Audio", systemImage: "stop.circle.fill")
-                            }
-                            .buttonStyle(StudioGlassButtonStyle(accent: StudioPalette.crimson))
-                        }
-                        Button("Done") {
-                            stopAudition()
-                            onDismiss?()
-                        }
-                        .buttonStyle(StudioGoldButtonStyle())
-                        .keyboardShortcut(.cancelAction)
+        VStack(spacing: 0) {
+            if showHeaderBar {
+                StudioSheetHeader(title: "Host Studio", subtitle: "Voice and personality") {
+                    Button("Done") {
+                        stopAudition()
+                        onDismiss?()
                     }
-                    .padding(16)
-                    .background(Color.black.opacity(0.26))
-                    Rectangle().fill(StudioPalette.gold.opacity(0.35)).frame(height: 1)
-                }
-
-                HSplitView {
-                    voiceDeckColumn
-                        .frame(minWidth: 300, idealWidth: 330, maxWidth: 390)
-                    personaWorkshopColumn
-                        .frame(minWidth: 370, idealWidth: 440, maxWidth: .infinity)
+                    .buttonStyle(StudioGoldButtonStyle())
+                    .keyboardShortcut(.cancelAction)
                 }
             }
+
+            HStack(alignment: .center) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Make the host your own")
+                        .font(.system(size: 32, weight: .heavy))
+                        .tracking(-1)
+                    Text("Pick a voice, then hear how it sounds with your host’s style.")
+                        .font(.system(size: 15))
+                        .foregroundStyle(StudioPalette.workspaceMuted)
+                }
+                Spacer()
+                Button("Stop audio", action: stopAudition)
+                    .buttonStyle(StudioGlassButtonStyle())
+                    .disabled(!previewAudio.isSpeaking && auditioningVoiceId == nil && !isAuditioningIntro)
+            }
+            .padding(.horizontal, 28)
+            .padding(.vertical, 19)
+
+            HStack(alignment: .top, spacing: 18) {
+                ScrollView {
+                    voiceDeckColumn
+                }
+                .frame(minWidth: 330, maxWidth: .infinity, maxHeight: .infinity)
+                .background(StudioPalette.workspacePanel, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(StudioPalette.workspaceBorder))
+
+                personaWorkshopColumn
+                    .frame(minWidth: 375, maxWidth: .infinity, maxHeight: .infinity)
+                    .background(StudioPalette.workspacePanel, in: RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(StudioPalette.workspaceBorder))
+            }
+            .padding(.horizontal, 28)
+            .padding(.bottom, 24)
         }
-        .preferredColorScheme(.dark)
+        .foregroundStyle(StudioPalette.workspaceText)
+        .background(StudioPalette.workspace)
+        .environment(\.colorScheme, .dark)
+        .tint(StudioPalette.boardBlueTop)
+        .onDisappear { stopAudition() }
+        .onChange(of: engine.phase) { _, _ in stopAudition() }
         .onAppear {
             refreshStats()
             if settings.ttsProvider == .elevenLabs && settings.hasElevenLabsKey && fetchedVoices.isEmpty {
@@ -124,19 +133,18 @@ public struct HostStudioView: View {
     private var voiceDeckColumn: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("Voice Audition Deck", systemImage: "waveform.circle.fill")
-                    .font(.headline)
+                Text("Voice")
+                    .font(.system(size: 22, weight: .heavy))
                 Spacer()
-                Toggle("", isOn: $settings.hostVoiceEnabled)
-                    .labelsHidden()
+                Toggle("Spoken host", isOn: $settings.hostVoiceEnabled)
                     .toggleStyle(.switch)
                     .controlSize(.small)
                     .help("Enable Spoken Host Voice")
             }
 
             // Voice Engine Switcher (ElevenLabs / OpenAI Audio / Kokoro Local / macOS)
-            Picker("Voice Engine", selection: $settings.ttsProvider) {
-                Text("11Labs").tag(TTSProviderKind.elevenLabs)
+            Picker("Voice provider", selection: $settings.ttsProvider) {
+                Text("ElevenLabs").tag(TTSProviderKind.elevenLabs)
                 Text("OpenAI").tag(TTSProviderKind.openAI)
                 Text("Kokoro").tag(TTSProviderKind.kokoro)
                 Text("macOS").tag(TTSProviderKind.system)
@@ -194,7 +202,7 @@ public struct HostStudioView: View {
                     .controlSize(.small)
                     Text("Expressive audio-native OpenAI voices steered by your host personality & cached on disk. (Requires an OpenAI API key; Sign in with ChatGPT OAuth is text-only.)")
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(StudioPalette.workspaceMuted)
                         .fixedSize(horizontal: false, vertical: true)
                     TextField("Filter OpenAI voices (Cedar, Marin, British...)", text: $searchText)
                         .textFieldStyle(.roundedBorder)
@@ -230,7 +238,7 @@ public struct HostStudioView: View {
                                 ProgressView().controlSize(.mini)
                                 Text("Setting up Kokoro automatically...")
                                     .font(.caption.bold())
-                                    .foregroundStyle(StudioPalette.goldBright)
+                                    .foregroundStyle(StudioPalette.gold)
                                 Spacer()
                                 Button("Cancel") {
                                     kokoroRuntime.cancelSetup()
@@ -242,11 +250,11 @@ public struct HostStudioView: View {
                                 .tint(StudioPalette.gold)
                             Text(step)
                                 .font(.caption2)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(StudioPalette.workspaceMuted)
                                 .fixedSize(horizontal: false, vertical: true)
                             Text("One-time automatic install (~196 MB). macOS Speech plays smoothly until ready.")
                                 .font(.caption2)
-                                .foregroundStyle(.secondary.opacity(0.85))
+                                .foregroundStyle(StudioPalette.workspaceMuted)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         .padding(8)
@@ -310,22 +318,20 @@ public struct HostStudioView: View {
             } else {
                 Text("Using macOS built-in System Voice (offline, zero setup). Switch to Kokoro Local or ElevenLabs anytime for studio-grade neural voices.")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(StudioPalette.workspaceMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             // Scrollable Voice Cards
             if settings.ttsProvider != .system {
-                ScrollView {
-                    LazyVStack(spacing: 8) {
-                        ForEach(displayedVoices) { voice in
-                            voiceCard(voice)
-                        }
+                LazyVStack(spacing: 6) {
+                    ForEach(displayedVoices) { voice in
+                        voiceCard(voice)
                     }
-                    .padding(.vertical, 2)
                 }
             } else {
-                Spacer()
+                Button("Preview macOS voice") { auditionCurrentHostIntro() }
+                    .buttonStyle(StudioGlassButtonStyle())
             }
 
             Divider()
@@ -339,7 +345,7 @@ public struct HostStudioView: View {
                     Text(String(format: "%.2f×", settings.voiceSpeed))
                         .font(.caption.bold())
                         .monospacedDigit()
-                        .foregroundStyle(settings.voiceSpeed > 1.02 ? StudioPalette.emerald : StudioPalette.gold)
+                        .foregroundStyle(StudioPalette.gold)
                     if abs(settings.voiceSpeed - 1.0) > 0.01 {
                         Button("Reset") {
                             engine.updateHostSpeechSpeed(1.0)
@@ -374,13 +380,13 @@ public struct HostStudioView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     if settings.ttsProvider == .kokoro {
                         HStack {
-                            Text("Voice / Blend").font(.caption).foregroundStyle(.secondary)
+                            Text("Voice / Blend").font(.caption).foregroundStyle(StudioPalette.workspaceMuted)
                             TextField("e.g. am_michael or am_michael(2)+bm_george(1)", text: $settings.kokoroVoiceId)
                                 .textFieldStyle(.roundedBorder)
                                 .controlSize(.small)
                         }
                         HStack {
-                            Text("Server URL").font(.caption).foregroundStyle(.secondary)
+                            Text("Server URL").font(.caption).foregroundStyle(StudioPalette.workspaceMuted)
                             TextField("http://127.0.0.1:8880", text: $settings.kokoroBaseURL)
                                 .textFieldStyle(.roundedBorder)
                                 .controlSize(.small)
@@ -413,35 +419,35 @@ public struct HostStudioView: View {
                         .buttonStyle(.bordered)
                         .controlSize(.mini)
                         HStack {
-                            Text("Model").font(.caption).foregroundStyle(.secondary)
+                            Text("Model").font(.caption).foregroundStyle(StudioPalette.workspaceMuted)
                             TextField("kokoro", text: $settings.kokoroModel)
                                 .textFieldStyle(.roundedBorder)
                                 .controlSize(.small)
                         }
                         Text("Tip: Supports custom voice blends like am_michael(2)+bm_george(1). Peril auto-installs and manages Kokoro locally, or connects to an existing server if one is already running.")
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(StudioPalette.workspaceMuted)
                             .fixedSize(horizontal: false, vertical: true)
                     } else if settings.ttsProvider == .openAI {
                         HStack {
-                            Text("Voice").font(.caption).foregroundStyle(.secondary)
+                            Text("Voice").font(.caption).foregroundStyle(StudioPalette.workspaceMuted)
                             TextField("cedar", text: $settings.openAITTSVoiceId)
                                 .textFieldStyle(.roundedBorder)
                                 .controlSize(.small)
                         }
                         HStack {
-                            Text("Model").font(.caption).foregroundStyle(.secondary)
+                            Text("Model").font(.caption).foregroundStyle(StudioPalette.workspaceMuted)
                             TextField("gpt-audio-mini", text: $settings.openAITTSModel)
                                 .textFieldStyle(.roundedBorder)
                                 .controlSize(.small)
                         }
                         Text("Uses OpenAI Chat Completions audio output steered by your Host Personality above — cached permanently by voice + persona + clue.")
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(StudioPalette.workspaceMuted)
                             .fixedSize(horizontal: false, vertical: true)
                     } else if settings.ttsProvider == .elevenLabs {
                         HStack {
-                            Text("Voice ID").font(.caption).foregroundStyle(.secondary)
+                            Text("Voice ID").font(.caption).foregroundStyle(StudioPalette.workspaceMuted)
                             TextField("Voice ID", text: $settings.elevenLabsVoiceId)
                                 .textFieldStyle(.roundedBorder)
                                 .controlSize(.small)
@@ -462,7 +468,7 @@ public struct HostStudioView: View {
                     HStack {
                         Text("Cache: \(audioCacheStats.clipCount) clips (\(ByteCountFormatter.string(fromByteCount: audioCacheStats.totalBytes, countStyle: .file)))")
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(StudioPalette.workspaceMuted)
                         Spacer()
                         Button("Clear Cache") {
                             ElevenLabsService.clearCache(in: settings.audioCacheDirectory)
@@ -527,12 +533,12 @@ public struct HostStudioView: View {
                         .font(.callout.bold())
                         .fixedSize(horizontal: false, vertical: true)
                     if isSelected {
-                        Text("ACTIVE")
-                            .font(.system(size: 9, weight: .black))
+                        Text("Selected")
+                            .font(.system(size: 11, weight: .bold))
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(Color.green.opacity(0.20), in: Capsule())
-                            .foregroundStyle(.green)
+                            .foregroundStyle(StudioPalette.workspaceSuccess)
                     }
                     if hasFreePreview {
                         Text(settings.ttsProvider == .kokoro ? "LOCAL $0" : "FREE SAMPLE")
@@ -540,18 +546,18 @@ public struct HostStudioView: View {
                             .padding(.horizontal, 4)
                             .padding(.vertical, 1)
                             .background(Color.blue.opacity(0.14), in: Capsule())
-                            .foregroundStyle(.blue)
+                            .foregroundStyle(StudioPalette.workspaceText)
                     }
                 }
                 if !voice.badgeSummary.isEmpty {
                     Text(voice.badgeSummary)
                         .font(.caption2.bold())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(StudioPalette.workspaceMuted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Text(voice.description)
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(StudioPalette.workspaceMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -572,11 +578,11 @@ public struct HostStudioView: View {
         .padding(9)
         .background(
             RoundedRectangle(cornerRadius: 10)
-                .fill(isSelected ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.07))
+                .fill(isSelected ? StudioPalette.boardBlueTop : StudioPalette.workspace)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 10)
-                .stroke(isSelected ? Color.accentColor.opacity(0.7) : Color.clear, lineWidth: 1.5)
+                .strokeBorder(isSelected ? StudioPalette.boardBlueTop : StudioPalette.workspaceBorder)
         )
         .contentShape(Rectangle())
         .onTapGesture {
@@ -589,6 +595,7 @@ public struct HostStudioView: View {
     private var personaWorkshopColumn: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                Text("Personality").font(.system(size: 22, weight: .heavy))
                 // Live On-Air Casting Card
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -600,17 +607,17 @@ public struct HostStudioView: View {
                                     .font(.title3.bold())
                                 Text("• \(settings.hostPersonaPreset.displayName)")
                                     .font(.caption.bold())
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(StudioPalette.workspaceMuted)
                             }
                             Text("Voice: \(activeVoiceDisplayName)")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(StudioPalette.workspaceMuted)
                         }
                         Spacer()
                         Button {
                             auditionCurrentHostIntro()
                         } label: {
-                            Label(isAuditioningIntro ? "Speaking..." : "Audition Intro", systemImage: "play.circle.fill")
+                            Label(isAuditioningIntro ? "Playing preview…" : "Preview opening", systemImage: "play.circle.fill")
                         }
                         .buttonStyle(.borderedProminent)
                         .disabled(isAuditioningIntro)
@@ -619,21 +626,21 @@ public struct HostStudioView: View {
                     if let status = statusBanner {
                         Text(status)
                             .font(.caption)
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(StudioPalette.workspaceText)
                             .padding(8)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                            .background(StudioPalette.workspacePanel, in: RoundedRectangle(cornerRadius: 8))
                             .textSelection(.enabled)
                     }
                 }
                 .padding(12)
-                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                .background(StudioPalette.workspace, in: RoundedRectangle(cornerRadius: 10))
 
                 // Persona Preset Cards Grid
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Host Archetype (Always Jeopardy Host Framing)")
+                    Text("Host style")
                         .font(.caption.bold())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(StudioPalette.workspaceMuted)
 
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 8)], spacing: 8) {
                         ForEach(HostPersonaPreset.allCases) { preset in
@@ -669,7 +676,7 @@ public struct HostStudioView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Host Name")
                             .font(.caption.bold())
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(StudioPalette.workspaceMuted)
                         TextField("e.g. Alex, Barnabas, Captain Sterling", text: $settings.hostName)
                             .textFieldStyle(.roundedBorder)
                     }
@@ -679,9 +686,9 @@ public struct HostStudioView: View {
 
                 // Host Background
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Host Background / Lore")
+                    Text("Background")
                         .font(.caption.bold())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(StudioPalette.workspaceMuted)
                     TextEditor(text: $settings.hostBackground)
                         .font(.callout)
                         .frame(minHeight: 58, maxHeight: 74)
@@ -692,9 +699,9 @@ public struct HostStudioView: View {
 
                 // Personality & Delivery Style + Quick Flavor Chips
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Personality & Delivery Style")
+                    Text("Personality and delivery")
                         .font(.caption.bold())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(StudioPalette.workspaceMuted)
                     TextEditor(text: $settings.hostPersonality)
                         .font(.callout)
                         .frame(minHeight: 64, maxHeight: 84)
@@ -714,7 +721,9 @@ public struct HostStudioView: View {
                 }
 
                 // Smart-Model Broadcast Prompt Compiler (User Prompt + Jeopardy! Transcript Research)
-                smartHostPromptCard
+                DisclosureGroup("Advanced prompt editor") {
+                    smartHostPromptCard.padding(.top, 8)
+                }
 
                 Divider()
 
@@ -722,7 +731,7 @@ public struct HostStudioView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Quick Line Audition")
                         .font(.caption.bold())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(StudioPalette.workspaceMuted)
                     HStack(spacing: 6) {
                         TextField("Type any line to hear \(activeVoiceDisplayName) read it...", text: $customAuditionLine)
                             .textFieldStyle(.roundedBorder)
@@ -868,7 +877,7 @@ public struct HostStudioView: View {
     private func sliderRow(_ title: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack {
-                Text(title).font(.caption2).foregroundStyle(.secondary)
+                Text(title).font(.caption2).foregroundStyle(StudioPalette.workspaceMuted)
                 Spacer()
                 Text(String(format: "%.2f", value.wrappedValue)).font(.caption2.monospacedDigit())
             }
@@ -887,7 +896,9 @@ public struct HostStudioView: View {
     }
 
     private func stopAudition() {
-        hostAudio.stop()
+        auditionTask?.cancel()
+        auditionTask = nil
+        previewAudio.stop()
         auditioningVoiceId = nil
         isAuditioningIntro = false
     }
@@ -922,10 +933,12 @@ public struct HostStudioView: View {
         if !useHostIntro, let previewURL = voice.previewURL, !previewURL.isEmpty {
             statusBanner = "Auditioning \(voice.name)'s free voice sample..."
             let cacheDir = settings.audioCacheDirectory
-            Task {
+            auditionTask = Task {
                 do {
                     let mp3 = try await elevenLabs.fetchPreviewAudio(from: previewURL, voiceId: voice.id, cacheDirectory: cacheDir)
-                    await hostAudio.playPreviewMP3(mp3, rate: settings.voiceSpeed)
+                    guard !Task.isCancelled else { return }
+                    await previewAudio.playPreviewMP3(mp3, rate: settings.voiceSpeed)
+                    guard !Task.isCancelled else { return }
                     await MainActor.run {
                         if auditioningVoiceId == voice.id { auditioningVoiceId = nil }
                     }
@@ -941,7 +954,7 @@ public struct HostStudioView: View {
         let profile = settings.activeHostProfile
         let llmCfg = settings.makeActiveLLMConfig()
         let boardTitle = engine.selectedBoard.title
-        Task {
+        auditionTask = Task {
             let line: String
             if useHostIntro {
                 await MainActor.run { statusBanner = "Writing \(profile.name)'s intro for \(voice.name)..." }
@@ -972,13 +985,14 @@ public struct HostStudioView: View {
             ? "Combining \(rawProfile.name)'s prompt with Jeopardy! transcript craft via \(smartLabel)..."
             : "Writing \(rawProfile.name)'s in-character intro..."
 
-        Task {
+        auditionTask = Task {
             if needsCompile, let smartCfg {
                 if let compiled = try? await promptSynthesizer.synthesize(
                     profile: rawProfile,
                     smartLLMConfig: smartCfg,
                     sourceModelLabel: smartLabel
                 ) {
+                    guard !Task.isCancelled else { return }
                     await MainActor.run {
                         if settings.rawHostProfile.personaSourceSignature == rawProfile.personaSourceSignature {
                             settings.applyCompiledHostPersona(compiled, for: rawProfile)
@@ -986,6 +1000,7 @@ public struct HostStudioView: View {
                     }
                 }
             }
+            guard !Task.isCancelled else { return }
             let activeProfile = await MainActor.run { settings.activeHostProfile }
             await MainActor.run { statusBanner = "Writing \(activeProfile.name)'s in-character intro..." }
             let line = await judgeService.generateHostIntro(
@@ -994,6 +1009,7 @@ public struct HostStudioView: View {
                 llmConfig: llmCfg.isConfigured ? llmCfg : nil
             )
             await speakWithSpecificVoice(voiceId: voiceId, voiceName: voiceName, text: line)
+            guard !Task.isCancelled else { return }
             await MainActor.run { isAuditioningIntro = false }
         }
     }
@@ -1048,7 +1064,7 @@ public struct HostStudioView: View {
                     ? "Combines your host notes above with researched Jeopardy! broadcast craft using \(settings.smartPromptSynthesizerDisplayLabel). Also compiles automatically when a game starts."
                     : "Configure an AI model in Settings to let a smart model synthesize your custom host prompt with Jeopardy! transcript craft. Currently using the built-in broadcast template."))
                 .font(.caption2)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(StudioPalette.workspaceMuted)
                 .fixedSize(horizontal: false, vertical: true)
 
             DisclosureGroup("View Active Broadcast Prompt", isExpanded: $showCompiledPromptPreview) {
@@ -1060,13 +1076,13 @@ public struct HostStudioView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     Text("Voice Direction: \(settings.activeHostProfile.effectiveVoiceDirection)")
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(StudioPalette.workspaceMuted)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 8))
+                .background(StudioPalette.workspace, in: RoundedRectangle(cornerRadius: 8))
             }
             .font(.caption2.bold())
         }
@@ -1116,19 +1132,22 @@ public struct HostStudioView: View {
         isAuditioningIntro = true
         let voiceId = activeVoiceId
         let voiceName = activeVoiceDisplayName
-        Task {
+        auditionTask = Task {
             await speakWithSpecificVoice(voiceId: voiceId, voiceName: voiceName, text: text)
+            guard !Task.isCancelled else { return }
             await MainActor.run { isAuditioningIntro = false }
         }
     }
 
     private func speakWithSpecificVoice(voiceId: String, voiceName: String, text: String) async {
-        await MainActor.run { statusBanner = "\(voiceName): \"\(text)\"" }
+        guard !Task.isCancelled else { return }
+        await MainActor.run { statusBanner = "Voice preview · \(voiceName): \"\(text)\"" }
         let cfg = settings.makeActiveTTSConfig(overrideVoiceId: voiceId)
-        _ = await hostAudio.speak(text, enabled: true, config: cfg)
+        _ = await previewAudio.speak(text, enabled: true, config: cfg)
+        guard !Task.isCancelled else { return }
         await MainActor.run {
             if auditioningVoiceId == voiceId { auditioningVoiceId = nil }
-            if let err = hostAudio.lastTTSError {
+            if let err = previewAudio.lastTTSError {
                 statusBanner = "\(cfg.provider.displayName) error (used macOS fallback): \(err)"
             }
             refreshStats()

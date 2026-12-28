@@ -165,7 +165,7 @@ public final class OpenTriviaService: Sendable {
     // MARK: - Live Open API Loaders
 
     /// Fetches a full 61-clue board from The Trivia API (no key, fast, 10 rich categories).
-    public func fetchTheTriviaAPIBoard(titleSuffix: String? = nil) async throws -> GameBoard {
+    public func fetchTheTriviaAPIBoard(titleSuffix: String? = nil, recentClues: [ClueFact] = []) async throws -> GameBoard {
         let allCategories: [(slug: String, title: String)] = [
             ("science", "SCIENCE"),
             ("history", "WORLD HISTORY"),
@@ -221,12 +221,13 @@ public final class OpenTriviaService: Sendable {
             title: "The Trivia API Showdown\(suffix)",
             description: "61-clue board assembled from The Trivia API (the-trivia-api.com), filtered for spoken Peril play.",
             difficulty: "Classic",
-            idPrefix: "open-triviaapi"
+            idPrefix: "open-triviaapi",
+            recentClues: recentClues
         )
     }
 
     /// Fetches a full 61-clue board from OpenTriviaQA on GitHub (CC BY-SA 4.0).
-    public func fetchOpenTriviaQABoard(titleSuffix: String? = nil) async throws -> GameBoard {
+    public func fetchOpenTriviaQABoard(titleSuffix: String? = nil, recentClues: [ClueFact] = []) async throws -> GameBoard {
         let rawCategories: [(file: String, title: String)] = [
             ("animals", "ANIMALS"),
             ("celebrities", "CELEBRITIES"),
@@ -278,13 +279,14 @@ public final class OpenTriviaService: Sendable {
             title: "OpenTriviaQA Classic\(suffix)",
             description: "61-clue open board from uberspot/OpenTriviaQA (CC BY-SA 4.0), filtered for spoken Peril play.",
             difficulty: "Classic",
-            idPrefix: "open-opentriviaqa"
+            idPrefix: "open-opentriviaqa",
+            recentClues: recentClues
         )
     }
 
     /// Fetches a full 61-clue board from Open Trivia Database (opentdb.com, CC BY-SA 4.0),
     /// respecting OpenTDB's 1-request-per-5s rate limit and using base64 encoding + session tokens.
-    public func fetchOpenTDBBoard(titleSuffix: String? = nil, onStatus: (@Sendable (String) -> Void)? = nil) async throws -> GameBoard {
+    public func fetchOpenTDBBoard(titleSuffix: String? = nil, recentClues: [ClueFact] = [], onStatus: (@Sendable (String) -> Void)? = nil) async throws -> GameBoard {
         var tokenParam = ""
         if let tokURL = URL(string: "https://opentdb.com/api_token.php?command=request"),
            let (tokData, _) = try? await session.data(from: tokURL),
@@ -321,7 +323,8 @@ public final class OpenTriviaService: Sendable {
             title: "Open Trivia DB Mix\(suffix)",
             description: "61-clue board from Open Trivia DB (opentdb.com, CC BY-SA 4.0), filtered for spoken Peril play.",
             difficulty: "Classic",
-            idPrefix: "open-opentdb"
+            idPrefix: "open-opentdb",
+            recentClues: recentClues
         )
     }
 
@@ -646,14 +649,7 @@ public final class OpenTriviaService: Sendable {
     /// Canonical answer fingerprint (strips leading articles & punctuation) so two clues
     /// with the same answer (e.g. "The Beatles" and "Beatles") are never placed on the same board.
     public static func normalizedAnswerKey(_ answer: String) -> String {
-        var lower = answer.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        for prefix in ["the ", "a ", "an "] {
-            if lower.hasPrefix(prefix) {
-                lower = String(lower.dropFirst(prefix.count))
-                break
-            }
-        }
-        return lower.filter { $0.isLetter || $0.isNumber }
+        ClueFact.answerWords(answer).joined()
     }
 
     public static func assembleBoard(
@@ -662,18 +658,21 @@ public final class OpenTriviaService: Sendable {
         description: String,
         difficulty: String,
         idPrefix: String,
-        theme: String? = nil
+        theme: String? = nil,
+        recentClues: [ClueFact] = []
     ) throws -> GameBoard {
         // Deduplicate both prompts AND canonical answers across all buckets so no two clues on a board ever share an answer!
         var seenPrompts = Set<String>()
         var seenAnswers = Set<String>()
+        let recent = ClueQualityIndex(recentClues)
         var cleanBuckets: [(title: String, items: [OpenClueItem])] = []
         for (cat, items) in buckets.shuffled() {
             var unique: [OpenClueItem] = []
             for item in items.shuffled() {
-                let pKey = item.prompt.lowercased()
+                let fact = ClueFact(prompt: item.prompt, answer: item.answer)
+                let pKey = fact.promptKey
                 let aKey = normalizedAnswerKey(item.answer)
-                guard !aKey.isEmpty else { continue }
+                guard !pKey.isEmpty, !aKey.isEmpty, !recent.repeats(fact) else { continue }
                 guard !containsAnswerLeak(answer: item.answer, in: item.prompt),
                       !containsAnswerLeak(answer: item.answer, in: cat, isCategoryTitle: true) else {
                     continue
@@ -714,15 +713,40 @@ public final class OpenTriviaService: Sendable {
             }
         }
 
-        guard usableCats.count >= 12 else {
-            throw OpenTriviaError.insufficientClues("Only assembled \(usableCats.count) full categories (need 12 for Single + Double Peril).")
+        var quality = ClueQualityIndex(recentClues)
+        var chosen: [(title: String, items: [OpenClueItem])] = []
+
+        func takeCategory(_ title: String, from items: [OpenClueItem]) {
+            var trial = quality
+            var selected: [OpenClueItem] = []
+            for item in items {
+                let fact = ClueFact(prompt: item.prompt, answer: item.answer)
+                guard trial.permits(fact) else { continue }
+                trial.insert(fact)
+                selected.append(item)
+                if selected.count == 5 {
+                    quality = trial
+                    chosen.append((title, selected))
+                    break
+                }
+            }
         }
 
-        let singleSlice = Array(usableCats.prefix(6))
-        let doubleSlice = Array(usableCats.dropFirst(6).prefix(6))
+        for category in usableCats where chosen.count < 12 {
+            takeCategory(category.title, from: category.items)
+        }
+        let remaining = cleanBuckets.flatMap(\.items)
+        while chosen.count < 12 {
+            let count = chosen.count
+            takeCategory("POTPOURRI \(count + 1)", from: remaining)
+            if count == chosen.count { break }
+        }
+        guard chosen.count == 12 else {
+            throw OpenTriviaError.insufficientClues("Only assembled \(chosen.count) distinct categories. Try a broader theme or add more clues to the bank.")
+        }
 
-        var singleRound = singleSlice.map { buildRoundCategory(title: $0.title, items: $0.items, round: .single) }
-        var doubleRound = doubleSlice.map { buildRoundCategory(title: $0.title, items: $0.items, round: .double) }
+        var singleRound = chosen.prefix(6).map { buildRoundCategory(title: $0.title, items: $0.items, round: .single) }
+        var doubleRound = chosen.suffix(6).map { buildRoundCategory(title: $0.title, items: $0.items, round: .double) }
 
         // Place authentic Daily Doubles (1 in Single, 2 in Double, rows 3-5)
         placeDailyDoubles(in: &singleRound, count: 1)
@@ -730,14 +754,6 @@ public final class OpenTriviaService: Sendable {
 
         // Choose Final Peril clue from unused items — prioritizing direct theme match FIRST when themed,
         // and difficulty rank second (with a unique answer not already used in Single or Double Peril)!
-        let usedPrompts = Set(
-            singleRound.flatMap(\.clues).map { $0.prompt.lowercased() } +
-            doubleRound.flatMap(\.clues).map { $0.prompt.lowercased() }
-        )
-        let usedAnswers = Set(
-            singleRound.flatMap(\.clues).map { normalizedAnswerKey($0.answer) } +
-            doubleRound.flatMap(\.clues).map { normalizedAnswerKey($0.answer) }
-        )
         let themeTokens = (theme?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
             ? QuestionBankStore.themeTokens(from: theme!)
             : []
@@ -753,8 +769,8 @@ public final class OpenTriviaService: Sendable {
             )
             return QuestionBankStore.themeRelevanceScore(clue: dummy, tokens: themeTokens)
         }
-        let finalCandidates = (usableCats.flatMap(\.items) + leftoverPool)
-            .filter { !usedPrompts.contains($0.prompt.lowercased()) && !usedAnswers.contains(normalizedAnswerKey($0.answer)) }
+        let finalCandidates = remaining
+            .filter { quality.permits(ClueFact(prompt: $0.prompt, answer: $0.answer)) }
             .sorted { a, b in
                 if !themeTokens.isEmpty {
                     let aRel = itemThemeScore(a)
@@ -764,12 +780,17 @@ public final class OpenTriviaService: Sendable {
                 return a.difficultyRank > b.difficultyRank
             }
 
-        let finalItem = finalCandidates.first ?? OpenClueItem(
-            category: "WORLD GEOGRAPHY",
-            prompt: "This South American nation shares a land border with every country on its continent except Chile and Ecuador.",
-            answer: "Brazil",
-            difficultyRank: 3
-        )
+        let reserve = [
+            OpenClueItem(category: "WORLD GEOGRAPHY", prompt: "This South American nation shares a land border with every country on its continent except Chile and Ecuador.", answer: "Brazil", difficultyRank: 3),
+            OpenClueItem(category: "PHYSICS", prompt: "In 1851, his pendulum demonstration in the Paris Panthéon gave a visible demonstration of Earth's rotation.", answer: "Léon Foucault", difficultyRank: 3),
+            OpenClueItem(category: "WORLD LITERATURE", prompt: "The knight of the mournful countenance takes the field in this author's two-part novel, published in 1605 and 1615.", answer: "Miguel de Cervantes", difficultyRank: 3)
+        ].first { item in
+            let fact = ClueFact(prompt: item.prompt, answer: item.answer)
+            return !recent.repeats(fact) && quality.permits(fact)
+        }
+        guard let finalItem = finalCandidates.first ?? reserve else {
+            throw OpenTriviaError.insufficientClues("Could not find a distinct Final Peril clue.")
+        }
         let finalClue = FinalClue(
             category: finalItem.category.uppercased(),
             prompt: finalItem.prompt,

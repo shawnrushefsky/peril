@@ -26,10 +26,16 @@ public struct HostDashboardView: View {
         self.audioOutput = audioOutput ?? AudioOutputManager()
     }
 
+    @State private var showAnswerDetails = false
+    @State private var showActivityLog = false
+    @State private var showBoardLibrary = false
+    @State private var landingPage: PlayLandingView.Page = .play
+    @State private var showDirectorTools = false
     @State private var showSettings = false
     @State private var showHostStudio = false
     @State private var showHostRemotePopover = false
     @State private var showEndGameConfirm = false
+    @State private var showEarlyStartConfirm = false
     @State private var showSaveSheet = false
     @State private var saveSlotNameInput: String = ""
     @State private var showGenerator = false
@@ -49,10 +55,46 @@ public struct HostDashboardView: View {
 
     public var body: some View {
         ZStack {
-            StudioBackdrop(animated: true)
+            StudioPalette.workspace.ignoresSafeArea()
 
+            if engine.phase == .lobby && !isDesktopPlayMode && !showDirectorTools {
+                PlayLandingView(
+                    engine: engine, boardStore: boardStore, page: $landingPage,
+                    games: $tournamentGames,
+                    startOnMac: {
+                        engine.disableGroupStart()
+                        if !engine.isAllAIGame { ensureDesktopPlayerExists(fillAIsIfSolo: false) }
+                        else { desktopPlayerId = nil }
+                        isDesktopPlayMode = true
+                    },
+                    prepareTV: {
+                        landingPage = .television
+                        tvManager.openTVWindow(engine: engine)
+                        if !engine.isAllAIGame { refreshTVSetup(force: true) }
+                    },
+                    startNow: requestTVStart,
+                    resume: resumeLandingSave,
+                    openSettings: { showSettings = true },
+                    openHostTools: { showDirectorTools = true },
+                    openTrivia: { showOpenTrivia = true },
+                    importBoards: importBoardJSON,
+                    createBoard: {
+                        generatorAutoStartVoice = false
+                        showGenerator = true
+                    },
+                    copyInvite: { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(engine.joinURL, forType: .string) },
+                    openDisplaySettings: TVWindowManager.openDisplaysSettings
+                )
+            } else {
             VStack(spacing: 0) {
-                studioToolbar
+                Group {
+                    if showDirectorTools || isDesktopPlayMode || engine.phase == .lobby {
+                        studioToolbar
+                    } else {
+                        gameToolbar
+                    }
+                }
+                .environment(\.colorScheme, .dark)
                 Rectangle()
                     .fill(
                         LinearGradient(
@@ -85,14 +127,23 @@ public struct HostDashboardView: View {
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    HSplitView {
-                        leftSidebar
-                            .frame(minWidth: 280, maxWidth: 340, maxHeight: .infinity, alignment: .top)
-                        mainStageConsole
-                            .frame(minWidth: 580, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    if engine.phase == .lobby || showDirectorTools {
+                        HSplitView {
+                            leftSidebar
+                                .frame(minWidth: 280, maxWidth: 340, maxHeight: .infinity, alignment: .top)
+                            mainStageConsole
+                                .frame(minWidth: 580, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        }
+                    } else {
+                        HStack(alignment: .top, spacing: 0) {
+                            ScrollView { liveGameConsole }
+                            Divider()
+                            ScrollView { gamePlayers }
+                                .frame(width: 270)
+                        }
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
+            }
             }
         }
         .preferredColorScheme(.dark)
@@ -125,7 +176,26 @@ public struct HostDashboardView: View {
                 }
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+            showAnswerDetails = false
+            showActivityLog = false
+        }
+        .onChange(of: engine.activeClue?.clue.id) { _, _ in showAnswerDetails = false }
+        .onChange(of: engine.finalContext?.currentRevealIndex) { _, _ in showAnswerDetails = false }
+        .onChange(of: engine.isPaused) { _, _ in showAnswerDetails = false }
+        .onDisappear { showAnswerDetails = false }
+        .confirmationDialog("Start without waiting for the countdown?", isPresented: $showEarlyStartConfirm) {
+            Button("Start now") {
+                if engine.phase == .lobby { startCurrentBoard(openTVWindow: true) }
+            }
+            Button("Keep waiting", role: .cancel) {}
+        }
+        .onChange(of: tournamentGames) { _, _ in refreshTVSetup() }
+        .onChange(of: engine.selectedBoard.id) { _, _ in refreshTVSetup() }
         .onChange(of: engine.phase) { _, newPhase in
+            if newPhase == .lobby { showDirectorTools = false }
+            showAnswerDetails = false
+            showActivityLog = false
             // Auto-select the next queued (or next unplayed) board when a tournament game finishes!
             if newPhase == .gameOver, let t = engine.tournament, !t.isComplete {
                 if let nextId = t.nextQueuedBoardId,
@@ -305,6 +375,11 @@ public struct HostDashboardView: View {
             .tint(tvManager.isTVWindowOpen ? emerald : gold)
             .fixedSize()
             .help("Host delivery speed (changes live mid-game with zero extra TTS credits)")
+
+            if showDirectorTools {
+                Button(engine.phase == .lobby ? "Play setup" : "Back to Game") { showDirectorTools = false }
+                    .buttonStyle(StudioGlassButtonStyle())
+            }
 
             // Native Desktop Play / Watch Mode toggle (play right on this Mac OR watch an All-AI match!)
             Button {
@@ -578,7 +653,7 @@ public struct HostDashboardView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(Color(red: 0.02, green: 0.035, blue: 0.16).opacity(0.92))
+        .background(StudioPalette.stageDeep)
     }
 
     // MARK: - Left Control Deck: Join QR, Contestant Podiums & Telemetry
@@ -594,7 +669,7 @@ public struct HostDashboardView: View {
 
                         Text(engine.joinURL)
                             .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(gold.opacity(0.92))
+                            .foregroundStyle(StudioPalette.workspaceText)
                             .multilineTextAlignment(.center)
                             .textSelection(.enabled)
 
@@ -622,7 +697,7 @@ public struct HostDashboardView: View {
                                 )
                             }
                             .font(.caption2.bold())
-                            .foregroundStyle(emerald)
+                            .foregroundStyle(StudioPalette.workspaceSuccess)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 3)
                             .background(emerald.opacity(0.16), in: Capsule())
@@ -632,7 +707,7 @@ public struct HostDashboardView: View {
                                 Text("Local HTTPS Auto-Mic Ready")
                             }
                             .font(.caption2.bold())
-                            .foregroundStyle(emerald)
+                            .foregroundStyle(StudioPalette.workspaceSuccess)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 3)
                             .background(emerald.opacity(0.14), in: Capsule())
@@ -649,7 +724,7 @@ public struct HostDashboardView: View {
                                  ? "Scan QR for humans & add AI opponents"
                                  : "Mix humans & AI (up to \(settings.maxPlayers)) • ⋯ for options")
                                 .font(.caption2)
-                                .foregroundStyle(softText.opacity(0.75))
+                                .foregroundStyle(StudioPalette.workspaceMuted.opacity(0.75))
                             Spacer()
                             Menu {
                                 let modelOpts = settings.availableAIModelOptions()
@@ -704,7 +779,7 @@ public struct HostDashboardView: View {
                             .padding(.vertical, 4)
                             .background(StudioPalette.cyanGlow.opacity(0.16), in: RoundedRectangle(cornerRadius: 7))
                             .overlay(RoundedRectangle(cornerRadius: 7).stroke(StudioPalette.cyanGlow.opacity(0.45), lineWidth: 1))
-                            .foregroundStyle(StudioPalette.cyanGlow)
+                            .foregroundStyle(StudioPalette.gold)
                             .disabled(!engine.canAddAIPlayerNow)
                             .help("Add AI opponents alongside solo or multiple human players (up to \(settings.maxPlayers) total)")
                         }
@@ -712,10 +787,10 @@ public struct HostDashboardView: View {
                         if engine.players.isEmpty {
                             Text("Waiting for players to step up to their podiums...")
                                 .font(.caption)
-                                .foregroundStyle(softText.opacity(0.72))
+                                .foregroundStyle(StudioPalette.workspaceMuted.opacity(0.72))
                                 .frame(maxWidth: .infinity, alignment: .center)
                                 .padding(.vertical, 12)
-                                .background(Color.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 10))
+                                .background(StudioPalette.workspacePanel, in: RoundedRectangle(cornerRadius: 10))
                         } else {
                             ForEach(engine.players) { p in
                                 contestantPodiumRow(p)
@@ -763,7 +838,7 @@ public struct HostDashboardView: View {
             }
             .padding(14)
         }
-        .background(Color.black.opacity(0.18))
+        .background(StudioPalette.workspacePanel)
     }
 
     private func contestantPodiumRow(_ p: Player) -> some View {
@@ -781,7 +856,7 @@ public struct HostDashboardView: View {
                 HStack(spacing: 5) {
                     Text(p.name)
                         .font(.callout.bold())
-                        .foregroundStyle(.white)
+                        .foregroundStyle(StudioPalette.workspaceText)
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                     if p.isAI {
@@ -795,7 +870,7 @@ public struct HostDashboardView: View {
                             .padding(.vertical, 1)
                             .background(StudioPalette.cyanGlow.opacity(0.24), in: Capsule())
                             .overlay(Capsule().stroke(StudioPalette.cyanGlow.opacity(0.5), lineWidth: 0.7))
-                            .foregroundStyle(StudioPalette.cyanGlow)
+                            .foregroundStyle(StudioPalette.gold)
                     }
                     if isAnswering {
                         Text("LIVE")
@@ -807,14 +882,14 @@ public struct HostDashboardView: View {
                     } else if hasControl {
                         Image(systemName: "mic.fill")
                             .font(.caption2)
-                            .foregroundStyle(gold)
+                            .foregroundStyle(StudioPalette.gold)
                     }
                 }
 
                 if let occ = p.occupation, !occ.isEmpty {
                     Text(occ)
                         .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(softText.opacity(0.85))
+                        .foregroundStyle(StudioPalette.workspaceMuted.opacity(0.85))
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
@@ -831,7 +906,7 @@ public struct HostDashboardView: View {
                     if engine.tournament != nil {
                         Text("TOT \(formatMoney(engine.tournamentCumulativeScore(for: p.id)))")
                             .font(.system(size: 9.5, weight: .black, design: .monospaced))
-                            .foregroundStyle(StudioPalette.goldBright)
+                            .foregroundStyle(StudioPalette.gold)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 2)
                             .background(gold.opacity(0.18), in: RoundedRectangle(cornerRadius: 4))
@@ -878,7 +953,7 @@ public struct HostDashboardView: View {
             } label: {
                 Image(systemName: "ellipsis.circle.fill")
                     .font(.body)
-                    .foregroundStyle(softText.opacity(0.75))
+                    .foregroundStyle(StudioPalette.workspaceMuted.opacity(0.75))
             }
             .menuStyle(.borderlessButton)
             .frame(width: 24)
@@ -907,17 +982,106 @@ public struct HostDashboardView: View {
 
     // MARK: - Right Main Console (Lobby Picker OR Live Director Desk)
 
+    private var gameToolbar: some View {
+        HStack(spacing: 21) {
+            Text("PERIL!")
+                .font(.system(size: 25, weight: .black))
+                .foregroundStyle(StudioPalette.gold)
+            Text("Game")
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(StudioPalette.gold)
+            Button("Host Studio") { showHostStudio = true }
+                .buttonStyle(.plain)
+                .foregroundStyle(.white)
+            Spacer()
+            Button("Director tools") { showDirectorTools = true }
+                .buttonStyle(StudioGlassButtonStyle())
+            Button("Settings") { showSettings = true }
+                .buttonStyle(StudioGlassButtonStyle())
+        }
+        .padding(.horizontal, 26)
+        .frame(height: 56)
+        .background(StudioPalette.stageDeep)
+    }
+
+    private var gamePlayers: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            StudioCard("Players", icon: "person.3") {
+                ForEach(engine.players) { player in
+                    HStack(spacing: 8) {
+                        Circle().fill(Color(hex: player.colorHex) ?? gold).frame(width: 9, height: 9)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(player.name).font(.system(size: 14, weight: .bold))
+                            if engine.phase == .board && engine.selectingPlayerId == player.id {
+                                Text("Picks next").font(.caption).foregroundStyle(StudioPalette.workspaceMuted)
+                            } else if engine.activeClue?.activeBuzzerPlayerId == player.id {
+                                Text("Buzz won").font(.caption).foregroundStyle(StudioPalette.workspaceMuted)
+                            }
+                        }
+                        Spacer(minLength: 4)
+                        Text(player.score.formatted(.currency(code: "USD").precision(.fractionLength(0))))
+                            .font(.system(size: 15, weight: .bold).monospacedDigit())
+                            .foregroundStyle(player.score < 0 ? StudioPalette.workspaceError : StudioPalette.workspaceText)
+                    }
+                    .padding(.vertical, 6)
+                }
+                Button("Manage players") { showDirectorTools = true }
+                    .buttonStyle(StudioGlassButtonStyle())
+            }
+            StudioCard("TV and sound", icon: "tv") {
+                Text(tvManager.isTVWindowOpen ? "TV stage open" : "TV stage closed")
+                    .foregroundStyle(StudioPalette.workspaceMuted)
+                Button("Display and sound controls") { showDirectorTools = true }
+                    .buttonStyle(StudioGlassButtonStyle())
+            }
+        }
+        .padding(17)
+    }
+
     private var mainStageConsole: some View {
         VStack(spacing: 0) {
             if engine.phase == .lobby {
                 lobbyConsole
             } else {
-                liveGameConsole
+                ScrollView { liveGameConsole }
             }
         }
     }
 
+    private var answerDetailsButton: some View {
+        Button {
+            showAnswerDetails.toggle()
+        } label: {
+            Label(showAnswerDetails ? "Hide answer details" : "Show answer details",
+                  systemImage: showAnswerDetails ? "eye.slash" : "eye")
+        }
+        .buttonStyle(StudioGlassButtonStyle())
+    }
+
     private var lobbyConsole: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Picker("Workspace", selection: $showBoardLibrary) {
+                Text("Play").tag(false)
+                Text("Boards").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .frame(maxWidth: 300)
+
+            if showBoardLibrary {
+                boardLibrary
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        playSetup
+                        savedGames
+                    }
+                }
+            }
+        }
+        .padding(18)
+    }
+
+    private var savedGames: some View {
         VStack(alignment: .leading, spacing: 16) {
             if let saved = engine.resumableSession {
                 StudioCard("Resume Interrupted Game", icon: "clock.arrow.circlepath", accent: gold) {
@@ -925,14 +1089,14 @@ public struct HostDashboardView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(saved.board.title)
                                 .font(.headline.bold())
-                                .foregroundStyle(.white)
+                                .foregroundStyle(StudioPalette.workspaceText)
                             Text(saved.shortSummary)
                                 .font(.caption.bold())
-                                .foregroundStyle(gold.opacity(0.95))
+                                .foregroundStyle(StudioPalette.workspaceText)
                                 .fixedSize(horizontal: false, vertical: true)
                             Text("Phones already open will automatically reconnect to their podiums with scores & board progress intact.")
                                 .font(.caption2)
-                                .foregroundStyle(softText.opacity(0.8))
+                                .foregroundStyle(StudioPalette.workspaceMuted.opacity(0.8))
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer()
@@ -940,11 +1104,14 @@ public struct HostDashboardView: View {
                             engine.discardSavedSession()
                         }
                         .buttonStyle(StudioGlassButtonStyle(accent: crimson))
+                        Button("Resume on Mac") {
+                            resumeLandingSave(slotID: nil, onTV: false)
+                        }
+                        .buttonStyle(StudioGlassButtonStyle())
                         Button {
-                            tvManager.openTVWindow(engine: engine)
-                            engine.resumeSavedSession()
+                            resumeLandingSave(slotID: nil, onTV: true)
                         } label: {
-                            Label("Resume Game & Open TV", systemImage: "play.fill")
+                            Label("Resume on TV", systemImage: "tv")
                         }
                         .buttonStyle(StudioGoldButtonStyle())
                     }
@@ -960,26 +1127,29 @@ public struct HostDashboardView: View {
                                     HStack(spacing: 6) {
                                         Text(slot.name)
                                             .font(.subheadline.bold())
-                                            .foregroundStyle(.white)
+                                            .foregroundStyle(StudioPalette.workspaceText)
                                         Text(slot.savedAt, style: .relative)
                                             .font(.caption2)
-                                            .foregroundStyle(softText.opacity(0.65))
+                                            .foregroundStyle(StudioPalette.workspaceMuted.opacity(0.65))
                                         Text("ago")
                                             .font(.caption2)
-                                            .foregroundStyle(softText.opacity(0.65))
+                                            .foregroundStyle(StudioPalette.workspaceMuted.opacity(0.65))
                                     }
                                     Text(slot.summary)
                                         .font(.caption2)
-                                        .foregroundStyle(gold.opacity(0.92))
+                                        .foregroundStyle(StudioPalette.workspaceText)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
                                 Spacer()
+                                Button("Resume on Mac") {
+                                    resumeLandingSave(slotID: slot.id, onTV: false)
+                                }
+                                .buttonStyle(StudioGlassButtonStyle())
                                 Button {
-                                    tvManager.openTVWindow(engine: engine)
-                                    engine.loadSavedGameSlot(id: slot.id)
+                                    resumeLandingSave(slotID: slot.id, onTV: true)
                                     showToast("Loaded \"\(slot.name)\"!")
                                 } label: {
-                                    Label("Load & Open TV", systemImage: "play.fill")
+                                    Label("Resume on TV", systemImage: "tv")
                                 }
                                 .buttonStyle(StudioGlassButtonStyle(accent: emerald))
 
@@ -995,22 +1165,27 @@ public struct HostDashboardView: View {
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 8)
-                            .background(Color.black.opacity(0.24), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Color.white.opacity(0.10), lineWidth: 1))
+                            .background(StudioPalette.workspacePanel, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(StudioPalette.workspaceBorder, lineWidth: 1))
                         }
                     }
                 }
             }
 
+        }
+    }
+
+    private var boardLibrary: some View {
+        VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("TONIGHT'S GAME BOARD")
                         .font(.system(size: 20, weight: .black, design: .rounded))
                         .tracking(1.6)
-                        .foregroundStyle(gold)
+                        .foregroundStyle(StudioPalette.gold)
                     Text("Bundled classics, \(boardStore.questionBank.totalCount) pre-translated offline clues, imported datasets, or AI-curated boards.")
                         .font(.subheadline)
-                        .foregroundStyle(softText.opacity(0.85))
+                        .foregroundStyle(StudioPalette.workspaceMuted.opacity(0.85))
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
@@ -1061,7 +1236,7 @@ public struct HostDashboardView: View {
                     ProgressView().controlSize(.small)
                     Text(boardStore.openSyncStatus ?? "Loading open trivia sets...")
                         .font(.caption.bold())
-                        .foregroundStyle(gold)
+                        .foregroundStyle(StudioPalette.gold)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
@@ -1078,97 +1253,76 @@ public struct HostDashboardView: View {
                 .padding(.vertical, 2)
             }
 
-            // Illuminated Launch Dock
-            HStack(spacing: 14) {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 8) {
-                        Text("SELECTED:")
-                            .font(.system(size: 10, weight: .black))
-                            .tracking(1.2)
-                            .foregroundStyle(gold)
-                        Text(engine.selectedBoard.title)
-                            .font(.headline.bold())
-                            .foregroundStyle(.white)
-                    }
-                    let matchedSeries = boardStore.seriesBoards(for: engine.selectedBoard)
-                    if matchedSeries.count >= 2 && tournamentGames > 1 {
-                        Text("🏆 Series Queued: \"\(engine.selectedBoard.seriesTitle ?? engine.selectedBoard.title)\" (\(matchedSeries.count) linked boards ready in order)")
-                            .font(.caption.bold())
-                            .foregroundStyle(gold)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Text(engine.players.isEmpty
-                         ? "Scan the QR code on phones (or click Add Test in sidebar) to step up to a podium."
-                         : "\(engine.players.count) contestant\(engine.players.count == 1 ? "" : "s") ready • Hosted by \(settings.hostName) (\(settings.hostPersonaPreset.displayName))")
-                        .font(.caption)
-                        .foregroundStyle(softText.opacity(0.85))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer()
+        }
+    }
 
-                VStack(alignment: .trailing, spacing: 6) {
-                    Picker("Format", selection: $tournamentGames) {
-                        Text("Single Game").tag(1)
-                        Text("2-Game ToC").tag(2)
-                        Text("3-Game ToC").tag(3)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .controlSize(.small)
-                    .frame(width: 265)
-                    .help("Play a single game or a multi-game Champion of Champions total-point tournament")
-
-                    HStack(spacing: 8) {
-                        Button {
-                            if engine.isAllAIGame {
-                                desktopPlayerId = nil
-                                isDesktopPlayMode = true
-                                startCurrentBoard(openTVWindow: false)
-                            } else {
-                                ensureDesktopPlayerExists(fillAIsIfSolo: true)
-                                isDesktopPlayMode = true
-                                startCurrentBoard(openTVWindow: false)
-                            }
-                        } label: {
-                            Label(
-                                engine.isAllAIGame ? "Watch All-AI on Mac" : "Play Solo on Mac",
-                                systemImage: engine.isAllAIGame ? "cpu.fill" : "laptopcomputer"
-                            )
-                                .font(.system(size: 14, weight: .bold, design: .rounded))
-                        }
-                        .buttonStyle(StudioGlassButtonStyle(accent: StudioPalette.cyanGlow))
-                        .help(engine.isAllAIGame
-                            ? "Watch your AI contestants battle it out full-screen on this Mac (zero human players needed)"
-                            : "Start immediately on this Mac with AI opponents, Spacebar buzzer, and built-in mic (no TV or phones needed)")
-
-                        Button {
-                            startCurrentBoard(openTVWindow: true)
-                        } label: {
-                            Label(
-                                tournamentGames > 1 ? "Start \(tournamentGames)-Game Tournament" : "Start Game & Open TV",
-                                systemImage: tournamentGames > 1 ? "trophy.fill" : "play.fill"
-                            )
-                                .font(.system(size: 15, weight: .black, design: .rounded))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
+    private var playSetup: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("How would you like to play?")
+                .font(.system(size: 33, weight: .heavy))
+                .foregroundStyle(StudioPalette.workspaceText)
+            HStack(alignment: .top, spacing: 12) {
+                StudioCard("Play on this Mac", icon: "laptopcomputer", accent: gold) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Use the keyboard and mic. Play with computer opponents or watch an exhibition.")
+                            .font(.callout)
+                            .foregroundStyle(StudioPalette.workspaceMuted)
+                        Button(engine.isAllAIGame ? "Watch on Mac" : "Set up on Mac") {
+                            engine.disableGroupStart()
+                            if !engine.isAllAIGame { ensureDesktopPlayerExists(fillAIsIfSolo: false) }
+                            else { desktopPlayerId = nil }
+                            isDesktopPlayMode = true
                         }
                         .buttonStyle(StudioGoldButtonStyle())
-                        .disabled(engine.players.isEmpty)
+                    }
+                }
+                StudioCard("Play on TV", icon: "tv", accent: gold) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Put the board on your TV. Friends can join and start together from their phones.")
+                            .font(.callout)
+                            .foregroundStyle(StudioPalette.workspaceMuted)
+                        Button(engine.isAllAIGame ? "Watch on TV" : "Set up on TV") {
+                            if engine.isAllAIGame { startCurrentBoard(openTVWindow: true) }
+                            else {
+                                tvManager.openTVWindow(engine: engine)
+                                refreshTVSetup(force: true)
+                            }
+                        }
+                        .buttonStyle(StudioGoldButtonStyle())
                     }
                 }
             }
-            .padding(14)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(StudioPalette.panelGradient)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(gold.opacity(0.45), lineWidth: 1.5)
-            )
-            .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+            StudioCard("Board and format", icon: "square.grid.3x3", accent: StudioPalette.cyanGlow) {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text(engine.selectedBoard.title).font(.headline)
+                        Spacer()
+                        Button("Change board") { showBoardLibrary = true }
+                            .buttonStyle(StudioGlassButtonStyle())
+                    }
+                    Picker("Format", selection: $tournamentGames) {
+                        Text("One game").tag(1)
+                        Text("Two-game series").tag(2)
+                        Text("Three-game series").tag(3)
+                    }
+                    .pickerStyle(.segmented)
+                }
+                .foregroundStyle(StudioPalette.workspaceText)
+            }
+            StudioCard("Phone players", icon: "iphone", accent: StudioPalette.cyanGlow) {
+                VStack(alignment: .leading, spacing: 10) {
+                    if let room = engine.readyRoom {
+                        Text("\(room.readyPlayerIds.count) of \(room.humanPlayerCount) ready").font(.headline)
+                        Text("Players can scan the QR and tap Ready.").foregroundStyle(StudioPalette.workspaceMuted)
+                    }
+                    if !engine.players.isEmpty && !engine.isAllAIGame {
+                        Button("Start now", action: requestTVStart)
+                            .buttonStyle(StudioGlassButtonStyle())
+                    }
+                }
+                .foregroundStyle(StudioPalette.workspaceText)
+            }
         }
-        .padding(18)
     }
 
     private func boardEpisodeCard(_ board: GameBoard) -> some View {
@@ -1213,7 +1367,7 @@ public struct HostDashboardView: View {
 
             Text(board.description)
                 .font(.caption)
-                .foregroundStyle(softText.opacity(0.88))
+                .foregroundStyle(StudioPalette.workspaceMuted.opacity(0.88))
                 .fixedSize(horizontal: false, vertical: true)
 
             // Wrapping mini category preview chips (no truncation!)
@@ -1223,7 +1377,7 @@ public struct HostDashboardView: View {
                         .font(.system(size: 8.5, weight: .bold))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2.5)
-                        .background(Color.black.opacity(0.32), in: RoundedRectangle(cornerRadius: 4))
+                        .background(StudioPalette.workspacePanel, in: RoundedRectangle(cornerRadius: 4))
                         .foregroundStyle(Color.white.opacity(0.88))
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -1234,12 +1388,12 @@ public struct HostDashboardView: View {
             HStack {
                 Label("\(board.totalClueCount) clues", systemImage: "square.grid.3x2.fill")
                     .font(.caption2.bold())
-                    .foregroundStyle(gold.opacity(0.85))
+                    .foregroundStyle(StudioPalette.workspaceMuted)
                 Spacer()
                 if isSelected {
                     Label("ACTIVE", systemImage: "checkmark.seal.fill")
                         .font(.caption2.bold())
-                        .foregroundStyle(emerald)
+                        .foregroundStyle(StudioPalette.workspaceSuccess)
                 }
                 if !board.isBundled {
                     Button(role: .destructive) {
@@ -1257,15 +1411,11 @@ public struct HostDashboardView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(
-                    isSelected
-                    ? LinearGradient(colors: [StudioPalette.boardBlueTop.opacity(0.75), StudioPalette.boardBlueBottom.opacity(0.85)], startPoint: .topLeading, endPoint: .bottomTrailing)
-                    : StudioPalette.panelGradient
-                )
+                .fill(StudioPalette.workspacePanel)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .stroke(isSelected ? gold : Color.white.opacity(0.14), lineWidth: isSelected ? 2.2 : 1)
+                .strokeBorder(isSelected ? StudioPalette.boardBlueTop : StudioPalette.workspaceBorder, lineWidth: isSelected ? 2 : 1)
         )
         .shadow(color: isSelected ? gold.opacity(0.28) : .black.opacity(0.28), radius: isSelected ? 12 : 6, y: 3)
         .scaleEffect(isSelected ? 1.01 : 1.0)
@@ -1310,9 +1460,14 @@ public struct HostDashboardView: View {
                         .keyboardShortcut(.space, modifiers: [])
                 }
                 if engine.phase == .finalCategoryWager {
+                    if engine.finalWagersWaitingForReviews {
+                        Text("Final wagers open once the ruling is settled.")
+                            .foregroundStyle(StudioPalette.workspaceMuted)
+                    }
                     Button("Start Final Clue (\(settings.finalPerilSeconds)s)") { engine.startFinalPerilClue() }
                         .buttonStyle(StudioGoldButtonStyle())
                         .keyboardShortcut(.space, modifiers: [])
+                        .disabled(engine.finalWagersWaitingForReviews)
                 }
                 if engine.phase == .finalClueAnswering {
                     Button("End Timer & Judge Now") { engine.finishFinalPerilAnswering() }
@@ -1408,10 +1563,10 @@ public struct HostDashboardView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("All clocks, audio, and phone buzzers are frozen.")
                                 .font(.subheadline.bold())
-                                .foregroundStyle(.white)
+                                .foregroundStyle(StudioPalette.workspaceText)
                             Text("The TV display is shielded so nobody can peek at an active clue while paused.")
                                 .font(.caption)
-                                .foregroundStyle(softText.opacity(0.82))
+                                .foregroundStyle(StudioPalette.workspaceMuted.opacity(0.82))
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer()
@@ -1425,23 +1580,44 @@ public struct HostDashboardView: View {
                 }
             }
 
+            ForEach(engine.rulingReviews(host: true), id: \.id) { review in
+                StudioCard("Review \(engine.player(id: review.playerId)?.name ?? "player")’s ruling", icon: "checkmark.bubble", accent: gold) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if review.waitingForClue { Text("Response details appear after this clue ends.") }
+                        if let heard = review.heard { Text("Judge heard: \(heard)") }
+                        if let correction = review.correction { Text("Proposed correction: \(correction)") }
+                        Text("\(review.approvalCount) of \(review.voterCount) approvals")
+                            .foregroundStyle(StudioPalette.workspaceMuted)
+                        HStack {
+                            Button("Credit answer") { engine.decideRulingChallenge(id: review.id, accept: true) }
+                                .disabled(review.waitingForClue || review.stage != "voting")
+                            Button(review.stage == "voting" ? "Keep ruling" : "Close review") {
+                                engine.decideRulingChallenge(id: review.id, accept: false)
+                            }
+                        }
+                        .buttonStyle(StudioGlassButtonStyle())
+                        .disabled(engine.isPaused)
+                    }
+                }
+            }
+
             if engine.isWarmingUpShow {
                 StudioCard("Standby for Air — Warming Up Local Studio", icon: "sparkles", accent: gold) {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Text(engine.warmUpStatus.isEmpty ? "Pre-loading local AI & host audio…" : engine.warmUpStatus)
                                 .font(.subheadline.bold())
-                                .foregroundStyle(.white)
+                                .foregroundStyle(StudioPalette.workspaceText)
                             Spacer()
                             Text("\(Int(engine.warmUpProgress * 100))%")
                                 .font(.caption.monospacedDigit().bold())
-                                .foregroundStyle(gold)
+                                .foregroundStyle(StudioPalette.gold)
                         }
                         ProgressView(value: max(0.05, min(1.0, engine.warmUpProgress)))
                             .tint(gold)
                         Text("Warming local GPU weights and pre-generating opening audio so categories and rulings roll smoothly with minimal lag.")
                             .font(.caption)
-                            .foregroundStyle(softText.opacity(0.82))
+                            .foregroundStyle(StudioPalette.workspaceMuted.opacity(0.82))
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -1449,13 +1625,13 @@ public struct HostDashboardView: View {
 
             // Secret Host Teleprompter (Shows Canonical Answer ONLY on Mac!)
             if let ctx = engine.activeClue {
-                StudioCard("Host Teleprompter • Hidden from TV", icon: "eye.slash.fill", accent: gold) {
+                StudioCard("Live clue", icon: "rectangle.on.rectangle", accent: gold) {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
                             Text("\(ctx.categoryTitle) — $\(ctx.effectiveWager)")
                                 .font(.system(size: 14, weight: .black))
                                 .tracking(1.0)
-                                .foregroundStyle(gold)
+                                .foregroundStyle(StudioPalette.gold)
                             if ctx.isDailyDouble {
                                 Text("DAILY DOUBLE")
                                     .font(.system(size: 10, weight: .black))
@@ -1470,7 +1646,7 @@ public struct HostDashboardView: View {
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 3)
                                     .background(StudioPalette.cyanGlow.opacity(0.22), in: Capsule())
-                                    .foregroundStyle(StudioPalette.cyanGlow)
+                                    .foregroundStyle(StudioPalette.gold)
                             }
                             Spacer()
                             if let retryPid = ctx.activeBuzzerPlayerId ?? ctx.lastAnsweredPlayerId,
@@ -1505,36 +1681,22 @@ public struct HostDashboardView: View {
                         }
 
                         Text(ctx.clue.prompt)
-                            .font(.custom("Georgia-Bold", size: 20))
+                            .font(.custom(StudioTypography.clueFace, size: 22))
                             .foregroundStyle(.white)
                             .padding(14)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(StudioPalette.boardTileGradient, in: RoundedRectangle(cornerRadius: 10))
                             .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.2), lineWidth: 1))
 
-                        HStack(spacing: 8) {
-                            Text("EXPECTED ANSWER:")
-                                .font(.caption.bold())
-                                .foregroundStyle(emerald.opacity(0.85))
-                            Text("What is \(ctx.clue.answer)?")
+                        answerDetailsButton
+                        if showAnswerDetails {
+                            Text("Expected answer: \(ctx.clue.answer)")
                                 .font(.title3.bold())
-                                .foregroundStyle(emerald)
-                        }
-                        .padding(11)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(emerald.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(emerald.opacity(0.45), lineWidth: 1.2))
-
-                        if let transcript = ctx.liveTranscript {
-                            HStack(spacing: 8) {
-                                Image(systemName: "waveform")
-                                    .foregroundStyle(StudioPalette.cyanGlow)
-                                Text("SPOKEN:")
-                                    .font(.caption.bold())
-                                    .foregroundStyle(softText)
-                                Text("\"\(transcript)\"")
-                                    .font(.callout.bold())
-                                    .foregroundStyle(.white)
+                                .foregroundStyle(StudioPalette.workspaceSuccess)
+                            if engine.phase != .playerAnswering, let transcript = ctx.liveTranscript, !transcript.isEmpty {
+                                Label("Heard: \(transcript)", systemImage: "waveform")
+                                    .font(.callout)
+                                    .foregroundStyle(StudioPalette.workspaceText)
                             }
                         }
 
@@ -1547,9 +1709,11 @@ public struct HostDashboardView: View {
                                     .padding(.vertical, 4)
                                     .background((ok ? emerald : crimson).opacity(0.24), in: Capsule())
                                     .foregroundStyle(ok ? emerald : crimson)
-                                Text(res.reasoning)
-                                    .font(.caption)
-                                    .foregroundStyle(softText)
+                                if showAnswerDetails {
+                                    Text(res.reasoning)
+                                        .font(.caption)
+                                        .foregroundStyle(StudioPalette.workspaceMuted)
+                                }
                                 Spacer()
                                 Button {
                                     engine.hostRetryLastAnswer()
@@ -1583,7 +1747,7 @@ public struct HostDashboardView: View {
                                     }
                                     .buttonStyle(StudioGlassButtonStyle(accent: gold))
                                 } else if engine.phase == .playerAnswering, let activePid = ctx.activeBuzzerPlayerId {
-                                    TextField("Simulate spoken answer (e.g. 'What is \(ctx.clue.answer)?')", text: $simAnswerInput)
+                                    TextField("Simulate a player response", text: $simAnswerInput)
                                         .textFieldStyle(.roundedBorder)
                                     Button("Submit") {
                                         engine.evaluatePlayerResponse(playerId: activePid, audioData: nil, mimeType: nil, textAnswer: simAnswerInput)
@@ -1601,21 +1765,17 @@ public struct HostDashboardView: View {
                     let lastPlayerName = lastPid.flatMap { engine.player(id: $0)?.name }
                     HStack(spacing: 10) {
                         Image(systemName: "arrow.uturn.backward.circle.fill")
-                            .foregroundStyle(gold)
+                            .foregroundStyle(StudioPalette.gold)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Last Clue: \(prev.categoryTitle) ($\(prev.effectiveWager))" + (lastPlayerName.map { " — \($0)" } ?? ""))
                                 .font(.caption.bold())
-                                .foregroundStyle(.white)
-                            if let spoken = prev.liveTranscript, !spoken.isEmpty {
-                                Text("Heard: \"\(spoken)\" • Expected: \(prev.clue.answer)")
-                                    .font(.caption2)
-                                    .foregroundStyle(softText.opacity(0.85))
-                                    .fixedSize(horizontal: false, vertical: true)
-                            } else {
-                                Text("Expected: \(prev.clue.answer)")
-                                    .font(.caption2)
-                                    .foregroundStyle(softText.opacity(0.85))
-                                    .fixedSize(horizontal: false, vertical: true)
+                                .foregroundStyle(StudioPalette.workspaceText)
+                            if showAnswerDetails {
+                                Text("Expected answer: \(prev.clue.answer)")
+                                    .font(.caption)
+                                if let spoken = prev.liveTranscript, !spoken.isEmpty {
+                                    Text("Heard: \(spoken)").font(.caption)
+                                }
                             }
                         }
                         Spacer()
@@ -1629,13 +1789,14 @@ public struct HostDashboardView: View {
                             .keyboardShortcut("r", modifiers: [.command, .shift])
                         }
 
+                        answerDetailsButton
                         if !engine.players.isEmpty {
                             creditCorrectControl(for: prev, title: "Credit Correct")
                         }
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 9)
-                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .background(StudioPalette.workspacePanel, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(gold.opacity(0.35), lineWidth: 1))
                 }
 
@@ -1674,7 +1835,7 @@ public struct HostDashboardView: View {
 
                         if let selId = engine.selectingPlayerId {
                             HStack(spacing: 8) {
-                                Image(systemName: "mic.fill").foregroundStyle(gold)
+                                Image(systemName: "mic.fill").foregroundStyle(StudioPalette.gold)
                                 TextField("Test voice pick (e.g. \"World Capitals for 600\")", text: $simVoiceInput)
                                     .textFieldStyle(.roundedBorder)
                                 Button("Run Voice Pick") {
@@ -1708,7 +1869,7 @@ public struct HostDashboardView: View {
                                     if !breakdown.isEmpty {
                                         Text(breakdown)
                                             .font(.caption.monospacedDigit())
-                                            .foregroundStyle(softText.opacity(0.85))
+                                            .foregroundStyle(StudioPalette.workspaceMuted.opacity(0.85))
                                     }
                                     Spacer()
                                     Text("TOTAL \(formatMoney(total))")
@@ -1717,14 +1878,14 @@ public struct HostDashboardView: View {
                                 }
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
-                                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+                                .background(StudioPalette.workspacePanel, in: RoundedRectangle(cornerRadius: 8))
                             }
 
                             if !t.isComplete {
                                 Divider()
                                 Text("Choose Next Board for Game \(t.currentGameNumber + 1) of \(t.totalGames)")
                                     .font(.callout.bold())
-                                    .foregroundStyle(gold)
+                                    .foregroundStyle(StudioPalette.gold)
 
                                 HStack(spacing: 8) {
                                     Picker("Next Board", selection: Binding(
@@ -1769,6 +1930,7 @@ public struct HostDashboardView: View {
                                             .font(.headline.bold())
                                     }
                                     .buttonStyle(StudioGoldButtonStyle())
+                                    .disabled(engine.hasActiveRulingReviews)
                                 }
                             } else {
                                 HStack {
@@ -1786,7 +1948,7 @@ public struct HostDashboardView: View {
                         HStack {
                             Text("All done! Head back to the lobby whenever you're ready for another round.")
                                 .font(.callout)
-                                .foregroundStyle(softText)
+                                .foregroundStyle(StudioPalette.workspaceMuted)
                             Spacer()
                             Button("Return to Lobby") {
                                 engine.resetToLobby(keepPlayers: true)
@@ -1800,33 +1962,37 @@ public struct HostDashboardView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Text(fc.category)
                             .font(.headline.bold())
-                            .foregroundStyle(gold)
+                            .foregroundStyle(StudioPalette.gold)
                         Text(fc.prompt)
-                            .font(.custom("Georgia-Bold", size: 19))
+                            .font(.custom(StudioTypography.clueFace, size: 21))
                             .foregroundStyle(.white)
                             .padding(12)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(StudioPalette.boardTileGradient, in: RoundedRectangle(cornerRadius: 10))
-                        Text("Expected Answer: What is \(fc.answer)?")
-                            .font(.headline.bold())
-                            .foregroundStyle(emerald)
+                        answerDetailsButton
+                        if showAnswerDetails {
+                            Text("Expected answer: \(fc.answer)")
+                                .font(.headline.bold())
+                                .foregroundStyle(StudioPalette.workspaceSuccess)
+                        }
                     }
                 }
             }
 
-            // Live Studio Event Log
-            StudioCard("Studio Broadcast Log", icon: "text.alignleft", accent: StudioPalette.cyanGlow) {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 4) {
-                        ForEach(Array(engine.eventLog.enumerated()), id: \.offset) { _, line in
-                            Text(line)
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(softText.opacity(0.85))
-                                .frame(maxWidth: .infinity, alignment: .leading)
+            StudioCard("Activity", icon: "text.alignleft", accent: StudioPalette.cyanGlow) {
+                DisclosureGroup("Backstage log · may contain answers", isExpanded: $showActivityLog) {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 4) {
+                            ForEach(Array(engine.eventLog.enumerated()), id: \.offset) { _, line in
+                                Text(line)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(StudioPalette.workspaceMuted)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
                         }
                     }
+                    .frame(minHeight: 100, maxHeight: 150)
                 }
-                .frame(minHeight: 100, maxHeight: 150)
             }
         }
         .padding(18)
@@ -1851,7 +2017,7 @@ public struct HostDashboardView: View {
                     if q.isDailyDouble {
                         Text("★")
                             .font(.system(size: 10, weight: .black))
-                            .foregroundStyle(StudioPalette.goldBright)
+                            .foregroundStyle(StudioPalette.gold)
                     }
                 }
             }
@@ -1903,13 +2069,13 @@ public struct HostDashboardView: View {
 
     private func statusRow(title: String, value: String, ok: Bool) -> some View {
         HStack(alignment: .top) {
-            Text(title).foregroundStyle(softText.opacity(0.78))
+            Text(title).foregroundStyle(StudioPalette.workspaceMuted.opacity(0.78))
             Spacer(minLength: 8)
             HStack(spacing: 5) {
                 Circle().fill(ok ? emerald : gold).frame(width: 7, height: 7)
                 Text(value)
                     .bold()
-                    .foregroundStyle(.white)
+                    .foregroundStyle(StudioPalette.workspaceText)
                     .multilineTextAlignment(.trailing)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -1976,13 +2142,13 @@ public struct HostDashboardView: View {
                 HStack(spacing: 5) {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(emerald)
+                        .foregroundStyle(StudioPalette.workspaceSuccess)
                     Text(title)
                         .font(.system(size: 12, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.96))
+                        .foregroundStyle(StudioPalette.workspaceText)
                     Image(systemName: "chevron.down")
                         .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(emerald.opacity(0.9))
+                        .foregroundStyle(StudioPalette.workspaceSuccess.opacity(0.9))
                 }
                 .padding(.horizontal, 11)
                 .padding(.vertical, 6)
@@ -2023,28 +2189,39 @@ public struct HostDashboardView: View {
         }
     }
 
+    private func resumeLandingSave(slotID: String?, onTV: Bool) {
+        isDesktopPlayMode = !onTV
+        if onTV { tvManager.openTVWindow(engine: engine) }
+        else { tvManager.closeTVWindow() }
+        if let slotID { engine.loadSavedGameSlot(id: slotID, onMac: !onTV) }
+        else { engine.resumeSavedSession(onMac: !onTV) }
+        if !onTV, let human = engine.players.first(where: { !$0.isAI }) {
+            desktopPlayerId = human.id
+            _ = engine.registerOrReconnectPlayer(existingId: human.id, name: human.name, colorHex: nil, signatureDataURL: nil)
+        }
+    }
+
+    private func refreshTVSetup(force: Bool = false) {
+        guard engine.phase == .lobby, force || engine.phoneGroupPlay else { return }
+        let series = boardStore.seriesBoards(for: engine.selectedBoard)
+        engine.enableGroupStart(games: tournamentGames, linkedBoards: series)
+    }
+
+    private func requestTVStart() {
+        guard engine.phase == .lobby else { return }
+        if engine.readyRoom != nil {
+            showEarlyStartConfirm = true
+        } else {
+            startCurrentBoard(openTVWindow: true)
+        }
+    }
+
     private func startCurrentBoard(openTVWindow: Bool) {
         if openTVWindow {
             tvManager.openTVWindow(engine: engine)
         }
         let series = boardStore.seriesBoards(for: engine.selectedBoard)
-        let queueIds: [String]
-        let seriesTitle: String?
-        if tournamentGames > 1 && series.count >= 2 {
-            if let part1 = series.first, engine.selectedBoard.id != part1.id {
-                engine.selectBoard(part1)
-            }
-            queueIds = series.prefix(tournamentGames).map(\.id)
-            seriesTitle = engine.selectedBoard.seriesTitle
-        } else {
-            queueIds = []
-            seriesTitle = nil
-        }
-        engine.startGame(
-            tournamentGames: tournamentGames,
-            queuedBoardIds: queueIds,
-            seriesTitle: seriesTitle
-        )
+        engine.startGame(tournamentGames: tournamentGames, linkedBoards: series)
     }
 
     private func importBoardJSON() {

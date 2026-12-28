@@ -35,9 +35,9 @@ public struct DesktopPlayView: View {
     @State private var keyMonitor: Any? = nil
 
     private let gold = StudioPalette.gold
-    private let emerald = StudioPalette.emerald
-    private let crimson = StudioPalette.crimson
-    private let softText = StudioPalette.softText
+    private let emerald = StudioPalette.workspaceSuccess
+    private let crimson = StudioPalette.workspaceError
+    private let softText = StudioPalette.workspaceMuted
 
     public init(
         engine: GameEngine,
@@ -95,6 +95,7 @@ public struct DesktopPlayView: View {
                 }
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .environment(\.colorScheme, .dark)
 
             Rectangle()
                 .fill(
@@ -129,6 +130,11 @@ public struct DesktopPlayView: View {
         .onChange(of: engine.voiceRetryNonce) { _, _ in
             autoArmAnswerMicIfReady()
         }
+        .onChange(of: micRecorder.audioLevel) { _, level in
+            if level > 0.1, let id = desktopPlayerId {
+                engine.noteMicActivity(playerId: id)
+            }
+        }
         .onChange(of: engine.isPaused) { _, paused in
             if paused {
                 cancelMic()
@@ -147,7 +153,7 @@ public struct DesktopPlayView: View {
 
             Divider()
                 .frame(height: 46)
-                .overlay(Color.white.opacity(0.14))
+                .overlay(StudioPalette.workspaceBorder)
 
             // Center: Context-sensitive phase controls (Buzzer / Mic / Wager / Lobby / Final)
             Group {
@@ -184,16 +190,9 @@ public struct DesktopPlayView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .frame(minHeight: 82)
-        .background(
-            LinearGradient(
-                colors: [
-                    Color(red: 0.03, green: 0.05, blue: 0.20),
-                    Color(red: 0.015, green: 0.025, blue: 0.13)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        )
+        .background(StudioPalette.workspace)
+        .foregroundStyle(StudioPalette.workspaceText)
+        .environment(\.colorScheme, .dark)
     }
 
     private var desktopIdentityBadge: some View {
@@ -207,7 +206,7 @@ public struct DesktopPlayView: View {
                         .shadow(color: accent.opacity(0.9), radius: 4)
                     Text(player.name)
                         .font(.system(size: 14, weight: .black, design: .rounded))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(StudioPalette.workspaceText)
                         .lineLimit(1)
                 }
                 Text(formatMoney(player.score))
@@ -217,10 +216,10 @@ public struct DesktopPlayView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "cpu.fill")
                         .font(.caption.bold())
-                        .foregroundStyle(StudioPalette.cyanGlow)
+                        .foregroundStyle(StudioPalette.gold)
                     Text("ALL-AI MATCH")
                         .font(.system(size: 12, weight: .black, design: .rounded))
-                        .foregroundStyle(StudioPalette.cyanGlow)
+                        .foregroundStyle(StudioPalette.gold)
                 }
                 Text("\(engine.players.count) AI Contestant\(engine.players.count == 1 ? "" : "s")")
                     .font(.caption2.bold())
@@ -245,10 +244,10 @@ public struct DesktopPlayView: View {
             if engine.isAllAIGame {
                 HStack(spacing: 8) {
                     Image(systemName: "sparkles.tv.fill")
-                        .foregroundStyle(StudioPalette.cyanGlow)
+                        .foregroundStyle(StudioPalette.gold)
                     Text("Spectating All-AI Exhibition — add or swap models, or join in anytime.")
                         .font(.callout.bold())
-                        .foregroundStyle(.white)
+                        .foregroundStyle(StudioPalette.workspaceText)
                         .lineLimit(1)
                 }
 
@@ -339,7 +338,7 @@ public struct DesktopPlayView: View {
             .padding(.vertical, 6)
             .background(StudioPalette.cyanGlow.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(StudioPalette.cyanGlow.opacity(0.45), lineWidth: 1))
-            .foregroundStyle(StudioPalette.cyanGlow)
+            .foregroundStyle(StudioPalette.gold)
             .help("Add or remove AI opponents alongside solo or group human players (up to \(settings.maxPlayers) total)")
 
             Button {
@@ -378,7 +377,7 @@ public struct DesktopPlayView: View {
                 .foregroundStyle(gold)
             Text("Introducing tonight's contestants & categories…")
                 .font(.callout.bold())
-                .foregroundStyle(.white)
+                .foregroundStyle(StudioPalette.workspaceText)
             Spacer()
             Button {
                 engine.skipRoundIntro()
@@ -403,7 +402,7 @@ public struct DesktopPlayView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Your board — click any open dollar tile above, or speak your pick.")
                             .font(.callout.bold())
-                            .foregroundStyle(.white)
+                            .foregroundStyle(StudioPalette.workspaceText)
                         if let err = micRecorder.errorMessage {
                             Text(err)
                                 .font(.caption2)
@@ -494,7 +493,7 @@ public struct DesktopPlayView: View {
                     .foregroundStyle(gold)
                 Text("Daily Double! Waiting for \(ddName) to lock in a wager…")
                     .font(.callout.bold())
-                    .foregroundStyle(.white)
+                    .foregroundStyle(StudioPalette.workspaceText)
                 Spacer()
             }
         }
@@ -510,7 +509,7 @@ public struct DesktopPlayView: View {
                 HStack(spacing: 10) {
                     Image(systemName: open ? "bolt.fill" : "cpu.fill")
                         .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(open ? gold : StudioPalette.cyanGlow)
+                        .foregroundStyle(StudioPalette.gold)
                     Text(
                         open
                             ? "All-AI Exhibition — Buzzers open! Waiting for AI models to ring in…"
@@ -519,7 +518,7 @@ public struct DesktopPlayView: View {
                                 : "All-AI Exhibition — Host reading clue while AI models think…")
                     )
                     .font(.callout.bold())
-                    .foregroundStyle(.white)
+                    .foregroundStyle(StudioPalette.workspaceText)
                     Spacer()
                 }
                 if engine.phase == .clueReading || engine.phase == .reboundPause {
@@ -547,20 +546,20 @@ public struct DesktopPlayView: View {
                         .tracking(1.0)
                     }
                     .frame(maxWidth: .infinity, minHeight: 48)
-                    .foregroundStyle(locked ? .white : (open ? Color(red: 0.04, green: 0.06, blue: 0.18) : .white.opacity(0.88)))
+                    .foregroundStyle(locked ? .white : (open ? StudioPalette.stageDeep : StudioPalette.workspaceText))
                     .background(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .fill(
                                 locked
                                     ? AnyShapeStyle(crimson)
                                     : (open
-                                        ? AnyShapeStyle(StudioPalette.goldGradient)
-                                        : AnyShapeStyle(Color.white.opacity(0.10)))
+                                        ? AnyShapeStyle(Color.white)
+                                        : AnyShapeStyle(StudioPalette.workspacePanel))
                             )
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(open ? Color.white.opacity(0.85) : Color.white.opacity(0.22), lineWidth: open ? 2 : 1)
+                            .strokeBorder(open ? Color.white : StudioPalette.workspaceBorder, lineWidth: open ? 3 : 1)
                     )
                     .shadow(color: open ? gold.opacity(0.55) : .clear, radius: 14)
                 }
@@ -621,16 +620,11 @@ public struct DesktopPlayView: View {
             } else {
                 let who = engine.player(id: engine.activeClue?.activeBuzzerPlayerId)?.name ?? "Contestant"
                 Image(systemName: "waveform")
-                    .foregroundStyle(StudioPalette.cyanGlow)
+                    .foregroundStyle(StudioPalette.gold)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(who) buzzed in!")
                         .font(.callout.bold())
-                        .foregroundStyle(.white)
-                    if let live = engine.activeClue?.liveTranscript, !live.isEmpty {
-                        Text("\"\(live)\"")
-                            .font(.caption.bold())
-                            .foregroundStyle(gold)
-                    }
+                        .foregroundStyle(StudioPalette.workspaceText)
                 }
                 Spacer()
             }
@@ -650,7 +644,7 @@ public struct DesktopPlayView: View {
                     .foregroundStyle(ok ? emerald : crimson)
                 Text(engine.activeClue?.lastJudgeResult?.hostResponse ?? (ok ? "Correct!" : "Incorrect."))
                     .font(.callout.bold())
-                    .foregroundStyle(.white)
+                    .foregroundStyle(StudioPalette.workspaceText)
                     .lineLimit(2)
             } else {
                 Text(engine.hostBannerText ?? "Returning to the board…")
@@ -694,7 +688,10 @@ public struct DesktopPlayView: View {
         let maxW = pid.map { engine.maxFinalWager(for: $0) } ?? 0
 
         return HStack(spacing: 10) {
-            if let pid, eligible, !alreadyLocked {
+            if engine.finalWagersWaitingForReviews {
+                Label("Final wagers open once the ruling is settled.", systemImage: "clock")
+                    .foregroundStyle(StudioPalette.workspaceText)
+            } else if let pid, eligible, !alreadyLocked {
                 Text("FINAL WAGER ($0–$\(maxW)):")
                     .font(.caption.weight(.black))
                     .foregroundStyle(gold)
@@ -721,7 +718,7 @@ public struct DesktopPlayView: View {
                     .foregroundStyle(emerald)
                 Text(alreadyLocked ? "Final wager locked! Waiting for other contestants…" : "Final Peril wagering in progress…")
                     .font(.callout.bold())
-                    .foregroundStyle(.white)
+                    .foregroundStyle(StudioPalette.workspaceText)
                 Spacer()
                 Button("Start Final Clue") {
                     engine.startFinalPerilClue()
@@ -771,7 +768,7 @@ public struct DesktopPlayView: View {
                     .foregroundStyle(emerald)
                 Text(alreadyAnswered ? "Final response locked in! Waiting for the reveal…" : "Final Peril underway…")
                     .font(.callout.bold())
-                    .foregroundStyle(.white)
+                    .foregroundStyle(StudioPalette.workspaceText)
                 Spacer()
             }
         }
@@ -797,12 +794,16 @@ public struct DesktopPlayView: View {
 
     private var gameOverDockControls: some View {
         HStack(spacing: 10) {
-            if let winner = engine.players.max(by: { $0.score < $1.score }) {
+            if engine.hasActiveRulingReviews {
+                Text("Scores under review")
+                    .font(.callout.bold())
+                    .foregroundStyle(StudioPalette.workspaceText)
+            } else if let winner = engine.players.max(by: { $0.score < $1.score }) {
                 Image(systemName: "trophy.fill")
                     .foregroundStyle(gold)
                 Text("Winner: \(winner.name) (\(formatMoney(winner.score)))")
                     .font(.callout.bold())
-                    .foregroundStyle(.white)
+                    .foregroundStyle(StudioPalette.workspaceText)
             }
             Spacer()
             if let t = engine.tournament, !t.isComplete {
@@ -812,6 +813,7 @@ public struct DesktopPlayView: View {
                     Label("Start Game \(t.currentGameNumber + 1) of \(t.totalGames)", systemImage: "trophy.fill")
                 }
                 .buttonStyle(StudioGoldButtonStyle())
+                .disabled(engine.hasActiveRulingReviews)
             } else {
                 Button {
                     engine.resetToLobby(keepPlayers: true)
@@ -875,11 +877,11 @@ public struct DesktopPlayView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(label)
                     .font(.caption.bold())
-                    .foregroundStyle(.white)
+                    .foregroundStyle(StudioPalette.workspaceText)
                     .lineLimit(1)
                 GeometryReader { g in
                     ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.14))
+                        Capsule().fill(StudioPalette.workspaceBorder)
                         Capsule()
                             .fill(LinearGradient(colors: [emerald, gold], startPoint: .leading, endPoint: .trailing))
                             .frame(width: max(8, g.size.width * min(1.0, micRecorder.audioLevel)))

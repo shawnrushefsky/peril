@@ -152,8 +152,10 @@ public final class BoardGeneratorService: Sendable {
         var narratives = defaults.narrativeTemplates
         if let rawNarr = script?.narrativeTemplates {
             for (k, v) in rawNarr {
-                if let cleanV = Self.sanitizeHostSnippet(v, maxLength: 140) {
-                    narratives[k.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()] = cleanV
+                let key = k.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if key != NarrativeMotifKind.takesLead.rawValue,
+                   let cleanV = Self.sanitizeHostSnippet(v, maxLength: 140) {
+                    narratives[key] = cleanV
                 }
             }
         }
@@ -192,6 +194,7 @@ public final class BoardGeneratorService: Sendable {
         initialAvoidCategoryTitles: [String] = [],
         initialAvoidAnswers: [String] = [],
         initialExcludedBankIds: Set<String> = [],
+        recentClues: [ClueFact] = [],
         hostProfile: HostProfile = HostProfile(),
         config: LLMConfig?,
         onProgress: @escaping @Sendable (String) -> Void
@@ -200,57 +203,141 @@ public final class BoardGeneratorService: Sendable {
         let isRandom = trulyRandom || trimmedTheme.isEmpty || trimmedTheme.caseInsensitiveCompare("Truly Random") == .orderedSame
         let cleanTheme = isRandom ? "Truly Random" : trimmedTheme
 
-        let excludedAnswerKeys = Set(initialAvoidAnswers.map { OpenTriviaService.normalizedAnswerKey($0) }.filter { !$0.isEmpty })
+        let recent = ClueQualityIndex(recentClues)
+        let excludedAnswerKeys = Set(initialAvoidAnswers.map(OpenTriviaService.normalizedAnswerKey))
+        let avoidAnswers = initialAvoidAnswers + recentClues.suffix(100).flatMap { [$0.answer] + $0.aliases }
         let filteredCandidates = bankCandidates.filter {
             !initialExcludedBankIds.contains($0.id)
-            && !excludedAnswerKeys.contains(OpenTriviaService.normalizedAnswerKey($0.answer))
+                && !excludedAnswerKeys.contains(OpenTriviaService.normalizedAnswerKey($0.answer))
+                && !recent.repeats(ClueFact(prompt: $0.prompt, answer: $0.answer))
         }
 
-        // Bank-Only offline path if no LLM key is configured
-        if mode == .bankOnly && (config == nil || config?.isConfigured == false) {
-            onProgress(isRandom
-                ? "Dealing 61 truly random pre-validated clues from local Question Bank..."
-                : "Curating 61 pre-validated clues from local Question Bank...")
-            return try assembleLocalBankBoard(
-                candidates: filteredCandidates,
-                theme: cleanTheme,
-                difficulty: difficulty
-            )
+        if mode == .bankOnly && (config?.isConfigured != true || filteredCandidates.count < 15) {
+            onProgress("Finding 61 fresh clues in the local Question Bank…")
+            return try assembleLocalBankBoard(candidates: filteredCandidates, theme: cleanTheme, difficulty: difficulty,
+                                              recentClues: recentClues)
         }
-
         guard let config, config.isConfigured else {
             throw LLMError.missingAPIKey(config?.provider.displayName ?? "LLM")
         }
 
+        var board: GameBoard
         if mode == .fullAI || filteredCandidates.count < 15 {
-            return try await generateFullAIBoard(
-                theme: cleanTheme,
-                trulyRandom: isRandom,
-                difficulty: difficulty,
-                extraInstructions: extraInstructions,
-                initialAvoidCategoryTitles: initialAvoidCategoryTitles,
-                initialAvoidAnswers: initialAvoidAnswers,
-                hostProfile: hostProfile,
-                config: config,
-                onProgress: onProgress
+            board = try await generateFullAIBoard(
+                theme: cleanTheme, trulyRandom: isRandom, difficulty: difficulty, extraInstructions: extraInstructions,
+                initialAvoidCategoryTitles: initialAvoidCategoryTitles, initialAvoidAnswers: avoidAnswers,
+                hostProfile: hostProfile, config: config, onProgress: onProgress
+            )
+        } else {
+            board = try await generateCuratedBoard(
+                theme: cleanTheme, trulyRandom: isRandom, difficulty: difficulty, extraInstructions: extraInstructions,
+                allowOriginalGapFill: mode == .hybridCurated, candidates: filteredCandidates,
+                initialAvoidCategoryTitles: initialAvoidCategoryTitles, initialAvoidAnswers: avoidAnswers,
+                initialExcludedBankIds: initialExcludedBankIds, hostProfile: hostProfile, config: config, onProgress: onProgress
             )
         }
 
-        // Hybrid OR AI-Curated Bank-Only path!
-        return try await generateCuratedBoard(
-            theme: cleanTheme,
-            trulyRandom: isRandom,
-            difficulty: difficulty,
-            extraInstructions: extraInstructions,
-            allowOriginalGapFill: (mode == .hybridCurated),
-            candidates: filteredCandidates,
-            initialAvoidCategoryTitles: initialAvoidCategoryTitles,
-            initialAvoidAnswers: initialAvoidAnswers,
-            initialExcludedBankIds: initialExcludedBankIds,
-            hostProfile: hostProfile,
-            config: config,
-            onProgress: onProgress
+        var conflicts = conflictingSlots(in: board, recentClues: recentClues, bannedAnswers: excludedAnswerKeys)
+        if mode == .bankOnly, !conflicts.isEmpty {
+            return try assembleLocalBankBoard(candidates: filteredCandidates, theme: cleanTheme, difficulty: difficulty,
+                                              recentClues: recentClues)
+        }
+        for _ in 0..<2 where !conflicts.isEmpty {
+            onProgress("Replacing repeated or reversed clues…")
+            board = try await replaceClueConflicts(in: board, slots: conflicts, theme: cleanTheme,
+                                                  recentClues: recentClues, avoidAnswers: avoidAnswers, config: config)
+            conflicts = conflictingSlots(in: board, recentClues: recentClues, bannedAnswers: excludedAnswerKeys)
+        }
+        guard conflicts.isEmpty else {
+            throw LLMError.invalidResponse("The writer could not produce a board without repeated answers or reversed clues. Try a broader theme.")
+        }
+        return board
+    }
+
+    private struct ClueSlot {
+        let round: RoundKind
+        let categoryIndex: Int
+        let clueIndex: Int
+        let category: String
+        let value: Int
+        let fact: ClueFact
+    }
+
+    private struct ReplacementClue: Decodable {
+        let slot: Int
+        let prompt: String
+        let answer: String
+        let acceptableAnswers: [String]?
+    }
+
+    private struct ReplacementClues: Decodable {
+        let clues: [ReplacementClue]
+    }
+
+    private func conflictingSlots(in board: GameBoard, recentClues: [ClueFact], bannedAnswers: Set<String>) -> [ClueSlot] {
+        var quality = ClueQualityIndex(recentClues)
+        var slots: [ClueSlot] = []
+        for (round, categories) in [(RoundKind.single, board.singleRound), (.double, board.doubleRound)] {
+            for (categoryIndex, category) in categories.enumerated() {
+                for (clueIndex, clue) in category.clues.enumerated() {
+                    slots.append(ClueSlot(round: round, categoryIndex: categoryIndex, clueIndex: clueIndex,
+                                          category: category.title, value: clue.value, fact: ClueFact(clue)))
+                }
+            }
+        }
+        slots.append(ClueSlot(round: .final, categoryIndex: 0, clueIndex: 0,
+                              category: board.finalClue.category, value: 0, fact: ClueFact(board.finalClue)))
+        return slots.filter { slot in
+            guard bannedAnswers.isDisjoint(with: slot.fact.answerKeys), quality.permits(slot.fact),
+                  !slot.fact.prompt.lowercased().hasPrefix("bonus clue in ") else { return true }
+            quality.insert(slot.fact)
+            return false
+        }
+    }
+
+    private func replaceClueConflicts(in board: GameBoard, slots: [ClueSlot], theme: String,
+                                      recentClues: [ClueFact], avoidAnswers: [String],
+                                      config: LLMConfig) async throws -> GameBoard {
+        let requests = slots.enumerated().map { index, slot in
+            "\(index). \(slot.round.displayTitle), category \(slot.category), value \(slot.value). Replace: \(slot.fact.prompt) → \(slot.fact.answer)"
+        }.joined(separator: "\n")
+        let currentFacts = (board.clueFacts + recentClues.suffix(35)).map {
+            "\($0.prompt) → \($0.answer)"
+        }.joined(separator: "\n")
+        let response = try await llmClient.completeJSON(
+            systemPrompt: """
+            Replace only the requested trivia clues. Each replacement must test a different fact, fit the exact category and difficulty, and have a unique answer including aliases. Do not reverse a fact in the supplied clues. For example, if a clue asks for France's capital, do not use Paris to ask for the country. Keep each prompt declarative and avoid including the answer in its wording. Return {"clues":[{"slot":0,"prompt":"...","answer":"...","acceptableAnswers":[]}]}.
+            """,
+            userPrompt: "Theme: \(theme)\nClues to replace:\n\(requests)\nFacts already used:\n\(currentFacts)\nOther answers to avoid: \(avoidAnswers.joined(separator: ", "))",
+            config: config, temperature: 0.55, maxTokens: max(500, slots.count * 125)
         )
+        guard let data = response.data(using: .utf8),
+              let replacements = try? JSONDecoder().decode(ReplacementClues.self, from: data) else {
+            throw LLMError.invalidResponse("The writer could not replace the repeated clues.")
+        }
+        var revised = board
+        var replaced = Set<Int>()
+        for replacement in replacements.clues {
+            guard slots.indices.contains(replacement.slot), replaced.insert(replacement.slot).inserted else { continue }
+            let slot = slots[replacement.slot]
+            let prompt = OpenTriviaService.toJeopardyClue(replacement.prompt)
+            let answer = replacement.answer.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !prompt.isEmpty, !answer.isEmpty,
+                  !OpenTriviaService.containsAnswerLeak(answer: answer, in: prompt),
+                  !OpenTriviaService.containsAnswerLeak(answer: answer, in: slot.category, isCategoryTitle: true) else { continue }
+            let aliases = replacement.acceptableAnswers ?? []
+            if slot.round == .final {
+                revised.finalClue = FinalClue(category: slot.category, prompt: prompt, answer: answer, acceptableAnswers: aliases)
+            } else {
+                let keyPath = slot.round == .single ? \GameBoard.singleRound : \GameBoard.doubleRound
+                let previous = revised[keyPath: keyPath][slot.categoryIndex].clues[slot.clueIndex]
+                revised[keyPath: keyPath][slot.categoryIndex].clues[slot.clueIndex] = Clue(
+                    id: previous.id, value: previous.value, prompt: prompt, answer: answer,
+                    acceptableAnswers: aliases, isDailyDouble: previous.isDailyDouble
+                )
+            }
+        }
+        return revised
     }
 
     // MARK: - Cohesive Multi-Game Themed Tournament Series (2 or 3 Linked 61-Clue Boards!)
@@ -265,6 +352,7 @@ public final class BoardGeneratorService: Sendable {
         mode: BoardGenerationMode = .hybridCurated,
         trulyRandom: Bool = false,
         bankCandidates: [BankClue] = [],
+        recentClues: [ClueFact] = [],
         hostProfile: HostProfile = HostProfile(),
         config: LLMConfig?,
         onProgress: @escaping @Sendable (String) -> Void
@@ -320,6 +408,7 @@ public final class BoardGeneratorService: Sendable {
                 initialAvoidCategoryTitles: usedCategoryTitles,
                 initialAvoidAnswers: usedAnswerLabels,
                 initialExcludedBankIds: usedBankIds,
+                recentClues: recentClues + builtBoards.flatMap(\.clueFacts),
                 hostProfile: hostProfile,
                 config: config
             ) { subStatus in
@@ -624,7 +713,7 @@ public final class BoardGeneratorService: Sendable {
                 difficulty: difficulty,
                 extraInstructions: extraInstructions,
                 avoidCategoryTitles: Array(usedCatTitles),
-                avoidAnswers: allBoardAnswers,
+                avoidAnswers: initialAvoidAnswers + allBoardAnswers,
                 hostProfile: hostProfile,
                 config: config
             )
@@ -780,7 +869,7 @@ public final class BoardGeneratorService: Sendable {
                 "beMoreSpecificPool": ["2 follow-up prompts with {player}"],
                 "cutoffRescuePool": ["2 mic-cutoff prompts with {player}"],
                 "outOfNegativesPool": ["2 out-of-the-red celebrations with {player} and {score}"],
-                "narrativeTemplates": {"takes_lead": "...", "streak": "...", "cat_sweep": "...", "cat_specialist": "...", "duel": "...", "lead_seesaw": "...", "first_on_board": "...", "cold_snap": "...", "tight_race": "...", "pulling_away": "...", "cat_kryptonite": "...", "lead_drop": "...", "round_pacing": "..."}
+                "narrativeTemplates": {"streak": "...", "cat_sweep": "...", "cat_specialist": "...", "duel": "...", "lead_seesaw": "...", "first_on_board": "...", "cold_snap": "...", "tight_race": "...", "pulling_away": "...", "cat_kryptonite": "...", "lead_drop": "...", "round_pacing": "..."}
               },
             """
             : ""
@@ -794,8 +883,9 @@ public final class BoardGeneratorService: Sendable {
         - EVERY clue prompt MUST be written as a declarative statement (the "answer" presented on screen so contestants respond in the form of a question like "What is...?" or "Who is...?"). NEVER phrase a clue as a question or end it with "?".
         - ZERO ANSWER LEAKS (CRITICAL): NEVER include the answer—or any distinctive word or surname from the answer—inside the clue's "prompt" OR inside its category "title"! (For example: if the category is "NUTCRACKER & BALLET", NEVER make "The Nutcracker" an answer; if the category is "HANUKKAH TRADITIONS", NEVER make "Hanukkah" an answer; if the answer is "Ebenezer Scrooge", NEVER write "Scrooge" in the clue. The ONLY exception is an explicit quoted letter-play category like "\"PER\"-FECT WORDS" where only the short quoted fragment appears in the title, never the full answer word.)
         \(uniquenessRule)
+        - Do not write reciprocal clues, such as asking for France's capital and asking which country has Paris as its capital.
         - ZERO DUPLICATE ANSWERS: Every single clue across the entire board MUST have a completely unique canonical answer—NEVER use the same person, place, title, or answer twice in this round or repeat any answer from Single Peril!
-        - Never reuse the same bankId twice.
+        - Keep facts distinct. Never reverse a clue (such as asking for France's capital and then asking which country has Paris as its capital). Never reuse the same bankId twice.
         - Order the 5 clues in each category from easiest (\(values[0])) to hardest (\(values[4])).
         - OCCASIONAL PHOTO OR MUSICAL CLUES (1-2 clues total in this round, optional):
           * For a visual landmark, painting, animal, planet, or musical instrument with NO text spoilers in the image (NEVER movie posters, book covers, or logos with text!), you may set `"media": {"kind":"photo","caption":"LOOK AT THE MONITOR","wikipediaTitle":"<exact English Wikipedia article title>"}` and begin the clue with `"Seen here, ..."` or `"Pictured here, ..."`.
@@ -803,6 +893,7 @@ public final class BoardGeneratorService: Sendable {
           * Leave `"media": null` on all other clues.
         - If a category is wordplay or letter-constrained (e.g. "\"PER\"-FECT WORDS", "BEFORE & AFTER", "4-LETTER WORDS"), include a crisp "subtitle" explaining the rule for the host to announce during category intros (e.g. "Each correct response contains the letters P, E, R."). Otherwise omit "subtitle" or set it to null.
         - BUNDLED HOST DIALOGUE SCRIPT (so the fast/local live model only does judging while your scripted lines run the show! Host voice: \(hostProfile.name) — \(hostProfile.preset.displayName); style: \(hostProfile.personality)):
+          * Keep reactions short and speakable. Skip mood-setting adverbs like “quietly.” The game handles routine lead changes from the live scores.
           * `hostQuip` (per category, optional): a crisp 3–8 word dry aside (may include `{player}`, e.g. "Passport stamped, {player}.").
           * `hostTidbit` (per clue, ONLY on ~6–8 standout clues in this round — set `null` on routine clues!): a genuinely surprising, factually verified 5–14 word trivia nugget about the answer.
           * `hostCorrectLine` (per clue, ONLY on those ~6–8 standout clues — set `null` on routine clues!): ready-to-speak confirmation with `{player}` weaving in the verified tidbit (e.g. "Yes, {player} — the only planet that rotates backward.").
@@ -991,7 +1082,8 @@ public final class BoardGeneratorService: Sendable {
     public func assembleLocalBankBoard(
         candidates: [BankClue],
         theme: String,
-        difficulty: String
+        difficulty: String,
+        recentClues: [ClueFact] = []
     ) throws -> GameBoard {
         let items = candidates.map {
             OpenClueItem(
@@ -1008,7 +1100,8 @@ public final class BoardGeneratorService: Sendable {
             description: "100% pre-validated 61-clue board assembled locally from your Question Bank (no LLM required).",
             difficulty: difficulty,
             idPrefix: "bank-curated",
-            theme: theme
+            theme: theme,
+            recentClues: recentClues
         )
     }
 
@@ -1353,6 +1446,8 @@ public final class BoardGeneratorService: Sendable {
         - The Final Peril clue MUST be written as a declarative Jeopardy statement (never a question ending in "?"), be challenging and iconic, and have an unmistakable single answer that was NOT already used earlier in the game.
         - CRITICAL: NEVER include the Final Peril answer (or any distinctive word/surname from it) inside the Final Peril "category" OR inside its "prompt"!
         - For `dialogueScript`, use exact placeholders `{player}`, `{rival}`, `{category}`, `{answer}`, `{score}`, `{count}`, `{gap}`, `{round}` (keep every line brisk, spoken-word natural, 3–14 words max, zero AI clichés; NEVER leak `{answer}` inside `incorrectReboundPool`).
+        - Skip mood-setting adverbs like “quietly.” The game handles routine lead changes from the live scores.
+        - Make Final Peril test a fresh fact, never the reverse of a previous clue.
         Return ONLY valid JSON:
         {
           "title": "Catchy Episode Title",
@@ -1371,7 +1466,6 @@ public final class BoardGeneratorService: Sendable {
             "cutoffRescuePool": ["2 mic-cutoff prompts using {player}"],
             "outOfNegativesPool": ["2 out-of-the-red celebrations using {player} and {score}"],
             "narrativeTemplates": {
-              "takes_lead": "Short line with {player}",
               "streak": "Short line with {player} and {count}",
               "cat_sweep": "Short line with {player} and {category}",
               "cat_near_sweep": "Short line with {player} and {category}",

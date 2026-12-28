@@ -11,24 +11,13 @@ public struct OpenTriviaSheet: View {
     @State private var errorMessage: String?
 
     public var body: some View {
-        ZStack {
-            StudioBackdrop(animated: false)
-            VStack(alignment: .leading, spacing: 18) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("PERIL TRIVIA LIBRARY")
-                            .font(.system(size: 20, weight: .black, design: .rounded))
-                            .tracking(1.5)
-                            .foregroundStyle(StudioPalette.goldGradient)
-                        Text("Deal 100% offline from your pre-translated Jeopardy bank, fetch live open sets, or import local datasets.")
-                            .font(.subheadline)
-                            .foregroundStyle(StudioPalette.softText.opacity(0.85))
-                    }
-                    Spacer()
-                    Button("Done") { dismiss() }
-                        .buttonStyle(StudioGoldButtonStyle())
-                }
-
+        VStack(spacing: 0) {
+            StudioSheetHeader(title: "Trivia sources", subtitle: "Deal a board offline, fetch an open set, or import a file.") {
+                Button("Done") { dismiss() }
+                    .buttonStyle(StudioGoldButtonStyle())
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
             // Hero card: 100% Offline Pre-Translated Jeopardy Bank
             HStack(spacing: 14) {
                 Image(systemName: "bolt.shield.fill")
@@ -90,7 +79,7 @@ public struct OpenTriviaSheet: View {
                         .disabled(boardStore.isSyncingOpenSets)
                     }
                     .padding(12)
-                    .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                    .background(StudioPalette.workspacePanel, in: RoundedRectangle(cornerRadius: 10))
                 }
             }
 
@@ -113,7 +102,7 @@ public struct OpenTriviaSheet: View {
                 .disabled(questionBank.isGrowingBank || boardStore.isSyncingOpenSets)
             }
             .padding(12)
-            .background(Color.purple.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+            .background(StudioPalette.workspacePanel, in: RoundedRectangle(cornerRadius: 10))
 
             // Local Dataset Import Box
             HStack(spacing: 12) {
@@ -134,7 +123,7 @@ public struct OpenTriviaSheet: View {
                 .disabled(boardStore.isSyncingOpenSets)
             }
             .padding(12)
-            .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+            .background(StudioPalette.workspacePanel, in: RoundedRectangle(cornerRadius: 10))
 
             if boardStore.isSyncingOpenSets {
                 HStack(spacing: 10) {
@@ -161,10 +150,14 @@ public struct OpenTriviaSheet: View {
 
             Text("Attribution: Open Trivia DB (opentdb.com) & OpenTriviaQA (github.com/uberspot/OpenTriviaQA) are licensed under CC BY-SA 4.0. Multiple-choice-only prompts are automatically filtered out for spoken buzz-in play.")
                 .font(.caption2)
-                .foregroundStyle(StudioPalette.softText.opacity(0.75))
+                .foregroundStyle(StudioPalette.workspaceMuted)
+                }
+                .padding(24)
             }
-            .padding(22)
         }
+        .foregroundStyle(StudioPalette.workspaceText)
+        .background(StudioPalette.workspace)
+        .tint(StudioPalette.boardBlueTop)
         .preferredColorScheme(.dark)
         .frame(width: 640, height: 560)
     }

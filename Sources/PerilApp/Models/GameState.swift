@@ -212,7 +212,7 @@ public struct TournamentState: Codable, Sendable, Equatable {
     /// Returns the pre-queued board ID for the upcoming game (if a series or playlist was queued).
     public var nextQueuedBoardId: String? {
         let nextIndex = currentGameNumber // 0-based index for (currentGameNumber + 1)
-        if queuedBoardIds.indices.contains(nextIndex) {
+        if queuedBoardIds.indices.contains(nextIndex), !completedBoardIds.contains(queuedBoardIds[nextIndex]) {
             return queuedBoardIds[nextIndex]
         }
         return queuedBoardIds.first(where: { !completedBoardIds.contains($0) })
@@ -257,7 +257,8 @@ public struct PublicActiveClue: Codable, Sendable, Equatable {
     public let attemptedPlayerIds: [String]
     public let answerDeadlineEpochMs: Int64?
     public let micReady: Bool
-    public let liveTranscript: String?
+    public var liveTranscript: String?
+    public var micActivityUntilEpochMs: Int64?
     public let verdict: JudgeVerdict?
     public let hostResponse: String?
     public let revealedAnswer: String?
@@ -286,6 +287,57 @@ public struct PublicAIModelOption: Codable, Sendable, Equatable {
     public let label: String
 }
 
+enum ChallengeStage: String, Codable, Sendable { case offered, editing, voting }
+
+struct PendingRuling: Codable, Sendable, Equatable {
+    var id = UUID()
+    let playerId: String
+    let clueId: String?
+    let prompt: String
+    let category: String
+    let round: RoundKind
+    let stake: Int
+    var createdAt = Date()
+    let result: JudgeResult
+    let canEdit: Bool
+    var officialAnswerIsPublic: Bool
+    var stage: ChallengeStage = .offered
+    var voters: Set<String> = []
+    var votes: [String: Bool] = [:]
+    var correction: String?
+    var deadline: Int64?
+    var remaining: Int64?
+    var voteClockStartsAfterClue = false
+    var requiresHost: Bool { voters.isEmpty || (officialAnswerIsPublic && correction != nil) }
+}
+
+
+public struct PublicRulingChallenge: Codable, Sendable, Equatable {
+    public let id: UUID
+    public let playerId: String
+    public let prompt: String
+    public let category: String
+    public let stage: String
+    public let deadline: Int64?
+    public let approvalCount: Int
+    public let voterCount: Int
+    public let canVote: Bool
+    public let hasVoted: Bool
+    public let canEdit: Bool
+    public let requiresHost: Bool
+    public let waitingForClue: Bool
+    public let heard: String?
+    public let correction: String?
+}
+
+public struct PlayerReadyRoom: Codable, Sendable, Equatable {
+    public let id: UUID
+    public let humanPlayerCount: Int
+    public let readyPlayerIds: [String]
+    public let leavingPlayerIds: [String]
+    public let countdownEndsAt: Int64?
+}
+
 public struct PublicGameSnapshot: Codable, Sendable, Equatable {
     public let phase: GamePhase
     public let round: RoundKind
@@ -298,7 +350,7 @@ public struct PublicGameSnapshot: Codable, Sendable, Equatable {
     public let roundIntroCategoryIndex: Int
     public let introSpotlightPlayerId: String?
     public let categories: [PublicBoardCategory]
-    public let activeClue: PublicActiveClue?
+    public var activeClue: PublicActiveClue?
     public let finalState: PublicFinalState?
     public let hostBannerText: String?
     public let highlightedCategoryIndex: Int?
@@ -321,6 +373,15 @@ public struct PublicGameSnapshot: Codable, Sendable, Equatable {
     public let lastCompletedPlayerName: String?
     public let resumableSessionSummary: String?
     public let savedGames: [PublicSavedGameSummary]?
+    public let readyRoom: PlayerReadyRoom?
+    public let finalWagerEndsAt: Int64?
+    public var finalWagersWaitingForReviews: Bool? = nil
+    public let phoneGroupPlay: Bool?
+    public let pickToken: UUID?
+    public var rulingChallenges: [PublicRulingChallenge]?
+    public var resultsAreProvisional: Bool?
+    public var privateVoiceTranscript: String?
+    public var streakByPlayerId: [String: Int]?
 }
 
 public struct PublicSavedGameSummary: Identifiable, Codable, Sendable, Equatable {
@@ -381,8 +442,21 @@ public struct GameNarrativeTracker: Codable, Sendable, Equatable {
     /// Current sole leader's ID (nil if tied or all <= 0) and total lead changes observed.
     public var currentLeaderId: String? = nil
     public var leadChangesCount: Int = 0
+    private var leadAnnouncements: Int?
+    public var leadAnnouncementCount: Int { leadAnnouncements ?? 0 }
+
+    public mutating func recordLeadAnnouncement() {
+        leadAnnouncements = leadAnnouncementCount + 1
+    }
     /// Total clues attempted/resolved so far across the game.
     public var totalOutcomesRecorded: Int = 0
+    private var recentHostLines: [String]?
+    public var recentHostResponses: [String] { recentHostLines ?? [] }
+
+    public mutating func rememberHostResponse(_ line: String) {
+        guard !line.isEmpty else { return }
+        recentHostLines = Array((recentHostResponses + [line]).suffix(6))
+    }
     /// Anti-repetition cooldown map (`motifTag -> totalOutcomesRecorded` when last surfaced).
     public var lastSurfacedOutcomeByMotif: [String: Int] = [:]
 
@@ -390,6 +464,12 @@ public struct GameNarrativeTracker: Codable, Sendable, Equatable {
 
     public static func categoryKey(round: RoundKind, categoryTitle: String) -> String {
         "\(round.rawValue)|\(categoryTitle.trimmingCharacters(in: .whitespacesAndNewlines).uppercased())"
+    }
+
+    public mutating func correctRecordedMiss(playerId: String, round: RoundKind, categoryTitle: String) {
+        let key = Self.categoryKey(round: round, categoryTitle: categoryTitle)
+        guard let record = categoryRecordsByPlayerId[playerId]?[key], record.incorrect > 0 else { return }
+        categoryRecordsByPlayerId[playerId]?[key] = CategoryRecord(correct: record.correct + 1, incorrect: record.incorrect - 1)
     }
 
     public mutating func recordOutcome(
@@ -784,6 +864,10 @@ public struct SavedGameSession: Codable, Sendable, Equatable {
     public let streakByPlayerId: [String: Int]
     public let narrativeTracker: GameNarrativeTracker?
     public let hostToken: String
+    public var phoneGroupPlay: Bool? = nil
+    var pendingRulingReviews: [PendingRuling]? = nil
+    var gameResultAnnounced: Bool? = nil
+    var playerSeatTokens: [String: String]? = nil
 
     public var remainingCluesInRound: Int {
         switch round {
@@ -842,6 +926,7 @@ public struct ClientMessage: Codable, Sendable {
     public let type: String
     public let action: String?
     public let hostToken: String?
+    public let seatToken: String?
     public let playerId: String?
     public let roomCode: String?
     public let name: String?
@@ -902,6 +987,7 @@ public struct ServerEnvelope: Codable, Sendable {
     public let sfx: String?
     public let audioURL: String?
     public let secretAnswer: String?
+    public let seatToken: String?
     public let boards: [PublicBoardSummary]?
     public let selectedBoardId: String?
     public let hasConfiguredLLM: Bool?
@@ -928,6 +1014,7 @@ public struct ServerEnvelope: Codable, Sendable {
         sfx: String? = nil,
         audioURL: String? = nil,
         secretAnswer: String? = nil,
+        seatToken: String? = nil,
         boards: [PublicBoardSummary]? = nil,
         selectedBoardId: String? = nil,
         hasConfiguredLLM: Bool? = nil,
@@ -953,6 +1040,7 @@ public struct ServerEnvelope: Codable, Sendable {
         self.sfx = sfx
         self.audioURL = audioURL
         self.secretAnswer = secretAnswer
+        self.seatToken = seatToken
         self.boards = boards
         self.selectedBoardId = selectedBoardId
         self.hasConfiguredLLM = hasConfiguredLLM

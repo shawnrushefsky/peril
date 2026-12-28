@@ -1119,6 +1119,7 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
 
     /// Plays a raw MP3 preview buffer (e.g. an ElevenLabs voice's free `preview_url` sample).
     public func playPreviewMP3(_ data: Data, rate: Double = 1.0) async {
+        guard !Task.isCancelled else { return }
         stop()
         isSpeaking = true
         liveSpeechActivity.begin()
@@ -1138,7 +1139,7 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
         onClipReady: ((String) -> Void)? = nil
     ) async -> String? {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard enabled, !clean.isEmpty else { return nil }
+        guard enabled, !clean.isEmpty, !Task.isCancelled else { return nil }
 
         stop()
         isSpeaking = true
@@ -1206,12 +1207,14 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
 
             do {
                 let mp3Data = try await elevenLabs.synthesize(text: clean, config: config)
+                guard !Task.isCancelled else { return nil }
                 lastTTSError = nil
                 let clipId = storeClip(mp3Data)
                 onClipReady?(clipId)
                 await playMP3(mp3Data, rate: config.speed)
                 return clipId
             } catch {
+                guard !Task.isCancelled else { return nil }
                 lastTTSError = error.localizedDescription
                 // Fall back to macOS native voice so the show goes on!
             }

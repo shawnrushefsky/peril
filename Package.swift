@@ -24,7 +24,9 @@ let package = Package(
             resources: [
                 .copy("Resources/bundled_trivia_bank.json"),
                 .copy("Resources/AppIcon.icns"),
-                .copy("Resources/app_icon_180.png")
+                .copy("Resources/app_icon_180.png"),
+                .copy("Resources/Fraunces.ttf"),
+                .copy("Resources/Fraunces-OFL.txt")
             ],
             swiftSettings: [
                 .swiftLanguageMode(.v5)

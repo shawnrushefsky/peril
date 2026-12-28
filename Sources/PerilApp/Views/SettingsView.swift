@@ -45,48 +45,84 @@ public struct SettingsView: View {
     private let elevenLabsKeysURL = URL(string: "https://elevenlabs.io/app/developers/api-keys")!
     private let groqKeysURL = URL(string: "https://console.groq.com/keys")!
 
-    public var body: some View {
-        ZStack {
-            StudioBackdrop(animated: false)
-            VStack(spacing: 0) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("PERIL STUDIO SETTINGS")
-                            .font(.system(size: 20, weight: .black, design: .rounded))
-                            .tracking(1.6)
-                            .foregroundStyle(StudioPalette.goldGradient)
-                        Text("Saved automatically to ~/Library/Application Support/Peril/settings.json (preserved across updates)")
-                            .font(.caption)
-                            .foregroundStyle(StudioPalette.softText.opacity(0.82))
-                    }
-                    Spacer()
-                    Button("Done") { dismiss() }
-                        .buttonStyle(StudioGoldButtonStyle())
-                        .keyboardShortcut(.cancelAction)
-                }
-                .padding(18)
-                .background(Color.black.opacity(0.28))
+    private enum Area: String, CaseIterable, Identifiable {
+        case voice = "Host voice"
+        case answers = "Answers and board writing"
+        case rules = "Play rules and sound"
+        case devices = "Displays and devices"
 
-                Rectangle().fill(StudioPalette.gold.opacity(0.35)).frame(height: 1)
-
-                TabView {
-                    HostStudioView(settings: settings, hostAudio: hostAudio, engine: engine, showHeaderBar: false)
-                        .tabItem { Label("Host Studio", systemImage: "theatermasks.fill") }
-
-                    aiJudgeTab
-                        .tabItem { Label("AI Judge & STT", systemImage: "brain") }
-
-                    rulesTab
-                        .tabItem { Label("Game Rules & Audio", systemImage: "slider.horizontal.3") }
-
-                    networkTab
-                        .tabItem { Label("AirPlay & Network", systemImage: "airplayvideo") }
-                }
-                .padding(14)
+        var id: Self { self }
+        var icon: String {
+            switch self {
+            case .voice: return "waveform"
+            case .answers: return "checkmark.bubble"
+            case .rules: return "slider.horizontal.3"
+            case .devices: return "tv"
             }
         }
+    }
+
+    @State private var area: Area = .rules
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            StudioSheetHeader(title: "Settings", subtitle: "Changes save automatically.") {
+                Button("Done") { dismiss() }
+                    .buttonStyle(StudioGoldButtonStyle())
+                    .keyboardShortcut(.cancelAction)
+            }
+
+            HStack(spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(Area.allCases) { item in
+                            Button {
+                                area = item
+                            } label: {
+                                Label(item.rawValue, systemImage: item.icon)
+                                    .font(.system(size: 14, weight: item == area ? .bold : .medium))
+                                    .foregroundStyle(item == area ? StudioPalette.gold : StudioPalette.workspaceText)
+                                    .padding(10)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(item == area ? StudioPalette.workspacePanel : .clear, in: RoundedRectangle(cornerRadius: 7))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(item == area ? .isSelected : [])
+                        }
+                    }
+                    .padding(13)
+                }
+                .frame(width: 205)
+                .background(StudioPalette.workspace)
+
+                VStack(spacing: 0) {
+                    if area != .voice {
+                        Text(area.rawValue)
+                            .font(.system(size: 27, weight: .heavy))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 24)
+                            .padding(.top, 20)
+                            .padding(.bottom, 8)
+                    }
+                    switch area {
+                    case .voice:
+                        HostStudioView(settings: settings, hostAudio: hostAudio, engine: engine)
+                    case .answers:
+                        aiJudgeTab
+                    case .rules:
+                        rulesTab
+                    case .devices:
+                        networkTab
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(StudioPalette.workspacePanel)
+            }
+        }
+        .foregroundStyle(StudioPalette.workspaceText)
+        .tint(StudioPalette.boardBlueTop)
         .preferredColorScheme(.dark)
-        .frame(width: 810, height: 650)
+        .frame(minWidth: 970, idealWidth: 1040, minHeight: 650, idealHeight: 710)
         .onAppear {
             refreshCacheStats()
             if settings.llmProvider.isLocal {
@@ -458,7 +494,7 @@ public struct SettingsView: View {
                                 HStack(alignment: .top, spacing: 8) {
                                     Text(authStatus)
                                         .font(.caption.bold())
-                                        .foregroundStyle(chatGPTAuthIsError ? Color.orange : StudioPalette.goldBright)
+                                        .foregroundStyle(chatGPTAuthIsError ? StudioPalette.workspaceError : StudioPalette.gold)
                                         .textSelection(.enabled)
                                         .fixedSize(horizontal: false, vertical: true)
                                     if chatGPTAuthIsError {
@@ -849,7 +885,7 @@ public struct SettingsView: View {
                     ProgressView().controlSize(.mini)
                     Text(localDownloadStatus ?? "Downloading \(requestedModel)...")
                         .font(.caption.bold())
-                        .foregroundStyle(StudioPalette.goldBright)
+                        .foregroundStyle(StudioPalette.gold)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button("Cancel") {
@@ -865,11 +901,11 @@ public struct SettingsView: View {
                 }
                 if let frac = localDownloadProgress {
                     ProgressView(value: min(max(frac, 0.01), 1.0))
-                        .tint(StudioPalette.gold)
+                        .tint(StudioPalette.boardBlueTop)
                 } else {
                     ProgressView()
                         .progressViewStyle(.linear)
-                        .tint(StudioPalette.gold)
+                        .tint(StudioPalette.boardBlueTop)
                 }
             }
             .padding(8)
@@ -1061,6 +1097,15 @@ public struct SettingsView: View {
                 Stepper("Buzz Window After Clue: \(settings.buzzWindowSeconds) sec", value: $settings.buzzWindowSeconds, in: 3...15)
                 Stepper("Spoken Answer Limit: \(settings.answerTimeSeconds) sec", value: $settings.answerTimeSeconds, in: 4...20)
                 Stepper("Final Peril Timer: \(settings.finalPerilSeconds) sec", value: $settings.finalPerilSeconds, in: 15...60, step: 5)
+                Picker("Phone group Final wager time", selection: $settings.groupFinalWagerSeconds) {
+                    Text("Untimed").tag(0)
+                    Text("30 seconds").tag(30)
+                    Text("45 seconds").tag(45)
+                    Text("60 seconds").tag(60)
+                    Text("90 seconds").tag(90)
+                    Text("120 seconds").tag(120)
+                }
+                Toggle("Allow extra time for ruling challenges", isOn: $settings.extendedRulingReview)
                 Stepper("Max Couch Players: \(settings.maxPlayers)", value: $settings.maxPlayers, in: 1...8)
             }
 
@@ -1202,23 +1247,27 @@ public struct SettingsView: View {
     private var networkTab: some View {
         Form {
             Section("Validated HTTPS Join (Direct-LAN WebRTC)") {
-                Toggle("Use play.whatisperil.tv for zero-warning HTTPS phone join", isOn: $settings.hostedJoinEnabled)
-                    .onChange(of: settings.hostedJoinEnabled) { _, _ in
-                        server.syncHostedRelayConnection()
-                    }
+                if server.localOnly {
+                    LabeledContent("Phone join", value: "Local Wi-Fi for this build")
+                } else {
+                    Toggle("Use play.whatisperil.tv for zero-warning HTTPS phone join", isOn: $settings.hostedJoinEnabled)
+                        .onChange(of: settings.hostedJoinEnabled) { _, _ in
+                            server.syncHostedRelayConnection()
+                        }
 
-                LabeledContent("Hosted Join Status", value: server.hostedRelayStatus)
-                if server.hostedRelayConnected, let url = server.hostedRelay.hostedJoinURL {
-                    LabeledContent("Live HTTPS Link", value: url)
-                }
-                HStack(spacing: 8) {
-                    Button("New Room Link") {
-                        server.rotateHostedRoomAndReconnect()
+                    LabeledContent("Hosted Join Status", value: server.hostedRelayStatus)
+                    if server.hostedRelayConnected, let url = server.hostedRelay.hostedJoinURL {
+                        LabeledContent("Live HTTPS Link", value: url)
                     }
-                    .disabled(!settings.hostedJoinEnabled)
-                    Text("Cloudflare handles only the 1-second WebRTC handshake; buzzes, audio & photos run directly over your local Wi-Fi.")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        Button("New Room Link") {
+                            server.rotateHostedRoomAndReconnect()
+                        }
+                        .disabled(!settings.hostedJoinEnabled)
+                        Text("Cloudflare handles only the 1-second WebRTC handshake; buzzes, audio & photos run directly over your local Wi-Fi.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
 
@@ -1235,6 +1284,7 @@ public struct SettingsView: View {
 
                 TextField("Optional Custom Tunnel URL (overrides play.whatisperil.tv)", text: $settings.customPublicURL)
                     .textFieldStyle(.roundedBorder)
+                    .disabled(server.localOnly)
                     .onChange(of: settings.customPublicURL) { _, _ in server.syncHostedRelayConnection() }
 
                 HStack {
