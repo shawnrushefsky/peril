@@ -518,7 +518,7 @@ public final class LocalGameServer: ObservableObject {
 
             case "tv_subscribe":
                 conn.isTVClient = true
-                let env = ServerEnvelope(type: "state", snapshot: self.engine.makePublicSnapshot())
+                let env = ServerEnvelope(type: "state", snapshot: self.tvSnapshot(self.engine.makePublicSnapshot()))
                 if let json = Self.encodeJSON(env) { conn.sendWebSocketText(json) }
 
             case "host_subscribe":
@@ -967,23 +967,36 @@ public final class LocalGameServer: ObservableObject {
 
     private func snapshot(for client: any GameClientSession) -> PublicGameSnapshot {
         var state = engine.makePublicSnapshot()
-        if let playerId = client.boundPlayerId, !client.isHostClient, !client.isTVClient {
+        if client.isTVClient { return tvSnapshot(state) }
+        if let playerId = client.boundPlayerId, !client.isHostClient {
             engine.applyPrivateCaptions(to: &state, for: playerId)
         }
-        if !client.isTVClient {
-            state.rulingChallenges = engine.rulingReviews(playerId: client.boundPlayerId, host: client.isHostClient)
-        }
+        state.rulingChallenges = engine.rulingReviews(playerId: client.boundPlayerId, host: client.isHostClient)
         return state
+    }
+
+    private func tvSnapshot(_ snapshot: PublicGameSnapshot) -> PublicGameSnapshot {
+        var tv = snapshot
+        for index in tv.players.indices {
+            tv.players[index].signatureDataURL = StageSignature.artwork(for: tv.players[index].signatureDataURL)?.dataURL
+        }
+        return tv
     }
 
     private func broadcastSnapshot(_ snapshot: PublicGameSnapshot, sfx: String?, audioURL: String?) {
         let env = ServerEnvelope(type: "state", snapshot: snapshot, sfx: sfx, audioURL: audioURL)
         guard let text = Self.encodeJSON(env) else { return }
 
+        var tvText: String?
         for client in allActiveSessions() {
-            if !client.isTVClient && (client.boundPlayerId != nil || client.isHostClient) {
+            if client.isTVClient {
+                if tvText == nil {
+                    tvText = Self.encodeJSON(ServerEnvelope(type: "state", snapshot: tvSnapshot(snapshot), sfx: sfx, audioURL: audioURL))
+                }
+                if let tvText { client.sendWebSocketText(tvText) }
+            } else if client.boundPlayerId != nil || client.isHostClient {
                 var state = snapshot
-                if let playerId = client.boundPlayerId, !client.isHostClient, !client.isTVClient {
+                if let playerId = client.boundPlayerId, !client.isHostClient {
                     engine.applyPrivateCaptions(to: &state, for: playerId)
                 }
                 state.rulingChallenges = engine.rulingReviews(playerId: client.boundPlayerId, host: client.isHostClient)

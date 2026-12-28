@@ -345,7 +345,7 @@ public struct PublicGameSnapshot: Codable, Sendable, Equatable {
     public let joinURL: String
     public let httpsJoinURL: String?
     public let maxPlayers: Int
-    public let players: [Player]
+    public internal(set) var players: [Player]
     public let selectingPlayerId: String?
     public let roundIntroCategoryIndex: Int
     public let introSpotlightPlayerId: String?
@@ -382,6 +382,7 @@ public struct PublicGameSnapshot: Codable, Sendable, Equatable {
     public var resultsAreProvisional: Bool?
     public var privateVoiceTranscript: String?
     public var streakByPlayerId: [String: Int]?
+    public var rulingAnnouncement: String?
 }
 
 public struct PublicSavedGameSummary: Identifiable, Codable, Sendable, Equatable {
@@ -868,6 +869,7 @@ public struct SavedGameSession: Codable, Sendable, Equatable {
     var pendingRulingReviews: [PendingRuling]? = nil
     var gameResultAnnounced: Bool? = nil
     var playerSeatTokens: [String: String]? = nil
+    var pendingRulingBoardControl: String? = nil
 
     public var remainingCluesInRound: Int {
         switch round {

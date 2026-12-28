@@ -44,4 +44,23 @@ final class PerilResourcesTests: XCTestCase {
         let foundFont = PerilResources.url(forResource: "Fraunces", withExtension: "ttf", in: bundle)
         XCTAssertEqual(foundFont?.resolvingSymlinksInPath(), font.resolvingSymlinksInPath())
     }
+
+    func testSpeechStartupRequiresUsageDescriptionAndAllowsSmokeTestOptOut() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for (index, usage) in [nil, "  ", "Transcribe player responses on the Mac"].enumerated() {
+            let app = directory.appendingPathComponent("Peril\(index).app")
+            let contents = app.appendingPathComponent("Contents")
+            try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+            var info = ["CFBundleIdentifier": "com.peril.test.\(UUID())", "CFBundlePackageType": "APPL"]
+            info["NSSpeechRecognitionUsageDescription"] = usage
+            let plist = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            try plist.write(to: contents.appendingPathComponent("Info.plist"))
+            let bundle = try XCTUnwrap(Bundle(url: app))
+            XCTAssertEqual(STTService.shouldPromptForSpeechAtLaunch(in: bundle, arguments: []), index == 2)
+            XCTAssertFalse(STTService.shouldPromptForSpeechAtLaunch(in: bundle,
+                                                                   arguments: ["--skip-startup-speech-permission"]))
+        }
+    }
 }

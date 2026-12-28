@@ -258,8 +258,18 @@ public final class STTService: Sendable {
     /// Proactively requests macOS Speech Recognition permission at app launch (only if `.notDetermined`)
     /// so contestants are never interrupted by a system privacy prompt mid-game.
     public static func requestSpeechPermissionOnLaunchIfNeeded() {
-        guard SFSpeechRecognizer.authorizationStatus() == .notDetermined else { return }
+        guard shouldPromptForSpeechAtLaunch(in: .main, arguments: CommandLine.arguments),
+              SFSpeechRecognizer.authorizationStatus() == .notDetermined else { return }
         SFSpeechRecognizer.requestAuthorization { _ in }
+    }
+
+    static func shouldPromptForSpeechAtLaunch(in bundle: Bundle, arguments: [String]) -> Bool {
+        !arguments.contains("--skip-startup-speech-permission") && hasSpeechUsageDescription(in: bundle)
+    }
+
+    private static func hasSpeechUsageDescription(in bundle: Bundle) -> Bool {
+        (bundle.object(forInfoDictionaryKey: "NSSpeechRecognitionUsageDescription") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
     }
 
     /// Fast, $0 local on-device transcription on the Mac used to stream live interim captions
@@ -284,6 +294,9 @@ public final class STTService: Sendable {
         mimeType: String,
         hintPhrases: [String] = []
     ) async throws -> String {
+        guard Self.hasSpeechUsageDescription(in: .main) else {
+            throw STTError.failed("Apple Speech requires the packaged Peril app.")
+        }
         let currentStatus = SFSpeechRecognizer.authorizationStatus()
         let authStatus: SFSpeechRecognizerAuthorizationStatus
         if currentStatus == .notDetermined {

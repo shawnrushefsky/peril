@@ -130,7 +130,10 @@ final class PhoneGroupPlayTests: XCTestCase {
     }
 
     func testChallengeRunsAlongsideReboundsAndCreditsOnceDuringNextClue() async throws {
-        let engine = makeEngine()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let autosave = folder.appendingPathComponent("session.json")
+        let engine = makeEngine(autosave: autosave)
         let first = try join("Priya", engine)
         let second = try join("Maya", engine)
         let third = try join("Devon", engine)
@@ -185,6 +188,46 @@ final class PhoneGroupPlayTests: XCTestCase {
         XCTAssertEqual(engine.activeClue?.clue.id, nextClue)
         XCTAssertEqual(engine.selectingPlayerId, third.id)
         XCTAssertTrue(engine.rulingReviews(playerId: second.id).contains { $0.id == secondReview.id })
+        XCTAssertEqual(engine.makePublicSnapshot().rulingAnnouncement, "Ruling overturned. Priya’s answer counts. Priya has the next pick.")
+
+        let restored = makeEngine(autosave: autosave)
+        restored.resumeSavedSession()
+        XCTAssertEqual(restored.phase, .board)
+        XCTAssertEqual(restored.selectingPlayerId, first.id)
+        restored.resetToLobby(keepPlayers: false)
+
+        engine.hostForceOpenBuzzers()
+        engine.handleBuzz(playerId: third.id)
+        let correctAnswer = try XCTUnwrap(engine.activeClue?.clue.answer)
+        engine.evaluatePlayerResponse(playerId: third.id, audioData: nil, mimeType: nil,
+                                      textAnswer: "What is \(correctAnswer)?")
+        try await waitUntil { engine.phase == .board }
+        XCTAssertEqual(engine.player(id: third.id)?.score, 600, "Keep the next clue’s result")
+        XCTAssertEqual(engine.selectingPlayerId, first.id)
+        engine.resetToLobby(keepPlayers: false)
+        XCTAssertNil(engine.makePublicSnapshot().rulingAnnouncement)
+    }
+
+    func testOverturnedRulingRestoresControlImmediatelyWhenBoardIsOpen() async throws {
+        let engine = makeEngine()
+        let first = try join("Priya", engine)
+        let second = try join("Maya", engine)
+        let review = try await offerChallenge(engine, playerId: first.id)
+        engine.beginRulingChallenge(id: review.id, playerId: first.id)
+        engine.submitRulingChallenge(id: review.id, playerId: first.id, wording: nil)
+        engine.handleBuzz(playerId: second.id)
+        engine.evaluatePlayerResponse(playerId: second.id, audioData: nil, mimeType: nil, textAnswer: "What is Paris?")
+        try await waitUntil { engine.phase == .board }
+        XCTAssertEqual(engine.selectingPlayerId, second.id)
+        let oldPick = try XCTUnwrap(engine.makePublicSnapshot().pickToken)
+        engine.voteOnRulingChallenge(id: review.id, playerId: second.id, approve: true)
+        XCTAssertEqual(engine.selectingPlayerId, first.id)
+        XCTAssertNotEqual(engine.makePublicSnapshot().pickToken, oldPick)
+        engine.passGroupPick(playerId: first.id, token: oldPick)
+        engine.selectClue(categoryIndex: 0, clueIndex: 1, byPlayerId: second.id)
+        XCTAssertEqual(engine.phase, .board)
+        XCTAssertEqual(engine.selectingPlayerId, first.id)
+        XCTAssertEqual(engine.makePublicSnapshot().rulingAnnouncement, "Ruling overturned. Priya’s answer counts. Priya has the next pick.")
         engine.resetToLobby(keepPlayers: false)
     }
 
@@ -276,6 +319,7 @@ final class PhoneGroupPlayTests: XCTestCase {
         XCTAssertFalse(engine.finalWagersWaitingForReviews)
         XCTAssertEqual(engine.player(id: first.id)?.score, 300)
         XCTAssertEqual(engine.finalContext?.eligiblePlayerIds, [first.id, second.id])
+        XCTAssertEqual(engine.makePublicSnapshot().rulingAnnouncement, "Ruling overturned. Priya’s answer counts.")
         engine.submitFinalWager(playerId: first.id, wager: 300)
         engine.submitFinalWager(playerId: second.id, wager: 200)
         XCTAssertEqual(engine.phase, .finalClueAnswering)

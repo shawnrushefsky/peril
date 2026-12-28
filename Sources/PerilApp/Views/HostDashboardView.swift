@@ -1580,6 +1580,13 @@ public struct HostDashboardView: View {
                 }
             }
 
+            if let announcement = engine.rulingAnnouncement {
+                Text(announcement)
+                    .font(.headline)
+                    .foregroundStyle(gold)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
             ForEach(engine.rulingReviews(host: true), id: \.id) { review in
                 StudioCard("Review \(engine.player(id: review.playerId)?.name ?? "player")’s ruling", icon: "checkmark.bubble", accent: gold) {
                     VStack(alignment: .leading, spacing: 10) {

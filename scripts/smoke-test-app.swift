@@ -9,6 +9,12 @@ func check(_ condition: Bool, _ message: String) throws {
 }
 
 func verifyApp(at app: URL) async throws {
+    guard let bundle = Bundle(url: app) else { throw SmokeFailure(message: "Invalid Peril application bundle.") }
+    for key in ["NSSpeechRecognitionUsageDescription", "NSMicrophoneUsageDescription"] {
+        let usage = bundle.object(forInfoDictionaryKey: key) as? String
+        try check(usage?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+                  "Packaged app is missing its \(key).")
+    }
     let resources = app.appendingPathComponent("Contents/Resources/Peril_PerilApp.bundle")
     guard let fontURL = Bundle(url: resources)?.url(forResource: "Fraunces", withExtension: "ttf") else {
         throw SmokeFailure(message: "Packaged app is missing the Fraunces font.")
@@ -30,12 +36,16 @@ func verifyApp(at app: URL) async throws {
 
     let process = Process()
     process.executableURL = app.appendingPathComponent("Contents/MacOS/Peril")
+    // Process is launched by the test runner, outside a user’s LaunchServices session.
+    process.arguments = ["--skip-startup-speech-permission"]
     process.currentDirectoryURL = home
     process.environment = ProcessInfo.processInfo.environment.merging(
         ["CFFIXED_USER_HOME": home.path], uniquingKeysWith: { _, value in value }
     )
     process.standardOutput = FileHandle.nullDevice
     process.standardError = FileHandle.nullDevice
+    let clock = ContinuousClock()
+    let launchedAt = clock.now
     try process.run()
     defer {
         if process.isRunning { process.terminate() }
@@ -85,7 +95,10 @@ func verifyApp(at app: URL) async throws {
     let (font, response) = try await session.data(from: root.appendingPathComponent("fraunces.ttf"))
     try check((response as? HTTPURLResponse)?.statusCode == 200 && font == expectedFont,
               "HTTP did not serve the bundled font.")
-    try check(process.isRunning, "Packaged app exited while serving the font.")
+    try await clock.sleep(until: launchedAt + .seconds(4))
+    let (_, health) = try await session.data(from: readyURL)
+    try check(process.isRunning && (health as? HTTPURLResponse)?.statusCode == 200,
+              "Packaged app exited after launch.")
 }
 
 guard CommandLine.arguments.count == 2 else {

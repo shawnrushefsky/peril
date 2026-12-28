@@ -80,6 +80,11 @@ public final class GameEngine: ObservableObject {
 
     @Published private var pendingRulings: [UUID: PendingRuling] = [:]
     private var rulingTimers: [UUID: Task<Void, Never>] = [:]
+    @Published public private(set) var rulingAnnouncement: String?
+    private var rulingAnnouncementTimer: Task<Void, Never>?
+    private var rulingSpeechQueue: [String] = []
+    private var rulingSpeechTask: Task<Void, Never>?
+    private var pendingRulingBoardControl: String?
     private var gameResultAnnounced = false
     public var hasActiveRulingReviews: Bool { pendingRulings.values.contains { $0.stage != .offered } }
     private var connectedPodiumIds: Set<String> = []
@@ -1646,7 +1651,8 @@ public final class GameEngine: ObservableObject {
             phoneGroupPlay: phoneGroupPlay,
             pendingRulingReviews: reviews.isEmpty ? nil : reviews,
             gameResultAnnounced: phase == .gameOver ? gameResultAnnounced : nil,
-            playerSeatTokens: playerSeatTokens.filter { token in players.contains { $0.id == token.key } }
+            playerSeatTokens: playerSeatTokens.filter { token in players.contains { $0.id == token.key } },
+            pendingRulingBoardControl: pendingRulingBoardControl
         )
     }
 
@@ -1792,6 +1798,7 @@ public final class GameEngine: ObservableObject {
         playerSeatTokens = saved.playerSeatTokens ?? [:]
         restoredSeatIds = Set(saved.players.filter { !$0.isAI }.map(\.id))
         selectingPlayerId = saved.selectingPlayerId ?? players.first?.id
+        pendingRulingBoardControl = saved.pendingRulingBoardControl
         lastCategoryIndex = saved.lastCategoryIndex
         roundIntroCategoryIndex = saved.roundIntroCategoryIndex
         activeClue = nil
@@ -1856,8 +1863,9 @@ public final class GameEngine: ObservableObject {
                 enterBoardPhase(announceSelector: true)
                 return
             }
-            let selectorName = player(id: selectingPlayerId)?.name ?? "Player 1"
             phase = .board
+            applyRulingBoardControl()
+            let selectorName = player(id: selectingPlayerId)?.name ?? "Player 1"
             hostBannerText = "Loaded \(label) — \(selectorName), pick a category!"
             log("Loaded saved game: \(label) (\(saved.round.displayTitle), \(saved.remainingCluesInRound) clues left)")
             prefetchLikelyNextClues()
@@ -1907,6 +1915,7 @@ public final class GameEngine: ObservableObject {
             return
         }
 
+        let restoredControl = applyRulingBoardControl()
         if selectingPlayerId == nil {
             selectingPlayerId = players.first?.id
         }
@@ -1946,7 +1955,7 @@ public final class GameEngine: ObservableObject {
         hostBannerText = "\(selectorName), select a category and amount—by voice or tap."
         broadcast()
 
-        if announceSelector {
+        if announceSelector && !restoredControl {
             let controlLine = [
                 "\(selectorName), you've got the board.",
                 "Over to you, \(selectorName). Where are we going first?",
@@ -3201,6 +3210,12 @@ public final class GameEngine: ObservableObject {
         for timer in rulingTimers.values { timer.cancel() }
         rulingTimers.removeAll()
         pendingRulings.removeAll()
+        pendingRulingBoardControl = nil
+        rulingAnnouncementTimer?.cancel()
+        rulingAnnouncement = nil
+        rulingSpeechTask?.cancel()
+        rulingSpeechTask = nil
+        rulingSpeechQueue.removeAll()
     }
 
     private func cancelReviewOfAnswer(clueId: String, playerId: String) {
@@ -3231,7 +3246,7 @@ public final class GameEngine: ObservableObject {
         let name = players[index].name
         var result = review.result
         result.verdict = .correct
-        result.hostResponse = "Ruling overturned. We’re crediting \(name)’s response."
+        result.hostResponse = "Ruling overturned. \(name)’s answer counts."
         result.reasoning = "Approved after ruling review."
         result.transcript = review.correction ?? review.result.transcript
 
@@ -3265,7 +3280,72 @@ public final class GameEngine: ObservableObject {
             t.gameScoresByPlayerId[review.playerId] = scores
             tournament = t
         }
-        log(result.hostResponse)
+        var announcement = result.hostResponse
+        if review.clueId != nil, round != .final, phase != .gameOver, phase != .lobby,
+           round == .single || currentCategories.contains(where: { $0.clues.contains { !$0.isUsed } }) {
+            pendingRulingBoardControl = review.playerId
+            if phase == .board { applyRulingBoardControl() }
+            announcement += " \(name) has the next pick."
+        }
+        announceRulingReversal(announcement, spoken: result.hostResponse)
+    }
+
+    @discardableResult
+    private func applyRulingBoardControl() -> Bool {
+        guard let playerId = pendingRulingBoardControl else { return false }
+        pendingRulingBoardControl = nil
+        guard let player = player(id: playerId) else { return false }
+        selectingPlayerId = player.id
+        boardPickToken = UUID()
+        if isProcessingVoiceCommand {
+            highlightedCategoryIndex = nil
+            highlightedClueIndex = nil
+        }
+        voiceCommandTask?.cancel()
+        voiceCommandTask = nil
+        isProcessingVoiceCommand = false
+        aiActionTask?.cancel()
+        aiActionTask = nil
+        hostBannerText = "\(player.name), select a category and amount—by voice or tap."
+        return true
+    }
+
+    private func announceRulingReversal(_ text: String, spoken: String) {
+        log(text)
+        rulingAnnouncement = text
+        if settings.hostVoiceEnabled { rulingSpeechQueue.append(spoken) }
+        rulingAnnouncementTimer?.cancel()
+        rulingAnnouncementTimer = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled, let self else { return }
+            self.rulingAnnouncement = nil
+            self.broadcast()
+        }
+    }
+
+    private func scheduleRulingReversalSpeech() {
+        guard rulingSpeechTask == nil, !rulingSpeechQueue.isEmpty, canSpeakRulingReversal else { return }
+        rulingSpeechTask = Task { @MainActor [weak self] in
+            // Let the ordinary board or result announcement start first.
+            await Task.yield()
+            guard let self, !Task.isCancelled else { return }
+            guard self.canSpeakRulingReversal, let line = self.rulingSpeechQueue.first else {
+                self.rulingSpeechTask = nil
+                self.broadcast()
+                return
+            }
+            self.broadcast()
+            await self.speakHost(line)
+            guard !Task.isCancelled else { return }
+            self.rulingSpeechQueue.removeFirst()
+            self.rulingSpeechTask = nil
+            self.broadcast()
+        }
+    }
+
+    private var canSpeakRulingReversal: Bool {
+        !isPaused && !hostAudio.isSpeaking && !isProcessingVoiceCommand &&
+            (phase == .board || phase == .finalCategoryWager || phase == .gameOver)
     }
 
     private func updateReviewedClue(_ clue: inout ActiveClueContext, playerId: String, stake: Int, result: JudgeResult) {
@@ -3613,6 +3693,7 @@ public final class GameEngine: ObservableObject {
 
     public func hostGiveBoardControl(toPlayerId playerId: String) {
         guard let p = player(id: playerId) else { return }
+        pendingRulingBoardControl = nil
         boardPickToken = UUID()
         selectingPlayerId = playerId
         log("Host gave board control to \(p.name).")
@@ -3666,6 +3747,7 @@ public final class GameEngine: ObservableObject {
 
     public func beginFinalPeril() {
         guard round != .final else { return }
+        pendingRulingBoardControl = nil
         cancelTimersAndSpeech()
         cancelAIThoughtTasks()
         sfx.stopThinkingMusic()
@@ -4304,7 +4386,7 @@ public final class GameEngine: ObservableObject {
             serverEpochMs: Self.nowEpochMs(),
             buzzerLockoutUntilEpochMs: buzzerLockoutUntilEpochMs,
             maxDailyDoubleWager: currentMaxDailyDoubleWager,
-            hostIsSpeaking: hostAudio.isSpeaking,
+            hostIsSpeaking: hostAudio.isSpeaking || rulingSpeechTask != nil,
             isPaused: isPaused,
             hostSpeechSpeed: settings.voiceSpeed,
             isProcessingVoice: isProcessingVoiceCommand,
@@ -4323,7 +4405,8 @@ public final class GameEngine: ObservableObject {
             phoneGroupPlay: phoneGroupPlay,
             pickToken: phase == .board && phoneGroupPlay ? boardPickToken : nil,
             resultsAreProvisional: phase == .gameOver && hasActiveRulingReviews,
-            streakByPlayerId: streakByPlayerId.filter { $0.value >= 3 }
+            streakByPlayerId: streakByPlayerId.filter { $0.value >= 3 },
+            rulingAnnouncement: rulingAnnouncement
         )
     }
 
@@ -4397,9 +4480,12 @@ public final class GameEngine: ObservableObject {
         refreshGroupActivity()
         persistSessionSnapshotIfNeeded()
         onBroadcastState?(makePublicSnapshot(), sfx, audioURL)
+        scheduleRulingReversalSpeech()
     }
 
     private func cancelTimersAndSpeech() {
+        rulingSpeechTask?.cancel()
+        rulingSpeechTask = nil
         timerTask?.cancel()
         timerTask = nil
         speechFlowTask?.cancel()

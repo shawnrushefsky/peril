@@ -121,6 +121,9 @@ public struct DesktopPlayView: View {
         .onChange(of: engine.phase) { _, newPhase in
             handlePhaseChange(newPhase)
         }
+        .onChange(of: engine.selectingPlayerId) { _, picker in
+            if micPurpose == .boardPick && picker != resolvedPlayerId { cancelMic() }
+        }
         .onChange(of: engine.activeClue?.micReady) { _, _ in
             autoArmAnswerMicIfReady()
         }

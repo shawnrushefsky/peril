@@ -233,7 +233,7 @@ public struct TVBoardView: View {
 
             Spacer(minLength: 12)
 
-            if let banner = engine.hostBannerText, !banner.isEmpty {
+            if let banner = engine.rulingAnnouncement ?? engine.hostBannerText, !banner.isEmpty {
                 HStack(spacing: 8 * scale) {
                     if engine.isProcessingVoiceCommand {
                         Image(systemName: "waveform")
@@ -241,7 +241,7 @@ public struct TVBoardView: View {
                             .symbolEffect(.pulse)
                     }
                     Text(banner)
-                        .font(.system(size: 19 * scale, weight: .bold))
+                        .font(.system(size: (engine.rulingAnnouncement == nil ? 19 : 25) * scale, weight: .bold))
                         .foregroundStyle(Color(red: 1.0, green: 0.95, blue: 0.72))
                         .multilineTextAlignment(.center)
                         .lineLimit(2)
@@ -505,11 +505,11 @@ public struct TVBoardView: View {
                                 .padding(.horizontal, 28 * scale)
                         }
 
-                        if let sigImage = decodeSignatureImage(sp.signatureDataURL) {
-                            Image(nsImage: sigImage)
+                        if let sigImage = StageSignature.artwork(for: sp.signatureDataURL)?.image {
+                            Image(decorative: sigImage, scale: 1)
                                 .resizable()
                                 .scaledToFit()
-                                .frame(maxWidth: 340 * scale, maxHeight: 74 * scale)
+                                .frame(width: 420 * scale, height: 100 * scale)
                                 .padding(.top, 4 * scale)
                                 .shadow(color: accent.opacity(0.65), radius: 8 * scale)
                         }
@@ -1268,14 +1268,16 @@ public struct TVBoardView: View {
                             .foregroundStyle(gold)
                     }
                 }
-                if let sigImage = decodeSignatureImage(player.signatureDataURL) {
-                    Image(nsImage: sigImage)
+                if let sigImage = StageSignature.artwork(for: player.signatureDataURL)?.image {
+                    Image(decorative: sigImage, scale: 1)
                         .resizable()
                         .scaledToFit()
-                        .frame(minWidth: 30 * scale, maxWidth: 116 * scale, maxHeight: 58 * scale)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(.vertical, 5 * scale)
                         .accessibilityHidden(true)
+                } else {
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 0)
                 VStack(alignment: .trailing, spacing: 2 * scale) {
                     Text(formatMoney(player.score))
                         .font(.system(size: 30 * scale, weight: .black).monospacedDigit())
@@ -1364,13 +1366,6 @@ public struct TVBoardView: View {
         return value < 0 ? "-$\(absStr)" : "$\(absStr)"
     }
 
-    private func decodeSignatureImage(_ dataURL: String?) -> NSImage? {
-        guard let dataURL,
-              let comma = dataURL.firstIndex(of: ",") else { return nil }
-        let b64 = String(dataURL[dataURL.index(after: comma)...])
-        guard let data = Data(base64Encoded: b64) else { return nil }
-        return NSImage(data: data)
-    }
 }
 
 /// Floating, auto-hiding AirPlay Display & Audio control bar on the TV Stage window.

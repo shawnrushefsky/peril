@@ -988,8 +988,18 @@ public enum WebAssets {
           .card input::placeholder, .phase-panel textarea::placeholder { color: var(--muted); }
           .btn, .chip, .val-btn, .mic-btn { min-height: 44px; font-size: 1rem; }
           .btn-gold, .phase-panel .btn-blue { background: var(--gold); color: var(--stage); box-shadow: none; }
-          #rulingShortcut:not([hidden]) { display: flex; gap: 8px; overflow-x: auto; padding: 4px 0 8px; }
-          #rulingShortcut .btn { width: auto; flex: 0 0 auto; padding: 9px 14px; font-size: .94rem; }
+          #rulingShortcut:not([hidden]) { display: grid; gap: 8px; margin: 8px 0 12px; }
+          #rulingShortcut .review-action {
+            display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px;
+            align-items: center; text-align: left; padding: 10px 14px; border: 2px solid var(--gold);
+          }
+          .review-action strong { font-size: 1rem; overflow-wrap: anywhere; }
+          .review-action span { font-size: .875rem; grid-column: 1; }
+          .review-action b { grid-column: 2; grid-row: 1 / span 2; }
+          #rulingAnnouncement:not(:empty) {
+            border: 2px solid var(--gold); border-radius: 8px; margin: 8px 0;
+            padding: 10px 14px; font-weight: 800; color: var(--gold); background: var(--stage);
+          }
           #rulingPanel:not([hidden]) { margin-top: 18px; }
           .btn-glass, #passPick {
             background: var(--stage); color: white; border: 1px solid #8b9ec8; box-shadow: none;
@@ -1037,7 +1047,8 @@ public enum WebAssets {
           <div id="headerSlot"></div>
           <div id="countdownWrap" class="countdown-wrap"><div id="countdownFill" class="countdown-fill"></div></div>
           <div id="micNotice"></div>
-          <div id="rulingShortcut" hidden></div>
+          <div id="rulingAnnouncement" role="status"></div>
+          <section id="rulingShortcut" aria-label="Ruling reviews" hidden></section>
           <div id="main"></div>
           <div id="rulingPanel" hidden></div>
         </div>
@@ -1611,7 +1622,7 @@ public enum WebAssets {
             const isMyBoardTurn = nextState.phase === 'board' && nextState.selectingPlayerId === myPlayerId && remainingClueCount > 1;
             if (isMyBoardTurn && !nextState.hostIsSpeaking) {
               const usedCount = (nextState.categories || []).reduce((acc, c) => acc + (c.clues || []).filter(q => q.isUsed).length, 0);
-              const boardKey = `${nextState.round}-${usedCount}-${myPlayerId}-${retryNonce}`;
+              const boardKey = `${nextState.round}-${usedCount}-${myPlayerId}-${retryNonce}-${nextState.pickToken || ''}`;
               if (autoMicEnabled && micAvailable && !recordingMode && autoRecordedForBoardKey !== boardKey) {
                 autoRecordedForBoardKey = boardKey;
                 clearAutoMicTimer();
@@ -2159,6 +2170,9 @@ public enum WebAssets {
             if (activeId === 'finalTextInput') draftFinalText = activeEl.value;
             if (activeId === 'textAnsInput') draftAnswerText = activeEl.value;
             syncRulingPanel(joined ? player : null);
+            const announcement = document.getElementById('rulingAnnouncement');
+            const rulingText = joined && player ? (state?.rulingAnnouncement || '') : '';
+            if (announcement.textContent !== rulingText) announcement.textContent = rulingText;
 
             const screenKey = computeScreenKey(player);
             if (!force && screenKey === lastRenderedScreenKey && (activeId === 'finalTextInput' || activeId === 'textAnsInput' || activeId === 'lobbyColorPicker' || activeId === 'joinColorPicker' || isInteractingWithSlider || recordingMode || (state && (state.phase === 'playerAnswering' || state.phase === 'board')))) {
@@ -2455,11 +2469,19 @@ public enum WebAssets {
             const controls = reviews.map(review => {
               const mine = review.playerId === player.id;
               const name = state.players.find(p => p.id === review.playerId)?.name || 'player';
-              const title = mine ? (review.stage === 'offered' ? 'Challenge ruling' : 'Your challenge')
-                : (review.waitingForClue ? `Review for ${name} · After clue` : `Review for ${name}`);
-              const context = reviews.length > 1 ? ` · ${review.category}` : '';
-              return `<button type="button" class="btn btn-glass" data-ruling-open="${escapeHtml(review.id)}"
-                aria-controls="rulingPanel" aria-expanded="${openRulingId === review.id}">${escapeHtml(title + context)}</button>`;
+              const title = mine ? (review.stage === 'offered' ? 'Challenge ruling' : 'Your challenge') : `Review for ${name}`;
+              const needsAction = mine ? review.stage !== 'voting' : review.canVote && !review.hasVoted;
+              const detail = mine
+                ? ({ offered: 'Think your answer should count?', editing: 'Finish sending your review', voting: 'Waiting for a decision' })[review.stage]
+                : review.hasVoted ? 'Vote received' : review.waitingForClue ? 'Voting opens after this clue' : 'Vote now';
+              const description = `${detail || ''}${reviews.length > 1 ? ` · ${review.category}` : ''}`;
+              const id = escapeHtml(review.id);
+              return `<button type="button" class="btn review-action ${needsAction ? 'btn-gold' : 'btn-glass'}"
+                data-ruling-open="${id}" aria-label="${escapeHtml(title)}" aria-describedby="review-detail-${id}"
+                aria-controls="rulingPanel" aria-expanded="${openRulingId === review.id}">
+                <strong>${escapeHtml(title)}</strong><span id="review-detail-${id}">${escapeHtml(description)}</span>
+                <b aria-hidden="true">${openRulingId === review.id ? '−' : '›'}</b>
+              </button>`;
             }).join('');
             if (shortcut.dataset.controls !== controls) {
               shortcut.dataset.controls = controls;
@@ -2575,7 +2597,15 @@ public enum WebAssets {
               <p>Play continues during the review.</p>
               ${review.stage === 'offered' && own ? actions + content : content + actions}
               ${clue ? `<p>${escapeHtml(clue)}</p>` : ''}
+              <button type="button" class="btn btn-glass" id="closeRulingPanel">Back to game controls</button>
             </section>`;
+            container.querySelector('#closeRulingPanel').onclick = () => {
+              openRulingId = null;
+              syncRulingPanel(player);
+              const shortcut = document.getElementById('rulingShortcut');
+              Array.from(shortcut.querySelectorAll('[data-ruling-open]'))
+                .find(button => button.dataset.rulingOpen === review.id)?.focus();
+            };
             const text = container.querySelector('#rulingResponse');
             if (text) text.oninput = () => { rulingDrafts.set(review.id, text.value); };
             container.querySelectorAll('[data-review]').forEach(button => {
@@ -3204,6 +3234,7 @@ public enum WebAssets {
           .header-bar { display: flex; justify-content: space-between; align-items: center; padding: 0 6px; }
           .brand { font-size: 30px; font-weight: 900; letter-spacing: 4px; color: var(--gold); text-shadow: 0 3px 12px rgba(0,0,0,0.7); }
           .host-strip { flex: 1; text-align: center; font-size: 19px; font-weight: 700; color: #FFF3B0; padding: 0 24px; line-height: 1.25; }
+          .host-strip.ruling-overturned { font-size: clamp(21px, 1.6vw, 34px); font-weight: 900; color: var(--gold); }
           .room-tag { background: rgba(255,255,255,0.1); border: 1.5px solid rgba(255,204,0,0.5); padding: 6px 16px; border-radius: 999px; font-weight: 800; letter-spacing: 2px; color: var(--gold); font-size: 17px; }
           .tv-timer-track { width: 100%; height: 10px; border-radius: 999px; background: rgba(255,255,255,0.12); overflow: hidden; display: none; }
           .tv-timer-track.active { display: block; }
@@ -3344,7 +3375,7 @@ public enum WebAssets {
           .podium-score { font-size: 28px; font-weight: 900; background: #02052E; width: 100%; text-align: center; border-radius: 8px; padding: 4px 0; font-variant-numeric: tabular-nums; }
           .podium-score.neg { color: #FF6B7B; }
           .podium-name { font-size: 18px; font-weight: 800; letter-spacing: 0.6px; }
-          .podium-sig { height: 26px; object-fit: contain; }
+          .podium-sig, .spotlight-sig { width: 100%; object-fit: contain; }
           .audio-banner {
             position: fixed; bottom: 16px; right: 16px; z-index: 80;
             background: var(--gold); color: #050838; font-weight: 900;
@@ -3357,7 +3388,8 @@ public enum WebAssets {
           .podium.buzzed { outline: 3px solid white; outline-offset: 3px; box-shadow: inset 0 0 0 2px white; }
           .podium-name { font-size: clamp(18px, 1.9vw, 30px); overflow-wrap: anywhere; }
           .podium-score { font-size: clamp(23px, 2.5vw, 42px); background: none; }
-          .podium-sig { height: clamp(28px, 3.8vh, 52px); max-width: 78%; }
+          .podium-sig { height: clamp(38px, 6vh, 84px); }
+          .spotlight-sig { max-width: 420px; height: clamp(64px, 12vh, 130px); margin-top: 14px; }
           @font-face { font-family: "Peril Fraunces"; src: url("/fraunces.ttf") format("truetype"); font-weight: 400 900; font-display: swap; }
           .clue-prompt, .answer-reveal { font-family: var(--stage-clue-font, "Peril Fraunces"), Georgia, serif; }
           .ready-tv-count { font-weight: 800; font-variant-numeric: tabular-nums; }
@@ -3589,7 +3621,9 @@ public enum WebAssets {
             };
             const baseTitle = state.round === 'double' ? 'DOUBLE PERIL!' : state.round === 'final' ? 'FINAL PERIL!' : 'PERIL!';
             document.getElementById('brandTitle').textContent = baseTitle + (t ? ` • 🏆 G${t.currentGameNumber}/${t.totalGames}` : '');
-            document.getElementById('hostStrip').textContent = state.hostBannerText || '';
+            const hostStrip = document.getElementById('hostStrip');
+            hostStrip.textContent = state.rulingAnnouncement || state.hostBannerText || '';
+            hostStrip.classList.toggle('ruling-overturned', Boolean(state.rulingAnnouncement));
             document.getElementById('edgeLights').className = 'edge-lights' + (state.phase === 'buzzersOpen' && !state.isPaused ? ' open' : '');
 
             const stage = document.getElementById('stage');
@@ -3649,7 +3683,7 @@ public enum WebAssets {
                     <div class="clue-meta">${slot}</div>
                     <div class="clue-prompt" style="font-family:inherit;font-weight:900;color:#FFFFFF;font-size:68px;">${esc(sp.name.toUpperCase())}</div>
                     ${sp.occupation ? `<div style="margin-top:18px;font-size:34px;font-style:italic;color:var(--gold);font-family:Georgia,serif;">${esc(sp.occupation)}</div>` : ''}
-                    ${sp.signatureDataURL ? `<img src="${sp.signatureDataURL}" alt="" style="max-height:72px;margin-top:20px;filter:drop-shadow(0 0 10px ${esc(accent)});">` : ''}
+                    ${sp.signatureDataURL ? `<img class="spotlight-sig" src="${esc(sp.signatureDataURL)}" alt="" style="filter:drop-shadow(0 0 10px ${esc(accent)});">` : ''}
                   </div>
                 `;
               } else {
@@ -3823,7 +3857,7 @@ public enum WebAssets {
                   ${deltaHTML}
                   <div class="podium-score ${p.score < 0 ? 'neg' : ''}" style="border:1.5px solid ${pColor}88;">${money(p.score)}</div>
                   ${t ? `<div style="font-size:12px;font-weight:900;color:var(--gold);letter-spacing:0.6px;">TOTAL ${money(tCum(p))}</div>` : ''}
-                  ${p.signatureDataURL ? `<img class="podium-sig" src="${p.signatureDataURL}" alt="">` : ''}
+                  ${p.signatureDataURL ? `<img class="podium-sig" src="${esc(p.signatureDataURL)}" alt="">` : ''}
                   <div class="podium-name"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${pColor};box-shadow:0 0 8px ${pColor};margin-right:7px;vertical-align:middle;"></span>${esc(p.name)}${isSel ? ' 🎙️' : ''}</div>
                   ${streak >= 3 ? `<div class="tv-streak">${streak} in a row</div>` : ''}
                   ${disconnected ? '<div class="podium-status">Disconnected</div>'
@@ -4722,13 +4756,14 @@ public enum WebAssets {
               : '';
 
             root.innerHTML = `
-              ${state.hostBannerText ? `<div class="banner">${esc(state.hostBannerText)}</div>` : ''}
+              ${state.rulingAnnouncement || state.hostBannerText ? `<div class="banner">${esc(state.rulingAnnouncement || state.hostBannerText)}</div>` : ''}
               ${miniBoardHTML}
               <nav class="remote-tabs" aria-label="Host remote">
-                ${remoteTabs.map(tab => `<button class="btn btn-glass" data-remote-tab="${tab}" aria-pressed="${remoteTab === tab}">${tab}</button>`).join('')}
+                ${remoteTabs.map(tab => `<button class="btn btn-glass" data-remote-tab="${tab}" aria-pressed="${remoteTab === tab}">${tab}${tab === 'Game' && state.rulingChallenges?.length ? ` · ${state.rulingChallenges.length} to review` : ''}</button>`).join('')}
               </nav>
               <div class="host-desk-grid">
                 <div class="host-col">
+                  ${remoteTab === 'Game' ? reviewsHTML : ''}
                   <div class="card" ${remoteTab !== 'Game' ? 'hidden' : ''}>
                     <div class="sec-title">Game</div>
                     ${state.readyRoom ? `<p>${state.readyRoom.humanPlayerCount === 0 ? 'Waiting for players' : `${state.readyRoom.readyPlayerIds.length} of ${state.readyRoom.humanPlayerCount} ready`}</p>` : ''}
@@ -4737,7 +4772,6 @@ public enum WebAssets {
                     ${pauseBtnHTML}
                     ${endGameHTML}
                   </div>
-                  ${remoteTab === 'Game' ? reviewsHTML : ''}
                   ${remoteTab === 'Boards' ? voiceStudioCardHTML : ''}
                   <div class="card" ${remoteTab !== 'Game' ? 'hidden' : ''}>
                     <div class="sec-title">Host Delivery Speed (${curSpeed.toFixed(2)}×)</div>
