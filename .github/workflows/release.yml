@@ -142,6 +142,21 @@ jobs:
           test -f dist/sparkle-signature.env
           cat dist/sparkle-signature.env >> "$GITHUB_ENV"
 
+      - name: Smoke-test packaged Peril app
+        run: |
+          set -euo pipefail
+          # Hide SwiftPM's fallback resources so it can only use shipped assets.
+          hidden_build="$RUNNER_TEMP/peril-swift-build"
+          mount_dir="$(mktemp -d "$RUNNER_TEMP/peril-dmg.XXXXXX")"
+          mv .build "$hidden_build"
+          cleanup() {
+            hdiutil detach "$mount_dir" >/dev/null 2>&1 || true
+            mv "$hidden_build" .build
+          }
+          trap cleanup EXIT
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" dist/Peril.dmg
+          swift scripts/smoke-test-app.swift "$mount_dir/Peril.app"
+
       - name: Upload Peril.dmg workflow artifact
         uses: actions/upload-artifact@v4
         with:

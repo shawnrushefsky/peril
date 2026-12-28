@@ -70,6 +70,14 @@ for bdir in "${BUNDLE_SEARCH_DIRS[@]}"; do
   done
 done
 
+RESOURCE_BUNDLE="$RESOURCES_DIR/Peril_PerilApp.bundle"
+for file in Fraunces.ttf Fraunces-OFL.txt; do
+  if [[ ! -s "$RESOURCE_BUNDLE/$file" && ! -s "$RESOURCE_BUNDLE/Contents/Resources/$file" ]]; then
+    echo "Error: missing $file in the packaged resource bundle." >&2
+    exit 1
+  fi
+done
+
 # Embed Sparkle.framework (preserving symlinks via `ditto`) and ensure @executable_path/../Frameworks rpath
 SPARKLE_FW=""
 for candidate in \

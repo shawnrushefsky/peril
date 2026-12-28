@@ -3,7 +3,7 @@ import SwiftUI
 
 enum StudioTypography {
     static let clueFace: String = {
-        guard let url = Bundle.module.url(forResource: "Fraunces", withExtension: "ttf") else { return "Georgia-Bold" }
+        guard let url = PerilResources.url(forResource: "Fraunces", withExtension: "ttf") else { return "Georgia-Bold" }
         if CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil) { return "Fraunces" }
         return "Georgia-Bold"
     }()

@@ -23,7 +23,7 @@ public final class LocalGameServer: ObservableObject {
 
     public let hostedRelay = HostedRelayManager()
 
-    private nonisolated static let frauncesFont = Bundle.module.url(forResource: "Fraunces", withExtension: "ttf")
+    private nonisolated static let frauncesFont = PerilResources.url(forResource: "Fraunces", withExtension: "ttf")
         .flatMap { try? Data(contentsOf: $0) }
 
     private let engine: GameEngine
@@ -389,8 +389,7 @@ public final class LocalGameServer: ObservableObject {
             return
         }
         if path == "/icon.png" || path == "/apple-touch-icon.png" || path == "/favicon.ico" {
-            let iconURL = Bundle.main.url(forResource: "app_icon_180", withExtension: "png")
-                ?? Bundle.module.url(forResource: "app_icon_180", withExtension: "png")
+            let iconURL = PerilResources.url(forResource: "app_icon_180", withExtension: "png")
             if let url = iconURL, let data = try? Data(contentsOf: url) {
                 conn.sendHTTPResponse(
                     contentType: "image/png",

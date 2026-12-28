@@ -83,15 +83,7 @@ public final class QuestionBankStore: ObservableObject {
     // MARK: - Bundled Pre-Translated Offline Bank
 
     public nonisolated static func bundledBankURL() -> URL? {
-        if let mainURL = Bundle.main.url(forResource: "bundled_trivia_bank", withExtension: "json") {
-            return mainURL
-        }
-        #if SWIFT_PACKAGE
-        if let modURL = Bundle.module.url(forResource: "bundled_trivia_bank", withExtension: "json") {
-            return modURL
-        }
-        #endif
-        return nil
+        PerilResources.url(forResource: "bundled_trivia_bank", withExtension: "json")
     }
 
     private func loadBundledOfflineBank() {
