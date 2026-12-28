@@ -505,7 +505,7 @@ public final class LocalGameServer: ObservableObject {
         }
 
         Task { @MainActor in
-            let playerID = conn.boundPlayerId ?? (self.engine.phoneGroupPlay ? nil : msg.playerId)
+            let playerID = conn.boundPlayerId
             switch msg.type {
             case "fetch_asset":
                 self.handleFetchAsset(conn: conn, reqId: msg.reqId ?? "", path: msg.path ?? "")

@@ -1398,7 +1398,7 @@ public struct HostDashboardView: View {
             HStack {
                 Label("\(board.totalClueCount) clues", systemImage: "square.grid.3x2.fill")
                     .font(.caption2.bold())
-                    .foregroundStyle(StudioPalette.boardBlueTop.opacity(0.85))
+                    .foregroundStyle(StudioPalette.workspaceMuted)
                 Spacer()
                 if isSelected {
                     Label("ACTIVE", systemImage: "checkmark.seal.fill")
@@ -1421,9 +1421,7 @@ public struct HostDashboardView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(
-                    isSelected ? StudioPalette.workspacePanel : .white
-                )
+                .fill(StudioPalette.workspacePanel)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 13, style: .continuous)
@@ -1573,6 +1571,25 @@ public struct HostDashboardView: View {
                 StudioCard("Game Paused", icon: "pause.circle.fill", accent: gold) {
                     HStack(spacing: 14) {
                         VStack(alignment: .leading, spacing: 4) {
+                            Text("All clocks, audio, and phone buzzers are frozen.")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(StudioPalette.workspaceText)
+                            Text("The TV display is shielded so nobody can peek at an active clue while paused.")
+                                .font(.caption)
+                                .foregroundStyle(StudioPalette.workspaceMuted.opacity(0.82))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer()
+                        Button {
+                            engine.resumeGame()
+                        } label: {
+                            Label("Resume Game", systemImage: "play.fill")
+                        }
+                        .buttonStyle(StudioGoldButtonStyle())
+                    }
+                }
+            }
+
             ForEach(engine.rulingReviews(host: true), id: \.id) { review in
                 StudioCard("Review \(engine.player(id: review.playerId)?.name ?? "player")’s ruling", icon: "checkmark.bubble", accent: gold) {
                     VStack(alignment: .leading, spacing: 10) {
@@ -1590,25 +1607,6 @@ public struct HostDashboardView: View {
                         }
                         .buttonStyle(StudioGlassButtonStyle())
                         .disabled(engine.isPaused)
-                    }
-                }
-            }
-
-                            Text("All clocks, audio, and phone buzzers are frozen.")
-                                .font(.subheadline.bold())
-                                .foregroundStyle(StudioPalette.workspaceText)
-                            Text("The TV display is shielded so nobody can peek at an active clue while paused.")
-                                .font(.caption)
-                                .foregroundStyle(StudioPalette.workspaceMuted.opacity(0.82))
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer()
-                        Button {
-                            engine.resumeGame()
-                        } label: {
-                            Label("Resume Game", systemImage: "play.fill")
-                        }
-                        .buttonStyle(StudioGoldButtonStyle())
                     }
                 }
             }

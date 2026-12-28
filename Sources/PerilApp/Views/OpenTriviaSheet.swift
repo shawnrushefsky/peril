@@ -79,7 +79,7 @@ public struct OpenTriviaSheet: View {
                         .disabled(boardStore.isSyncingOpenSets)
                     }
                     .padding(12)
-                    .background(Color.white, in: RoundedRectangle(cornerRadius: 10))
+                    .background(StudioPalette.workspacePanel, in: RoundedRectangle(cornerRadius: 10))
                 }
             }
 
@@ -123,7 +123,7 @@ public struct OpenTriviaSheet: View {
                 .disabled(boardStore.isSyncingOpenSets)
             }
             .padding(12)
-            .background(Color.white, in: RoundedRectangle(cornerRadius: 10))
+            .background(StudioPalette.workspacePanel, in: RoundedRectangle(cornerRadius: 10))
 
             if boardStore.isSyncingOpenSets {
                 HStack(spacing: 10) {

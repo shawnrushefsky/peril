@@ -2443,11 +2443,15 @@ public enum WebAssets {
           function syncRulingPanel(player) {
             const shortcut = document.getElementById('rulingShortcut');
             const panel = document.getElementById('rulingPanel');
-            const reviews = player && !state?.isPaused ? state?.rulingChallenges || [] : [];
-            if (!reviews.some(review => review.id === openRulingId)) openRulingId = null;
-            for (const id of rulingDrafts.keys()) {
-              if (!reviews.some(review => review.id === id)) rulingDrafts.delete(id);
+            const outstanding = player ? state?.rulingChallenges || [] : [];
+            if (player) {
+              const activeIds = new Set(outstanding.map(review => review.id));
+              if (!activeIds.has(openRulingId)) openRulingId = null;
+              for (const id of rulingDrafts.keys()) {
+                if (!activeIds.has(id)) rulingDrafts.delete(id);
+              }
             }
+            const reviews = state?.isPaused ? [] : outstanding;
             const controls = reviews.map(review => {
               const mine = review.playerId === player.id;
               const name = state.players.find(p => p.id === review.playerId)?.name || 'player';
@@ -2811,6 +2815,17 @@ public enum WebAssets {
             lockBtn.onclick = () => { isInteractingWithSlider = false; clearAutoMicTimer(); cancelRecording(); playPhoneBeep('click'); send({ type: 'submit_wager', playerId: myPlayerId, wager: ddWagerDraft }); };
           }
 
+          function buzzFromPodium() {
+            if (!send({ type: 'buzz' })) {
+              localStatusText = 'Reconnecting to the game…';
+              render(true);
+              return;
+            }
+            playPhoneBeep('click');
+            if (navigator.vibrate) navigator.vibrate(25);
+            if (autoMicEnabled && micAvailable) ensureMic().catch(() => {});
+          }
+
           function renderBuzzerStage(container, player) {
             const ac = state.activeClue || {};
             const now = Date.now();
@@ -2979,17 +2994,12 @@ public enum WebAssets {
             `;
             const buzzEl = document.getElementById('bigBuzzer');
             if (buzzEl && !disabled) {
-              buzzEl.addEventListener('click', () => {
-                playPhoneBeep('click');
-                if (navigator.vibrate) navigator.vibrate(25);
-                // Pre-warm mic & resume AudioContext inside the user tap gesture so auto-mic opens seamlessly the moment you win the buzz!
-                if (autoMicEnabled && micAvailable) {
-                  ensureMic().catch(() => {});
-                }
-                if (!send({ type: 'buzz', playerId: myPlayerId })) {
-                  localStatusText = 'Reconnecting to the game…';
-                  render(true);
-                }
+              buzzEl.addEventListener('pointerdown', event => {
+                if (event.isPrimary && event.button === 0) buzzFromPodium();
+              });
+              buzzEl.addEventListener('click', event => {
+                // Pointer gestures already buzz on contact. Keyboard and assistive clicks have no pointer.
+                if (event.detail === 0 && !event.pointerType) buzzFromPodium();
               });
             }
           }
@@ -3130,15 +3140,13 @@ public enum WebAssets {
 
           // Support Spacebar buzz-in on iPad Magic Keyboard / external keyboards!
           window.addEventListener('keydown', (e) => {
-            if (e.code !== 'Space' || e.repeat) return;
-            const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
-            if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+            if (e.code !== 'Space' || e.defaultPrevented) return;
             const buzzEl = document.getElementById('bigBuzzer');
+            const focusedControl = document.activeElement?.closest('input, textarea, select, button, a, summary, [contenteditable]');
+            if (focusedControl && focusedControl !== buzzEl) return;
             if (buzzEl && !buzzEl.disabled) {
               e.preventDefault();
-              playPhoneBeep('click');
-              if (autoMicEnabled && micAvailable) { ensureMic().catch(() => {}); }
-              send({ type: 'buzz', playerId: myPlayerId });
+              if (!e.repeat) buzzFromPodium();
             }
           });
 
@@ -3388,7 +3396,7 @@ public enum WebAssets {
           function updateTVReadyClock() {
             const el = document.querySelector('.ready-tv-count');
             if (!el || !state?.readyRoom?.countdownEndsAt) return;
-            const seconds = Math.max(1, Math.ceil((state.readyRoom.countdownEndsAt - Date.now()) / 1000));
+            const seconds = Math.max(1, Math.ceil((state.readyRoom.countdownEndsAt - (Date.now() + clockOffsetMs)) / 1000));
             if (el.textContent !== String(seconds)) el.textContent = String(seconds);
           }
           setInterval(updateTVReadyClock, 200);
