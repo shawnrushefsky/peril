@@ -4,6 +4,11 @@ import SwiftUI
 struct PlayLandingView: View {
     enum Page { case play, boards, television, studio }
 
+    private struct SavedGameToDiscard {
+        let slotId: String?
+        let title: String
+    }
+
     @ObservedObject var engine: GameEngine
     @ObservedObject var boardStore: BoardStore
     @Binding var page: Page
@@ -19,6 +24,7 @@ struct PlayLandingView: View {
     let createBoard: () -> Void
     let copyInvite: () -> Void
     let openDisplaySettings: () -> Void
+    @State private var savedGameToDiscard: SavedGameToDiscard?
 
     private let ink = StudioPalette.stageDeep
     private let cobalt = StudioPalette.boardBlueTop
@@ -55,6 +61,18 @@ struct PlayLandingView: View {
         .background(StudioPalette.workspace)
         .foregroundStyle(StudioPalette.workspaceText)
         .environment(\.colorScheme, .dark)
+        .alert("Discard saved game?", isPresented: Binding(
+            get: { savedGameToDiscard != nil },
+            set: { if !$0 { savedGameToDiscard = nil } }
+        ), presenting: savedGameToDiscard) { target in
+            Button("Discard", role: .destructive) {
+                if let id = target.slotId { engine.deleteSavedGameSlot(id: id) }
+                else { engine.discardSavedSession() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { target in
+            Text("Discard “\(target.title)” and its saved progress?")
+        }
     }
 
     private var navigation: some View {
@@ -112,7 +130,7 @@ struct PlayLandingView: View {
                         HStack {
                             action("Resume on Mac", primary: true) { resume(nil, false) }
                             action("Resume on TV") { resume(nil, true) }
-                            action("Discard") { engine.discardSavedSession() }
+                            action("Discard") { savedGameToDiscard = SavedGameToDiscard(slotId: nil, title: saved.board.title) }
                         }
                     }
                 }
@@ -126,6 +144,7 @@ struct PlayLandingView: View {
                             Spacer()
                             action("Resume on Mac") { resume(slot.id, false) }
                             action("Resume on TV") { resume(slot.id, true) }
+                            action("Discard") { savedGameToDiscard = SavedGameToDiscard(slotId: slot.id, title: slot.name) }
                         }
                     }
                 }

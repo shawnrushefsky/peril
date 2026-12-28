@@ -16,7 +16,8 @@ final class AppCoordinator: ObservableObject {
         let settings = SettingsStore()
         let boardStore = BoardStore(settings: settings)
         let initialBoard = boardStore.boards.first ?? BundledBoards.openingNightBoard()
-        let engine = GameEngine(settings: settings, initialBoard: initialBoard, questionBank: boardStore.questionBank)
+        let engine = GameEngine(settings: settings, initialBoard: initialBoard, questionBank: boardStore.questionBank,
+                                boardLookup: { id in boardStore.boards.first { $0.id == id } })
         let tvManager = TVWindowManager()
         let audioOutput = AudioOutputManager()
         tvManager.audioOutput = audioOutput

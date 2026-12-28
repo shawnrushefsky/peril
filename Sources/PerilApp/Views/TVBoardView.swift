@@ -971,9 +971,11 @@ public struct TVBoardView: View {
                 Spacer()
 
                 if engine.phase == .finalCategoryWager {
-                    Text("LOCK IN YOUR WAGERS")
+                    Text(engine.finalWagersWaitingForReviews ? "WAGERS OPEN AFTER REVIEW" : "LOCK IN YOUR WAGERS")
                         .font(.system(size: 56 * scale, weight: .black))
                         .foregroundStyle(.white)
+                        .minimumScaleFactor(0.65)
+                        .lineLimit(1)
                     HStack(spacing: 16 * scale) {
                         ForEach(engine.players) { p in
                             let locked = fc?.submissions[p.id]?.wager != nil

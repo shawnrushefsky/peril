@@ -212,7 +212,7 @@ public struct TournamentState: Codable, Sendable, Equatable {
     /// Returns the pre-queued board ID for the upcoming game (if a series or playlist was queued).
     public var nextQueuedBoardId: String? {
         let nextIndex = currentGameNumber // 0-based index for (currentGameNumber + 1)
-        if queuedBoardIds.indices.contains(nextIndex) {
+        if queuedBoardIds.indices.contains(nextIndex), !completedBoardIds.contains(queuedBoardIds[nextIndex]) {
             return queuedBoardIds[nextIndex]
         }
         return queuedBoardIds.first(where: { !completedBoardIds.contains($0) })
@@ -287,6 +287,31 @@ public struct PublicAIModelOption: Codable, Sendable, Equatable {
     public let label: String
 }
 
+enum ChallengeStage: String, Codable, Sendable { case offered, editing, voting }
+
+struct PendingRuling: Codable, Sendable, Equatable {
+    var id = UUID()
+    let playerId: String
+    let clueId: String?
+    let prompt: String
+    let category: String
+    let round: RoundKind
+    let stake: Int
+    var createdAt = Date()
+    let result: JudgeResult
+    let canEdit: Bool
+    let officialAnswerIsPublic: Bool
+    var stage: ChallengeStage = .offered
+    var voters: Set<String> = []
+    var votes: [String: Bool] = [:]
+    var correction: String?
+    var deadline: Int64?
+    var remaining: Int64?
+    var voteClockStartsAfterClue = false
+    var requiresHost: Bool { voters.isEmpty || (officialAnswerIsPublic && correction != nil) }
+}
+
+
 public struct PublicRulingChallenge: Codable, Sendable, Equatable {
     public let id: UUID
     public let playerId: String
@@ -350,6 +375,7 @@ public struct PublicGameSnapshot: Codable, Sendable, Equatable {
     public let savedGames: [PublicSavedGameSummary]?
     public let readyRoom: PlayerReadyRoom?
     public let finalWagerEndsAt: Int64?
+    public var finalWagersWaitingForReviews: Bool? = nil
     public let phoneGroupPlay: Bool?
     public let pickToken: UUID?
     public var rulingChallenges: [PublicRulingChallenge]?
@@ -839,6 +865,8 @@ public struct SavedGameSession: Codable, Sendable, Equatable {
     public let narrativeTracker: GameNarrativeTracker?
     public let hostToken: String
     public var phoneGroupPlay: Bool? = nil
+    var pendingRulingReviews: [PendingRuling]? = nil
+    var gameResultAnnounced: Bool? = nil
 
     public var remainingCluesInRound: Int {
         switch round {

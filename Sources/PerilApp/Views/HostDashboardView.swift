@@ -1472,9 +1472,14 @@ public struct HostDashboardView: View {
                         .keyboardShortcut(.space, modifiers: [])
                 }
                 if engine.phase == .finalCategoryWager {
+                    if engine.finalWagersWaitingForReviews {
+                        Text("Final wagers open once the ruling is settled.")
+                            .foregroundStyle(StudioPalette.workspaceMuted)
+                    }
                     Button("Start Final Clue (\(settings.finalPerilSeconds)s)") { engine.startFinalPerilClue() }
                         .buttonStyle(StudioGoldButtonStyle())
                         .keyboardShortcut(.space, modifiers: [])
+                        .disabled(engine.finalWagersWaitingForReviews)
                 }
                 if engine.phase == .finalClueAnswering {
                     Button("End Timer & Judge Now") { engine.finishFinalPerilAnswering() }
@@ -2205,13 +2210,7 @@ public struct HostDashboardView: View {
     private func refreshTVSetup(force: Bool = false) {
         guard engine.phase == .lobby, force || engine.phoneGroupPlay else { return }
         let series = boardStore.seriesBoards(for: engine.selectedBoard)
-        if force, tournamentGames > 1, let first = series.first, series.count >= 2,
-           engine.selectedBoard.id != first.id {
-            engine.selectBoard(first)
-        }
-        let ids = tournamentGames > 1 && series.count >= 2 ? series.prefix(tournamentGames).map(\.id) : []
-        engine.enableGroupStart(games: tournamentGames,
-                                boardIDs: ids, seriesTitle: ids.isEmpty ? nil : engine.selectedBoard.seriesTitle)
+        engine.enableGroupStart(games: tournamentGames, linkedBoards: series)
     }
 
     private func requestTVStart() {
@@ -2228,23 +2227,7 @@ public struct HostDashboardView: View {
             tvManager.openTVWindow(engine: engine)
         }
         let series = boardStore.seriesBoards(for: engine.selectedBoard)
-        let queueIds: [String]
-        let seriesTitle: String?
-        if tournamentGames > 1 && series.count >= 2 {
-            if let part1 = series.first, engine.selectedBoard.id != part1.id {
-                engine.selectBoard(part1)
-            }
-            queueIds = series.prefix(tournamentGames).map(\.id)
-            seriesTitle = engine.selectedBoard.seriesTitle
-        } else {
-            queueIds = []
-            seriesTitle = nil
-        }
-        engine.startGame(
-            tournamentGames: tournamentGames,
-            queuedBoardIds: queueIds,
-            seriesTitle: seriesTitle
-        )
+        engine.startGame(tournamentGames: tournamentGames, linkedBoards: series)
     }
 
     private func importBoardJSON() {

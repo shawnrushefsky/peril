@@ -688,7 +688,10 @@ public struct DesktopPlayView: View {
         let maxW = pid.map { engine.maxFinalWager(for: $0) } ?? 0
 
         return HStack(spacing: 10) {
-            if let pid, eligible, !alreadyLocked {
+            if engine.finalWagersWaitingForReviews {
+                Label("Final wagers open once the ruling is settled.", systemImage: "clock")
+                    .foregroundStyle(StudioPalette.workspaceText)
+            } else if let pid, eligible, !alreadyLocked {
                 Text("FINAL WAGER ($0–$\(maxW)):")
                     .font(.caption.weight(.black))
                     .foregroundStyle(gold)

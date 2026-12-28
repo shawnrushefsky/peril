@@ -537,18 +537,12 @@ public final class LocalGameServer: ObservableObject {
                 switch msg.action ?? "" {
                 case "open_group_lobby":
                     let series = self.boardStore?.seriesBoards(for: self.engine.selectedBoard) ?? []
-                    self.engine.enableGroupStart(games: max(1, min(3, series.count)),
-                                                 boardIDs: series.map(\.id),
-                                                 seriesTitle: self.engine.selectedBoard.seriesTitle)
+                    self.engine.enableGroupStart(games: max(1, min(3, series.count)), linkedBoards: series)
                 case "start_game":
                     if let store = self.boardStore {
                         let series = store.seriesBoards(for: self.engine.selectedBoard)
                         if series.count >= 2 {
-                            self.engine.startGame(
-                                tournamentGames: min(3, series.count),
-                                queuedBoardIds: series.map(\.id),
-                                seriesTitle: self.engine.selectedBoard.seriesTitle
-                            )
+                            self.engine.startGame(tournamentGames: min(3, series.count), linkedBoards: series)
                         } else {
                             self.engine.startGame()
                         }

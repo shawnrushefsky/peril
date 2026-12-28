@@ -2123,6 +2123,7 @@ public enum WebAssets {
               ac.mediaKind, ac.mediaURL, ac.isPlayingClueAudio ? 'A' : 'N',
               (state.phase === 'playerAnswering' ? '' : ac.liveTranscript),
               (fs.wagerLockedPlayerIds || []).includes(player.id),
+              state.finalWagersWaitingForReviews,
               (fs.answerLockedPlayerIds || []).includes(player.id),
               recordingMode, localStatusText, Date.now() < lockoutUntil ? 'L' : 'O'
             ].join('|');
@@ -2995,6 +2996,10 @@ public enum WebAssets {
 
           function renderFinalWager(container, player) {
             const fs = state.finalState;
+            if (state.finalWagersWaitingForReviews) {
+              renderWaitingCard(container, 'FINAL PERIL', 'Final wagers open once the ruling is settled.');
+              return;
+            }
             if (!fs || !fs.eligiblePlayerIds.includes(player.id)) {
               renderWaitingCard(container, 'FINAL PERIL', 'Watch the final showdown on the TV!');
               return;
@@ -3714,7 +3719,7 @@ public enum WebAssets {
                   <div class="clue-meta">FINAL PERIL — ${esc(fs.category)}</div>
                   ${state.phase === 'finalReveal'
                     ? `${revealHeader}${revealBlock}`
-                    : `<div class="clue-prompt">${esc(fs.prompt || 'LOCK IN YOUR WAGERS ON YOUR PHONES')}</div>`}
+                    : `<div class="clue-prompt">${esc(fs.prompt || (state.finalWagersWaitingForReviews ? 'WAGERS OPEN AFTER REVIEW' : 'LOCK IN YOUR WAGERS ON YOUR PHONES'))}</div>`}
                 </div>
               `;
             } else if (state.phase === 'gameOver') {
@@ -4507,7 +4512,9 @@ public enum WebAssets {
                 <button class="btn btn-glass btn-sm" id="toggleBoardBtn">${showMiniBoard ? '▲ Hide Mini-Board' : '▼ Tap to Pick a Clue on Board'}</button>
               `;
             } else if (phase === 'finalCategoryWager') {
-              heroHTML = `<button class="btn btn-gold" data-act="start_final_clue">▶ Start Final Peril Clue Now</button>`;
+              heroHTML = state.finalWagersWaitingForReviews
+                ? '<p>Final wagers open once the ruling is settled.</p>'
+                : `<button class="btn btn-gold" data-act="start_final_clue">▶ Start Final Peril Clue Now</button>`;
             } else if (phase === 'finalReveal') {
               const curSub = state.finalState && state.finalState.currentRevealPlayerId
                 ? (state.finalState.revealedSubmissions || []).find(s => s.playerId === state.finalState.currentRevealPlayerId)

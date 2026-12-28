@@ -36,6 +36,36 @@ final class PhoneGroupPlayTests: XCTestCase {
         engine.resetToLobby(keepPlayers: false)
     }
 
+    func testPhoneReadyStartsLinkedSeriesAtPartOneAndLeavesMacSetupSeatBehind() async throws {
+        let engine = makeEngine()
+        let original = engine.selectedBoard
+        let parts = (1...3).map { number in
+            GameBoard(id: "part-\(number)", title: "Part \(number)", description: "",
+                      singleRound: original.singleRound, doubleRound: original.doubleRound, finalClue: original.finalClue,
+                      seriesId: "fixture", seriesTitle: "Linked Series", seriesIndex: number, seriesTotal: 3)
+        }
+        let desktop = try engine.registerOrReconnectPlayer(existingId: nil, name: "Mac Player",
+                                                            colorHex: nil, signatureDataURL: nil).get()
+        engine.selectBoard(parts[1])
+        engine.enableGroupStart(games: 2, linkedBoards: parts)
+        XCTAssertEqual(engine.selectedBoard.id, parts[0].id)
+        XCTAssertNil(engine.player(id: desktop.id))
+
+        let phone = try join("Maya", engine)
+        let room = try XCTUnwrap(engine.readyRoom)
+        engine.setGroupReady(playerId: phone.id, roomID: room.id, ready: true)
+        XCTAssertEqual(engine.readyRoom?.humanPlayerCount, 1)
+        XCTAssertNotNil(engine.readyRoom?.countdownEndsAt)
+        try await waitUntil(seconds: 7) { engine.phase != .lobby }
+        XCTAssertEqual(engine.selectedBoard.id, parts[0].id)
+        XCTAssertEqual(engine.players.map(\.id), [phone.id])
+        engine.finishGame()
+        engine.startNextTournamentGame()
+        XCTAssertEqual(engine.selectedBoard.id, parts[1].id)
+        XCTAssertEqual(engine.tournament?.completedBoardIds, [parts[0].id])
+        engine.resetToLobby(keepPlayers: false)
+    }
+
     func testEmptyAndPartiallyReadyLobbiesStayOffAirPastTheCountdownInterval() async throws {
         let empty = makeEngine()
         empty.enableGroupStart()
@@ -223,8 +253,66 @@ final class PhoneGroupPlayTests: XCTestCase {
         XCTAssertTrue(lines.allSatisfy { $0.hasPrefix("Yes.") && $0.contains("Maya") && !$0.contains("quietly") })
     }
 
-    func testFinalWagersRevealWhileAChallengeIsPending() async throws {
+    func testPriorRoundReviewLetsARequalifiedPlayerWagerInFinal() async throws {
         let engine = makeEngine()
+        let first = try join("Priya", engine)
+        let second = try join("Maya", engine)
+        openFirstClue(engine, playerId: first.id)
+        engine.hostAdjustScore(playerId: first.id, delta: 100)
+        engine.hostAdjustScore(playerId: second.id, delta: 1000)
+        engine.evaluatePlayerResponse(playerId: first.id, audioData: nil, mimeType: nil, textAnswer: "What is Mars?")
+        try await waitUntil { engine.phase == .buzzersOpen }
+        let review = try XCTUnwrap(engine.rulingReviews(playerId: first.id).first)
+        engine.beginFinalPeril()
+        XCTAssertTrue(engine.finalWagersWaitingForReviews, "Let the player submit an offered review before locking the roster")
+        engine.submitFinalWager(playerId: second.id, wager: 200)
+        engine.startFinalPerilClue()
+        XCTAssertEqual(engine.phase, .finalCategoryWager)
+        XCTAssertNil(engine.finalContext?.submissions[second.id]?.wager)
+
+        engine.beginRulingChallenge(id: review.id, playerId: first.id)
+        engine.submitRulingChallenge(id: review.id, playerId: first.id, wording: nil)
+        engine.voteOnRulingChallenge(id: review.id, playerId: second.id, approve: true)
+        XCTAssertFalse(engine.finalWagersWaitingForReviews)
+        XCTAssertEqual(engine.player(id: first.id)?.score, 300)
+        XCTAssertEqual(engine.finalContext?.eligiblePlayerIds, [first.id, second.id])
+        engine.submitFinalWager(playerId: first.id, wager: 300)
+        engine.submitFinalWager(playerId: second.id, wager: 200)
+        XCTAssertEqual(engine.phase, .finalClueAnswering)
+        engine.resetToLobby(keepPlayers: false)
+    }
+
+    func testSubmittedReviewAndVotesSurviveSaveAndQuit() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let engine = makeEngine(saves: folder)
+        let first = try join("Priya", engine)
+        let second = try join("Maya", engine)
+        let third = try join("Devon", engine)
+        let review = try await offerChallenge(engine, playerId: first.id)
+        engine.beginRulingChallenge(id: review.id, playerId: first.id)
+        engine.submitRulingChallenge(id: review.id, playerId: first.id, wording: nil)
+        engine.hostReturnToBoard()
+        engine.voteOnRulingChallenge(id: review.id, playerId: second.id, approve: true)
+        let slot = try XCTUnwrap(engine.saveAndReturnToLobby(name: "Pending review"))
+        XCTAssertEqual(engine.phase, .lobby)
+
+        let restored = makeEngine(saves: folder)
+        restored.loadSavedGameSlot(id: slot.id)
+        XCTAssertEqual(restored.rulingReviews(host: true).first?.id, review.id)
+        XCTAssertEqual(restored.rulingReviews(host: true).first?.approvalCount, 1)
+        XCTAssertNotNil(restored.rulingReviews(host: true).first?.deadline)
+        _ = try reconnect(third, restored)
+        restored.voteOnRulingChallenge(id: review.id, playerId: third.id, approve: true)
+        XCTAssertEqual(restored.player(id: first.id)?.score, 200)
+        XCTAssertTrue(restored.rulingReviews(host: true).isEmpty)
+    }
+
+    func testFinalWagersRevealAndProvisionalResultSurvivesRestart() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let autosave = folder.appendingPathComponent("session.json")
+        let engine = makeEngine(autosave: autosave)
         let first = try join("Priya", engine)
         let second = try join("Maya", engine)
         engine.hostAdjustScore(playerId: first.id, delta: 1000)
@@ -244,25 +332,37 @@ final class PhoneGroupPlayTests: XCTestCase {
         XCTAssertEqual(engine.player(id: second.id)?.score, 1800)
         XCTAssertTrue(engine.makePublicSnapshot().resultsAreProvisional ?? false)
 
-        engine.voteOnRulingChallenge(id: review.id, playerId: second.id, approve: true)
-        XCTAssertEqual(engine.player(id: first.id)?.score, 1600)
-        XCTAssertEqual(engine.finalContext?.submissions[first.id]?.judgeResult?.verdict, .correct)
-        XCTAssertFalse(engine.makePublicSnapshot().resultsAreProvisional ?? true)
-        XCTAssertTrue(engine.rulingReviews(playerId: second.id).contains { $0.stage == "offered" })
-        engine.resetToLobby(keepPlayers: false)
+        let restored = makeEngine(autosave: autosave)
+        XCTAssertNotNil(restored.resumableSession)
+        restored.resumeSavedSession()
+        _ = try reconnect(second, restored)
+        XCTAssertTrue(restored.makePublicSnapshot().resultsAreProvisional ?? false)
+        restored.voteOnRulingChallenge(id: review.id, playerId: second.id, approve: true)
+        XCTAssertEqual(restored.player(id: first.id)?.score, 1600)
+        XCTAssertEqual(restored.finalContext?.submissions[first.id]?.judgeResult?.verdict, .correct)
+        XCTAssertFalse(restored.makePublicSnapshot().resultsAreProvisional ?? true)
+        let outstandingOffer = try XCTUnwrap(restored.rulingReviews(playerId: second.id).first)
+        restored.withdrawRulingChallenge(id: outstandingOffer.id, playerId: second.id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: autosave.path))
+        restored.resetToLobby(keepPlayers: false)
     }
 
-    private func makeEngine() -> GameEngine {
+    private func makeEngine(autosave: URL? = nil, saves: URL? = nil) -> GameEngine {
         let settings = SettingsStore(persistToDisk: false)
         settings.hostVoiceEnabled = false
         settings.soundEffectsEnabled = false
         settings.llmProvider = .ollama
         settings.ollamaBaseURL = "http://127.0.0.1:1"
-        return GameEngine(settings: settings)
+        return GameEngine(settings: settings, savedSessionURL: autosave, savedGamesDirectory: saves)
     }
 
     private func join(_ name: String, _ engine: GameEngine) throws -> Player {
         try engine.registerOrReconnectPlayer(existingId: nil, name: name, colorHex: nil,
+                                             signatureDataURL: nil, fromPodium: true).get()
+    }
+
+    private func reconnect(_ player: Player, _ engine: GameEngine) throws -> Player {
+        try engine.registerOrReconnectPlayer(existingId: player.id, name: player.name, colorHex: nil,
                                              signatureDataURL: nil, fromPodium: true).get()
     }
 
