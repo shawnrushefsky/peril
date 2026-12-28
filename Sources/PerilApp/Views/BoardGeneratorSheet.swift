@@ -116,7 +116,7 @@ public struct BoardGeneratorSheet: View {
                 if let vStatus = voiceStatusText ?? micRecorder.errorMessage {
                     Text(vStatus)
                         .font(.caption)
-                        .foregroundStyle(micRecorder.errorMessage != nil ? Color.orange : StudioPalette.boardBlueTop)
+                        .foregroundStyle(micRecorder.errorMessage != nil ? Color.orange : StudioPalette.workspaceText)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
                     Text("Say e.g. \"Make a 3-game hard series about 90s sci-fi movies\" or \"Winter holidays board\" — auto-fills theme, series length & difficulty!")

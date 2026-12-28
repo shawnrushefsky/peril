@@ -995,18 +995,18 @@ public final class MCPServerHandler {
         case "list":
             return ([
                 "has_resumable_session": engine.resumableSession != nil,
-                "saved_slots": engine.savedGameSlots.map { encodeToJSONObject($0) }
+                "saved_slots": engine.savedGameSlots.map { encodeSavedSlot($0) }
             ], false)
         case "save":
             guard let slot = engine.saveGameToSlot(name: args["slot_name"] as? String) else {
                 return (["error": "Cannot save right now (must be in an active game)."], true)
             }
-            return (["saved": true, "slot": encodeToJSONObject(slot)], false)
+            return (["saved": true, "slot": encodeSavedSlot(slot)], false)
         case "save_and_quit":
             guard let slot = engine.saveAndReturnToLobby(name: args["slot_name"] as? String) else {
                 return (["error": "Cannot save right now (must be in an active game)."], true)
             }
-            return (["saved": true, "phase": engine.phase.rawValue, "slot": encodeToJSONObject(slot)], false)
+            return (["saved": true, "phase": engine.phase.rawValue, "slot": encodeSavedSlot(slot)], false)
         case "load":
             guard let slotId = args["slot_id"] as? String, !slotId.isEmpty else {
                 return (["error": "Missing 'slot_id'."], true)
@@ -1022,6 +1022,14 @@ public final class MCPServerHandler {
         default:
             return (["error": "Unknown save_and_load_games action: \(action)"], true)
         }
+    }
+
+    private func encodeSavedSlot(_ slot: SavedGameSlot) -> Any {
+        guard var object = encodeToJSONObject(slot) as? [String: Any],
+              var session = object["session"] as? [String: Any] else { return [:] }
+        session.removeValue(forKey: "playerSeatTokens")
+        object["session"] = session
+        return object
     }
 
     // MARK: - Payload Builders & Helpers

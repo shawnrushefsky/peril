@@ -330,6 +330,112 @@ final class PhoneGroupPlayTests: XCTestCase {
         engine.resetToLobby(keepPlayers: false)
     }
 
+    func testStartGameBlocksActiveReviewsAndClearsUnclaimedOffers() async throws {
+        let engine = makeEngine()
+        let first = try join("Priya", engine)
+        _ = try join("Maya", engine)
+        let review = try await offerChallenge(engine, playerId: first.id)
+        engine.beginRulingChallenge(id: review.id, playerId: first.id)
+        engine.startGame()
+        XCTAssertEqual(engine.player(id: first.id)?.score, -200)
+        XCTAssertEqual(engine.rulingReviews(host: true).first?.stage, "editing")
+        engine.submitRulingChallenge(id: review.id, playerId: first.id, wording: nil)
+        engine.startGame()
+        XCTAssertEqual(engine.player(id: first.id)?.score, -200)
+        engine.decideRulingChallenge(id: review.id, accept: false)
+        engine.resetToLobby(keepPlayers: false)
+
+        let another = makeEngine()
+        let player = try join("Devon", another)
+        _ = try join("Maya", another)
+        let offered = try await offerChallenge(another, playerId: player.id)
+        another.startGame()
+        XCTAssertEqual(another.player(id: player.id)?.score, 0)
+        XCTAssertTrue(another.rulingReviews(host: true).isEmpty)
+        another.beginRulingChallenge(id: offered.id, playerId: player.id)
+        XCTAssertTrue(another.rulingReviews(host: true).isEmpty)
+        another.resetToLobby(keepPlayers: false)
+    }
+
+    func testSavedSeatCredentialsSurviveAutosaveAndNamedSlots() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let autosave = folder.appendingPathComponent("session.json")
+        let saves = folder.appendingPathComponent("slots")
+        let engine = makeEngine(autosave: autosave, saves: saves)
+        let player = try join("Priya", engine)
+        let token = engine.seatToken(for: player.id)
+        engine.startGame()
+        engine.skipRoundIntro()
+        let slot = try XCTUnwrap(engine.saveGameToSlot())
+        for file in [autosave, saves.appendingPathComponent("\(slot.id).json")] {
+            let permissions = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? NSNumber)
+            XCTAssertEqual(permissions.intValue & 0o777, 0o600)
+        }
+
+        let restored = makeEngine(autosave: autosave, saves: saves)
+        let impostor = try join("Priya", restored)
+        XCTAssertNotEqual(impostor.id, player.id)
+        var preservedIds: Set<String>?
+        restored.onRestorePodiums = { preservedIds = $0 }
+        restored.resumeSavedSession()
+        XCTAssertEqual(preservedIds, [])
+        XCTAssertEqual(restored.player(id: player.id)?.isConnected, false)
+        XCTAssertFalse(restored.canClaimSeat(player.id, token: nil))
+        XCTAssertFalse(restored.canClaimSeat(player.id, token: "wrong"))
+        XCTAssertTrue(restored.canClaimSeat(player.id, token: token))
+        XCTAssertEqual(restored.seatToken(for: player.id), token)
+        restored.loadSavedGameSlot(id: slot.id)
+        XCTAssertFalse(restored.canClaimSeat(player.id, token: nil))
+        XCTAssertTrue(restored.canClaimSeat(player.id, token: token))
+        restored.resetToLobby(keepPlayers: false)
+        engine.resetToLobby(keepPlayers: false)
+    }
+
+    func testLegacySavedSeatWithoutCredentialCannotBeClaimed() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let autosave = folder.appendingPathComponent("session.json")
+        let engine = makeEngine(autosave: autosave)
+        let player = try join("Priya", engine)
+        engine.startGame()
+        engine.skipRoundIntro()
+        let restored = makeEngine(autosave: autosave)
+        restored.resumeSavedSession()
+        XCTAssertFalse(restored.canClaimSeat(player.id, token: nil))
+        XCTAssertFalse(restored.canClaimSeat(player.id, token: "new"))
+        restored.resetToLobby(keepPlayers: false)
+        engine.resetToLobby(keepPlayers: false)
+    }
+
+    func testMCPSavedGamesDoNotExposeSeatCredentials() async throws {
+        let engine = makeEngine()
+        let player = try join("Priya", engine)
+        let seatToken = engine.seatToken(for: player.id)
+        engine.startGame()
+        engine.skipRoundIntro()
+        let settings = SettingsStore(persistToDisk: false)
+        settings.mcpServerEnabled = true
+        let mcp = MCPServerHandler(engine: engine, settings: settings)
+        for action in ["save", "list", "save_and_quit"] {
+            let body = try JSONSerialization.data(withJSONObject: [
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": ["name": "save_and_load_games", "arguments": ["action": action]]
+            ])
+            let request = ClientConnection.HTTPRequest(
+                method: "POST", path: "/mcp", queryItems: [:],
+                headers: ["authorization": "Bearer " + settings.mcpAuthToken, "content-type": "application/json"],
+                body: body, isLoopbackPeer: true
+            )
+            let response = await mcp.handleHTTPRequest(request)
+            XCTAssertEqual(response.status, "200 OK")
+            let responseText = try XCTUnwrap(String(data: response.body, encoding: .utf8))
+            XCTAssertFalse(responseText.contains(seatToken))
+            XCTAssertFalse(responseText.contains("playerSeatTokens"))
+            XCTAssertFalse(responseText.contains("Cannot save right now"))
+        }
+    }
+
     func testSubmittedReviewAndVotesSurviveSaveAndQuit() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -393,6 +499,33 @@ final class PhoneGroupPlayTests: XCTestCase {
         restored.withdrawRulingChallenge(id: outstandingOffer.id, playerId: second.id)
         XCTAssertFalse(FileManager.default.fileExists(atPath: autosave.path))
         restored.resetToLobby(keepPlayers: false)
+    }
+
+    func testSpokenEmptyFinalCanBeCorrectedAfterAnswerRevealOnlyByHost() async throws {
+        let engine = makeEngine()
+        let first = try join("Priya", engine)
+        let second = try join("Maya", engine)
+        engine.hostAdjustScore(playerId: first.id, delta: 1000)
+        engine.hostAdjustScore(playerId: second.id, delta: 2000)
+        engine.beginFinalPeril()
+        engine.submitFinalWager(playerId: first.id, wager: 600)
+        engine.submitFinalWager(playerId: second.id, wager: 200)
+        let silence = DesktopMicRecorder.encodePCM16WAV(samples: Array(repeating: 0, count: 8000), inputSampleRate: 16000)
+        engine.submitFinalResponse(playerId: first.id, audioData: silence, mimeType: "audio/wav", textAnswer: nil)
+        engine.submitFinalResponse(playerId: second.id, audioData: nil, mimeType: nil, textAnswer: "What is Mars?")
+        try await waitUntil { !engine.rulingReviews(playerId: first.id).isEmpty }
+        let review = try XCTUnwrap(engine.rulingReviews(playerId: first.id).first)
+        XCTAssertEqual(review.heard, "")
+        XCTAssertTrue(review.canEdit)
+        engine.beginRulingChallenge(id: review.id, playerId: first.id)
+        try await waitUntil(seconds: 8) { engine.finalContext?.isAnswerRevealed == true }
+        engine.submitRulingChallenge(id: review.id, playerId: first.id, wording: "What is Paris?")
+        XCTAssertEqual(engine.rulingReviews(host: true).first(where: { $0.id == review.id })?.requiresHost, true)
+        engine.voteOnRulingChallenge(id: review.id, playerId: second.id, approve: true)
+        XCTAssertEqual(engine.rulingReviews(host: true).first(where: { $0.id == review.id })?.approvalCount, 0)
+        engine.decideRulingChallenge(id: review.id, accept: true)
+        XCTAssertFalse(engine.rulingReviews(host: true).contains { $0.id == review.id })
+        engine.resetToLobby(keepPlayers: false)
     }
 
     private func makeEngine(autosave: URL? = nil, saves: URL? = nil) -> GameEngine {

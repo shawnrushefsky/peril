@@ -300,7 +300,7 @@ struct PendingRuling: Codable, Sendable, Equatable {
     var createdAt = Date()
     let result: JudgeResult
     let canEdit: Bool
-    let officialAnswerIsPublic: Bool
+    var officialAnswerIsPublic: Bool
     var stage: ChallengeStage = .offered
     var voters: Set<String> = []
     var votes: [String: Bool] = [:]
@@ -867,6 +867,7 @@ public struct SavedGameSession: Codable, Sendable, Equatable {
     public var phoneGroupPlay: Bool? = nil
     var pendingRulingReviews: [PendingRuling]? = nil
     var gameResultAnnounced: Bool? = nil
+    var playerSeatTokens: [String: String]? = nil
 
     public var remainingCluesInRound: Int {
         switch round {

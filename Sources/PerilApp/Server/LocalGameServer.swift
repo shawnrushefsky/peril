@@ -38,7 +38,6 @@ public final class LocalGameServer: ObservableObject {
     private var httpListener: NWListener?
     private var httpsListener: NWListener?
     private var tlsCertificateDER: Data?
-    private var playerSeatTokens: [String: String] = [:]
     private var hostBoardGenTask: Task<Void, Never>?
     private var hostBoardGenRunning: Bool = false
     private var hostBoardGenStatus: String?
@@ -103,6 +102,14 @@ public final class LocalGameServer: ObservableObject {
 
         engine.onBroadcastState = { [weak self] snapshot, sfx, audioURL in
             self?.broadcastSnapshot(snapshot, sfx: sfx, audioURL: audioURL)
+        }
+        engine.onRestorePodiums = { [weak self] preservedIds in
+            for client in self?.allActiveSessions() ?? [] {
+                if let playerId = client.boundPlayerId, !preservedIds.contains(playerId) {
+                    client.boundPlayerId = nil
+                    client.close()
+                }
+            }
         }
         engine.onNotifyPlayerLockout = { [weak self] playerId, lockoutMs in
             self?.sendLockoutNotice(toPlayerId: playerId, lockoutMs: lockoutMs)
@@ -710,16 +717,16 @@ public final class LocalGameServer: ObservableObject {
 
             case "join":
                 let name = String((msg.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(20))
-                let seat = self.engine.player(id: msg.playerId)
+                let seat = self.engine.player(id: msg.playerId).flatMap { $0.isAI ? nil : $0 }
                     ?? self.engine.players.first { !$0.isAI && $0.name.caseInsensitiveCompare(name) == .orderedSame }
-                if let seat, let token = self.playerSeatTokens[seat.id],
-                   conn.boundPlayerId != seat.id, msg.seatToken != token {
+                if let seat, conn.boundPlayerId != seat.id,
+                   !self.engine.canClaimSeat(seat.id, token: msg.seatToken) {
                     let env = ServerEnvelope(type: "error", error: "That podium is already claimed. Reopen it on the original device or choose another name.")
                     if let json = Self.encodeJSON(env) { conn.sendWebSocketText(json) }
                     return
                 }
                 let result = self.engine.registerOrReconnectPlayer(
-                    existingId: seat?.isAI == true ? nil : seat?.id,
+                    existingId: seat?.id,
                     name: name,
                     colorHex: msg.colorHex,
                     signatureDataURL: msg.signatureDataURL,
@@ -730,8 +737,7 @@ public final class LocalGameServer: ObservableObject {
                 switch result {
                 case .success(let player):
                     conn.boundPlayerId = player.id
-                    let token = self.playerSeatTokens[player.id] ?? UUID().uuidString
-                    self.playerSeatTokens[player.id] = token
+                    let token = self.engine.seatToken(for: player.id)
                     let joinedEnv = ServerEnvelope(type: "joined", snapshot: self.snapshot(for: conn), playerId: player.id, seatToken: token)
                     if let json = Self.encodeJSON(joinedEnv) { conn.sendWebSocketText(json) }
                 case .failure(let err):

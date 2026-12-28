@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import Darwin
 
 @MainActor
 public final class GameEngine: ObservableObject {
@@ -82,6 +83,8 @@ public final class GameEngine: ObservableObject {
     private var gameResultAnnounced = false
     public var hasActiveRulingReviews: Bool { pendingRulings.values.contains { $0.stage != .offered } }
     private var connectedPodiumIds: Set<String> = []
+    private var playerSeatTokens: [String: String] = [:]
+    private var restoredSeatIds: Set<String> = []
     private var privateCommandCaption: (playerId: String, text: String)?
     private let questionBank: QuestionBankStore?
     private let boardLookup: ((String) -> GameBoard?)?
@@ -107,6 +110,7 @@ public final class GameEngine: ObservableObject {
 
     /// Broadcast hook wired by LocalGameServer to push live state & SFX to all WebSocket clients.
     public var onBroadcastState: ((PublicGameSnapshot, String?, String?) -> Void)?
+    var onRestorePodiums: ((Set<String>) -> Void)?
     public var onNotifyPlayerLockout: ((String, Int) -> Void)?
     public var onHostTokenChanged: (() -> Void)?
 
@@ -272,6 +276,19 @@ public final class GameEngine: ObservableObject {
     }
 
     // MARK: - Player Lobby Management
+
+    func canClaimSeat(_ playerId: String, token: String?) -> Bool {
+        if let expected = playerSeatTokens[playerId] { return token == expected }
+        return !restoredSeatIds.contains(playerId)
+    }
+
+    func seatToken(for playerId: String) -> String {
+        if let token = playerSeatTokens[playerId] { return token }
+        let token = UUID().uuidString
+        playerSeatTokens[playerId] = token
+        persistSessionSnapshotIfNeeded()
+        return token
+    }
 
     @discardableResult
     public func registerOrReconnectPlayer(
@@ -766,6 +783,7 @@ public final class GameEngine: ObservableObject {
     }
 
     public func startGame(tournamentGames: Int, linkedBoards: [GameBoard]) {
+        guard !hasActiveRulingReviews else { return }
         let queue = setUpLinkedTournament(games: tournamentGames, linkedBoards: linkedBoards)
         startGame(tournamentGames: tournamentGames, queuedBoardIds: queue.map(\.id), seriesTitle: queue.first?.seriesTitle)
     }
@@ -953,6 +971,7 @@ public final class GameEngine: ObservableObject {
         queuedBoardIds: [String] = [],
         seriesTitle: String? = nil
     ) {
+        guard !hasActiveRulingReviews else { return }
         if phase == .lobby && phoneGroupPlay {
             players.removeAll { !$0.isAI && (!$0.isConnected || !connectedPodiumIds.contains($0.id)) }
         }
@@ -961,6 +980,7 @@ public final class GameEngine: ObservableObject {
             broadcast()
             return
         }
+        clearRulingReview()
         cancelTimersAndSpeech()
         clearPauseState()
         resumableSession = nil
@@ -1625,7 +1645,8 @@ public final class GameEngine: ObservableObject {
             hostToken: hostToken,
             phoneGroupPlay: phoneGroupPlay,
             pendingRulingReviews: reviews.isEmpty ? nil : reviews,
-            gameResultAnnounced: phase == .gameOver ? gameResultAnnounced : nil
+            gameResultAnnounced: phase == .gameOver ? gameResultAnnounced : nil,
+            playerSeatTokens: playerSeatTokens.filter { token in players.contains { $0.id == token.key } }
         )
     }
 
@@ -1654,8 +1675,23 @@ public final class GameEngine: ObservableObject {
 
         let snapshot = buildCurrentSavedSession()
         if let data = try? JSONEncoder().encode(snapshot) {
-            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? data.write(to: url, options: .atomic)
+            writePrivateSave(data, to: url)
+        }
+    }
+
+    private func writePrivateSave(_ data: Data, to url: URL) {
+        let directory = url.deletingLastPathComponent()
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let temporaryURL = directory.appendingPathComponent(".\(UUID().uuidString).tmp")
+            let fd = open(temporaryURL.path, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR)
+            guard fd >= 0 else { return }
+            close(fd)
+            defer { try? FileManager.default.removeItem(at: temporaryURL) }
+            try data.write(to: temporaryURL)
+            guard rename(temporaryURL.path, url.path) == 0 else { return }
+        } catch {
+            log("Could not write saved game.")
         }
     }
 
@@ -1672,7 +1708,7 @@ public final class GameEngine: ObservableObject {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let fileURL = dir.appendingPathComponent("\(slot.id).json")
             if let data = try? JSONEncoder().encode(slot) {
-                try? data.write(to: fileURL, options: .atomic)
+                writePrivateSave(data, to: fileURL)
             }
         }
         // Also flush auto-save so quitting immediately preserves the exact same snapshot
@@ -1733,8 +1769,12 @@ public final class GameEngine: ObservableObject {
         sfx.stopThinkingMusic()
 
         // Keep any players whose phones already auto-reconnected in the lobby marked connected
-        let alreadyConnectedIds = Set(players.filter(\.isConnected).map(\.id))
-        let alreadyConnectedNames = Set(players.filter(\.isConnected).map { $0.name.lowercased() })
+        let alreadyConnectedIds = Set(players.filter { player in
+            player.isConnected && saved.players.contains(where: { $0.id == player.id }) &&
+                playerSeatTokens[player.id] != nil && playerSeatTokens[player.id] == saved.playerSeatTokens?[player.id]
+        }.map(\.id))
+        connectedPodiumIds.formIntersection(alreadyConnectedIds)
+        onRestorePodiums?(alreadyConnectedIds)
 
         resumableSession = nil
         leavingSeries.removeAll()
@@ -1746,9 +1786,11 @@ public final class GameEngine: ObservableObject {
         activeDoubleCategories = saved.activeDoubleCategories
         players = saved.players.map { p in
             var copy = p
-            copy.isConnected = copy.isAI || alreadyConnectedIds.contains(p.id) || alreadyConnectedNames.contains(p.name.lowercased())
+            copy.isConnected = copy.isAI || alreadyConnectedIds.contains(p.id)
             return copy
         }
+        playerSeatTokens = saved.playerSeatTokens ?? [:]
+        restoredSeatIds = Set(saved.players.filter { !$0.isAI }.map(\.id))
         selectingPlayerId = saved.selectingPlayerId ?? players.first?.id
         lastCategoryIndex = saved.lastCategoryIndex
         roundIntroCategoryIndex = saved.roundIntroCategoryIndex
@@ -3110,6 +3152,9 @@ public final class GameEngine: ObservableObject {
         let clean = String((wording ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(240))
         guard !clean.isEmpty || !review.result.transcript.isEmpty else { return }
         if review.canEdit, !clean.isEmpty, clean != review.result.transcript { review.correction = clean }
+        if review.round == .final && finalContext?.isAnswerRevealed == true {
+            review.officialAnswerIsPublic = true
+        }
         review.stage = .voting
         review.voteClockStartsAfterClue = isClueStillOpen(for: review)
         pendingRulings[id] = review
@@ -4064,9 +4109,10 @@ public final class GameEngine: ObservableObject {
 
         let pName = player(id: pid)?.name ?? "Player"
         let wrote = sub.responseText?.isEmpty == false ? sub.responseText! : "nothing"
-        if !isCorrect, let result = sub.judgeResult, sub.responseText?.isEmpty == false {
+        if !isCorrect, let result = sub.judgeResult,
+           sub.responseText?.isEmpty == false || sub.wasSpoken == true {
             var lockedResult = result
-            lockedResult.transcript = wrote
+            lockedResult.transcript = sub.responseText ?? ""
             offerRulingReview(result: lockedResult, playerId: pid, clueId: nil, prompt: fc.prompt,
                               category: fc.category, stake: sub.wager ?? 0, canEdit: sub.wasSpoken == true,
                               officialAnswerIsPublic: fc.isAnswerRevealed)

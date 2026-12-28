@@ -669,7 +669,7 @@ public struct HostDashboardView: View {
 
                         Text(engine.joinURL)
                             .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(StudioPalette.boardBlueTop.opacity(0.92))
+                            .foregroundStyle(StudioPalette.workspaceText)
                             .multilineTextAlignment(.center)
                             .textSelection(.enabled)
 
@@ -1021,7 +1021,7 @@ public struct HostDashboardView: View {
                         Spacer(minLength: 4)
                         Text(player.score.formatted(.currency(code: "USD").precision(.fractionLength(0))))
                             .font(.system(size: 15, weight: .bold).monospacedDigit())
-                            .foregroundStyle(player.score < 0 ? StudioPalette.workspaceError : StudioPalette.boardBlueTop)
+                            .foregroundStyle(player.score < 0 ? StudioPalette.workspaceError : StudioPalette.workspaceText)
                     }
                     .padding(.vertical, 6)
                 }
@@ -1092,7 +1092,7 @@ public struct HostDashboardView: View {
                                 .foregroundStyle(StudioPalette.workspaceText)
                             Text(saved.shortSummary)
                                 .font(.caption.bold())
-                                .foregroundStyle(StudioPalette.boardBlueTop.opacity(0.95))
+                                .foregroundStyle(StudioPalette.workspaceText)
                                 .fixedSize(horizontal: false, vertical: true)
                             Text("Phones already open will automatically reconnect to their podiums with scores & board progress intact.")
                                 .font(.caption2)
@@ -1105,10 +1105,7 @@ public struct HostDashboardView: View {
                         }
                         .buttonStyle(StudioGlassButtonStyle(accent: crimson))
                         Button("Resume on Mac") {
-                            tvManager.closeTVWindow()
-                            isDesktopPlayMode = true
-                            engine.resumeSavedSession()
-                            desktopPlayerId = engine.players.first(where: { !$0.isAI })?.id
+                            resumeLandingSave(slotID: nil, onTV: false)
                         }
                         .buttonStyle(StudioGlassButtonStyle())
                         Button {
@@ -1142,15 +1139,12 @@ public struct HostDashboardView: View {
                                     }
                                     Text(slot.summary)
                                         .font(.caption2)
-                                        .foregroundStyle(StudioPalette.boardBlueTop.opacity(0.92))
+                                        .foregroundStyle(StudioPalette.workspaceText)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
                                 Spacer()
                                 Button("Resume on Mac") {
-                                    tvManager.closeTVWindow()
-                                    isDesktopPlayMode = true
-                                    engine.loadSavedGameSlot(id: slot.id)
-                                    desktopPlayerId = engine.players.first(where: { !$0.isAI })?.id
+                                    resumeLandingSave(slotID: slot.id, onTV: false)
                                 }
                                 .buttonStyle(StudioGlassButtonStyle())
                                 Button {
@@ -2205,7 +2199,10 @@ public struct HostDashboardView: View {
         else { tvManager.closeTVWindow() }
         if let slotID { engine.loadSavedGameSlot(id: slotID) }
         else { engine.resumeSavedSession() }
-        if !onTV { desktopPlayerId = engine.players.first(where: { !$0.isAI })?.id }
+        if !onTV, let human = engine.players.first(where: { !$0.isAI }) {
+            desktopPlayerId = human.id
+            _ = engine.registerOrReconnectPlayer(existingId: human.id, name: human.name, colorHex: nil, signatureDataURL: nil)
+        }
     }
 
     private func refreshTVSetup(force: Bool = false) {
