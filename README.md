@@ -37,13 +37,17 @@ See [AGENTS.md](AGENTS.md) for sandbox-safe build flags, release pipeline instru
 
 ## Screenshots
 
-| Live Musical & Photo Clues + Streaming Captions (TV Stage) | Mac Broadcast Director Console & Secret Teleprompter |
+| Live TV Clue & Buzzer Status | Mac Host Console |
 | :---: | :---: |
-| ![TV Stage Live Clue with Streaming Captions](docs/screenshots/tv-clue-live.png) | ![Mac Host Broadcast Dashboard](docs/screenshots/host-dashboard.png) |
+| ![TV stage with a live clue and the player answering](docs/screenshots/tv-clue-live.png) | ![Mac Host Broadcast Dashboard](docs/screenshots/host-dashboard.png) |
 
 | Host Casting Studio & Smart Prompt Compiler | Custom Board Generator (Hybrid, Bank, Full AI & Truly Random) |
 | :---: | :---: |
 | ![Host Casting Studio](docs/screenshots/host-studio.png) | ![Custom Board Generator](docs/screenshots/board-generator.png) |
+
+| Phone Podium | Ruling Review | Host Remote |
+| :---: | :---: | :---: |
+| ![Phone podium and buzzer](docs/screenshots/mobile-buzzer.png) | ![Correcting an answer transcript for review](docs/screenshots/mobile-ruling-review.png) | ![Host remote with a pending review](docs/screenshots/mobile-host-remote.png) |
 
 ---
 
@@ -55,6 +59,7 @@ See [AGENTS.md](AGENTS.md) for sandbox-safe build flags, release pipeline instru
 - **Primetime TV Stage, Classic Clue Transitions & Phone/Tablet Podiums**
   - **TV Stage (`TVBoardView` & `/tv`)**: Viewport-scaled 4K/1080p cobalt-and-gold 6×5 board, sweeping stage spotlights, rotating *Jeopardy!*-style clue selection transitions (tile zoom, 3D horizontal/vertical flips, spotlight iris, center curtain split, diagonal sweep, venetian blinds, swirl-zoom, and Daily Double blast), animated Daily Double sunburst rays, symmetrical 9-segment timing lights, studio edge buzzer-open lights, full-stage pause shield, hand-drawn signatures, and spoiler-free sequential Final Peril reveals.
   - **Zero-Cert-Warning Phone & Tablet Join (`play.whatisperil.tv`)**: Players scan a QR code on iOS/iPadOS Safari or Android Chrome to join over trusted HTTPS (`https://play.whatisperil.tv`) — a lightweight Cloudflare Durable Object handles only the initial signaling handshake, then all buzzers, audio, and live captions flow peer-to-peer over your local Wi-Fi via **Direct-LAN WebRTC DataChannels** (with an automatic local HTTPS `:8443` fallback for offline networks).
+  - **Play from the podium**: After the host puts the board on TV, joined players start the countdown by tapping **I’m ready**. From their phones or tablets, they can pick clues, buzz in, wager, and challenge rulings while play continues. An overturned ruling gives the credited player the next pick. The game announces the change on TV and phones.
   - **Personalized Podiums**: Saved light-pen / Apple Pencil signatures, custom lectern colors, optional career/hometown bios read in classic announcer style (expanding abbreviations like `TX` → `Texas`), and verbal **Teach & Preview Name Pronunciation** so the host pronounces every player's name accurately.
   - **Mac Host Console & Private Couch Host Remote (`/host`)**: Secret Host Teleprompter, interactive mini-board with host-only `★` Daily Double markers, live **Delivery Speed** (`0.85×`–`1.35×`), per-player **Credit Correct** picker, mid-game **AirPlay** display and audio switcher, **Pause / Resume**, **Save & Quit** named save slots, automatic crash/restart session resume, and a private `/host` remote unlocked via QR code (with voice board building and AI opponent model selection).
 - **Host Casting Studio & Smart-Model Broadcast Prompt Compiler**

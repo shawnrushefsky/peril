@@ -344,6 +344,12 @@
       border-radius: 14px;
       padding: 8px;
     }
+    .screen-frame.is-portrait img {
+      width: auto;
+      max-width: 100%;
+      max-height: min(680px, 76svh);
+      margin-inline: auto;
+    }
     .screen-frame img {
       width: 100%;
       height: auto;
@@ -607,7 +613,7 @@
 
         <h1>Jeopardy-style trivia on your TV, with everyone's phones as voice buzzers.</h1>
         <p class="hero-lead">
-          PERIL! runs on your Mac and sends a 4K game board to your Apple TV, HDMI display, or Chromecast. Players scan a QR code on their phone or tablet to buzz in and speak answers out loud.
+          PERIL! runs on your Mac and sends a 4K game board to your Apple TV, HDMI display, or Chromecast. Scan the QR code to get ready, pick clues, buzz in, and challenge rulings from your phone or tablet.
         </p>
 
         <div id="install" class="hero-actions">
@@ -654,19 +660,20 @@
 
     <section id="screenshots" class="showcase">
       <div class="wrap">
-        <div class="shot-tabs" role="tablist" aria-label="App screenshots">
-          <button class="tab-btn active" data-shot="tv-board" type="button">TV board</button>
-          <button class="tab-btn" data-shot="tv-clue-live" type="button">Live clue</button>
-          <button class="tab-btn" data-shot="host-dashboard" type="button">Host console</button>
-          <button class="tab-btn" data-shot="host-studio" type="button">Host studio</button>
-          <button class="tab-btn" data-shot="board-generator" type="button">Board generator</button>
+        <div class="shot-tabs" role="group" aria-label="App screenshots">
+          <button class="tab-btn active" data-shot="tv-board" type="button" aria-pressed="true">TV board</button>
+          <button class="tab-btn" data-shot="tv-clue-live" type="button" aria-pressed="false">Live clue</button>
+          <button class="tab-btn" data-shot="mobile-ruling-review" type="button" aria-pressed="false">Ruling review</button>
+          <button class="tab-btn" data-shot="host-dashboard" type="button" aria-pressed="false">Host console</button>
+          <button class="tab-btn" data-shot="host-studio" type="button" aria-pressed="false">Host studio</button>
+          <button class="tab-btn" data-shot="board-generator" type="button" aria-pressed="false">Board generator</button>
         </div>
 
         <div class="screen-frame">
-          <img id="showcase-img" src="/assets/tv-board.png" alt="PERIL! 4K TV game board" />
+          <img id="showcase-img" src="/assets/tv-board.png" alt="PERIL! TV game board with scores and handwritten names" />
         </div>
         <p id="showcase-caption" class="shot-caption">
-          4K TV board designed for Apple TV AirPlay, HDMI displays, or Chrome tab casting to Chromecast.
+          The TV board shows each player’s handwritten name, score, and who picks next. Cast it with AirPlay or Chrome, or connect it over HDMI.
         </p>
       </div>
     </section>
@@ -675,7 +682,7 @@
       <div class="wrap">
         <div class="section-head">
           <h2>Phones, tablets, and a couch host remote</h2>
-          <p>Players join in Safari or Chrome with nothing to install. Phones get a handheld buzzer view, tablets expand into a wider lectern layout, and the host gets a separate spoiler-safe controller.</p>
+          <p>Players join in Safari or Chrome with nothing to install. Once the board is on TV, they can start the game, play, and review rulings from their own screens.</p>
         </div>
 
         <div class="devices-grid">
@@ -684,8 +691,8 @@
               <img src="/assets/mobile-buzzer.png" alt="PERIL! phone buzzer interface" loading="lazy" />
             </div>
             <div class="device-label">
-              <strong>Phone buzzer</strong>
-              <span>Shows your lectern score, live speech captions, and a large buzzer with a 250 ms early-buzz lockout.</span>
+              <strong>Phone podium</strong>
+              <span>Pick clues, buzz in, and challenge a ruling without pausing the game. Your live transcript stays on your podium until you submit.</span>
             </div>
           </div>
 
@@ -705,7 +712,7 @@
             </div>
             <div class="device-label">
               <strong>Host remote</strong>
-              <span>Private phone view for peeking at answers, overriding rulings, reopening a player's mic, or generating a board by voice.</span>
+              <span>Settle reviews, run the show, or generate a board from the couch. Correct answers stay hidden until you choose to reveal them.</span>
             </div>
           </div>
         </div>
@@ -723,17 +730,17 @@
           <li>
             <span class="step-index">01</span>
             <h3>Put the board on the TV</h3>
-            <p>Click <strong>Launch TV</strong> to put the board full-screen on an Apple TV (via AirPlay Extended Display) or an HDMI monitor, or open <code>/tv</code> in Chrome to cast.</p>
+            <p>Choose <strong>Set up on TV</strong> on the Mac. Use Apple TV as a separate AirPlay display, connect an HDMI screen, or cast the browser TV board in Chrome.</p>
           </li>
           <li>
             <span class="step-index">02</span>
             <h3>Players scan the QR code</h3>
-            <p>Each phone or tablet opens <code>play.whatisperil.tv</code> over HTTPS (no self-signed certificate warnings), then switches to a direct local-network WebRTC connection to your Mac.</p>
+            <p>Scan the QR code, enter your name, and draw a signature for the TV if you like. Once all joined players tap <strong>I’m ready</strong>, the countdown starts.</p>
           </li>
           <li>
             <span class="step-index">03</span>
             <h3>Buzz in and answer out loud</h3>
-            <p>Pick clues by voice, press the buzzer once the host finishes reading, and speak your response. Single, Double, and Final Peril run automatically.</p>
+            <p>Tap a tile or pick a clue by voice. Buzz in after the host reads it, then speak your response. If a ruling needs a second look, challenge it from your podium while play continues.</p>
           </li>
         </ol>
       </div>
@@ -761,7 +768,11 @@
           </div>
           <div class="feature-item">
             <h3>Player intros and saved games</h3>
-            <p>Contestants can add a hometown and job for announcer introductions, preview how their name is pronounced, and save a lectern signature. You can also pause and load saved games across app restarts.</p>
+            <p>Add an intro and draw your name to see it on the TV podium. Pause or save the game on your Mac, then resume on Mac or TV.</p>
+          </div>
+          <div class="feature-item">
+            <h3>Ruling reviews</h3>
+            <p>Players can review a challenged answer together, or the host can decide. If the ruling is overturned, that contestant gets the credit and the next pick. The TV and phones show the reversal.</p>
           </div>
           <div class="feature-item">
             <h3>Photo and musical clues</h3>
@@ -769,7 +780,7 @@
           </div>
           <div class="feature-item">
             <h3>Multi-game series and AirPlay controls</h3>
-            <p>Run a single show or a 2- or 3-game tournament without repeating clues. Display and AirPlay audio controls stay reachable mid-game from the TV hover bar and menu bar.</p>
+            <p>Run a single show or a 2- or 3-game tournament. New boards check recent games to avoid repeats. Display and AirPlay audio controls stay reachable mid-game from the TV hover bar and menu bar.</p>
           </div>
         </div>
       </div>
@@ -868,18 +879,24 @@
     const shots = {
       'tv-board': {
         src: '/assets/tv-board.png',
-        alt: 'PERIL! 4K TV game board',
-        caption: '4K TV board designed for Apple TV AirPlay, HDMI displays, or Chrome tab casting to Chromecast.'
+        alt: 'PERIL! TV game board with scores and handwritten names',
+        caption: 'The TV board shows each player’s handwritten name, score, and who picks next. Cast it with AirPlay or Chrome, or connect it over HDMI.'
       },
       'tv-clue-live': {
         src: '/assets/tv-clue-live.png',
-        alt: 'PERIL! live clue and captions',
-        caption: 'Active clue view showing live speech captions, buzzer status, and optional photo or musical clues.'
+        alt: 'PERIL! live TV clue showing which player won the buzz',
+        caption: 'The TV shows who won the buzz and when their microphone is picking up sound. The live transcript stays on that player’s phone.'
+      },
+      'mobile-ruling-review': {
+        src: '/assets/mobile-ruling-review.png',
+        alt: 'PERIL! phone ruling review with the transcript and a proposed correction',
+        caption: 'If the judge mishears an answer, the player can correct the transcript and send it to the table while the game continues.',
+        portrait: true
       },
       'host-dashboard': {
         src: '/assets/host-dashboard.png',
         alt: 'PERIL! Mac host console',
-        caption: 'Host console on your Mac with the answer teleprompter, Daily Double markers, AirPlay controls, and save slots.'
+        caption: 'Set up solo play or a TV game from the Mac. Once everyone joins, the phones can take it from there.'
       },
       'host-studio': {
         src: '/assets/host-studio.png',
@@ -898,7 +915,11 @@
       btn.addEventListener('click', () => {
         const s = shots[btn.getAttribute('data-shot')];
         if (!s) return;
-        document.querySelectorAll('[data-shot]').forEach((b) => b.classList.toggle('active', b === btn));
+        document.querySelectorAll('[data-shot]').forEach((b) => {
+          b.classList.toggle('active', b === btn);
+          b.setAttribute('aria-pressed', String(b === btn));
+        });
+        imgEl.closest('.screen-frame').classList.toggle('is-portrait', Boolean(s.portrait));
         imgEl.src = s.src;
         imgEl.alt = s.alt;
         capEl.textContent = s.caption;
