@@ -467,7 +467,7 @@ public final class ElevenLabsService: Sendable {
                         let body = String(data: respData, encoding: .utf8) ?? ""
                         throw LLMError.httpError(http.statusCode, body.isEmpty ? "Kokoro server error" : body)
                     }
-                    if !APIPricing.isLoopback(http.url ?? url) {
+                    if !KokoroRuntimeManager.isLocalEndpoint(http.url ?? url) {
                         APICostTracking.meter?.add(.request(dollars: nil))
                     }
                     data = respData
@@ -890,7 +890,7 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
             completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
         ) {
             if let http = response as? HTTPURLResponse,
-               (200..<300).contains(http.statusCode), !APIPricing.isLoopback(http.url ?? url) {
+               (200..<300).contains(http.statusCode), !KokoroRuntimeManager.isLocalEndpoint(http.url ?? url) {
                 lock.withLock { remoteRequestAccepted = true }
             }
             guard let http = response as? HTTPURLResponse,
@@ -1203,7 +1203,7 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
                     self.activeStreamSession = streamSession
                     let outcome = await streamSession.run()
                     if streamSession.didAcceptRemoteRequest {
-                        APICostHistory.shared.record(
+                        APICostHistory.current.record(
                             APICostEntry(title: "Kokoro speech", cost: .request(dollars: nil)), activity: .voice
                         )
                     }
@@ -1216,7 +1216,7 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
                     case .played:
                         lastTTSError = nil
                         if !streamSession.didAcceptRemoteRequest {
-                            APICostHistory.shared.record(APICostEntry(title: "Kokoro speech", cost: APICost()), activity: .voice)
+                            APICostHistory.current.record(APICostEntry(title: "Kokoro speech", cost: APICost()), activity: .voice)
                         }
                         return clipIdBox.get()
                     case .cancelled:
@@ -1249,7 +1249,7 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
             preferredVoiceName: config.preferredSystemVoiceName
         )
         if !config.isConfigured || config.provider == .kokoro {
-            APICostHistory.shared.record(APICostEntry(title: "macOS speech", cost: APICost()), activity: .voice)
+            APICostHistory.current.record(APICostEntry(title: "macOS speech", cost: APICost()), activity: .voice)
         }
         return nil
     }

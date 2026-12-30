@@ -41,6 +41,33 @@ final class APICostTests: XCTestCase {
         XCTAssertEqual(estimate, 0.0534, accuracy: 0.00000001)
     }
 
+    func testGPT6SolUsesItsOwnCacheReadRate() throws {
+        let response: [String: Any] = [
+            "usage": [
+                "prompt_tokens": 2000,
+                "completion_tokens": 100,
+                "prompt_tokens_details": ["cached_tokens": 1000]
+            ]
+        ]
+        let estimate = try XCTUnwrap(APIPricing.tokenCost(response, provider: .openai, model: "gpt-6-sol"))
+        XCTAssertEqual(estimate, 0.0032, accuracy: 0.00000001)
+    }
+
+    func testGeminiReplacementUsesTheSameInputRateForAudio() throws {
+        let response: [String: Any] = [
+            "usageMetadata": [
+                "promptTokenCount": 1000, "cachedContentTokenCount": 100,
+                "candidatesTokenCount": 20, "thoughtsTokenCount": 60
+            ]
+        ]
+        for model in ["gemini-2.5-flash", "gemini-3.5-flash-lite"] {
+            let estimate = try XCTUnwrap(APIPricing.tokenCost(
+                response, provider: .gemini, model: model, audioInput: true
+            ))
+            XCTAssertEqual(estimate, 0.000473, accuracy: 0.00000001)
+        }
+    }
+
     func testClaudePricesCacheWritesAndReads() throws {
         let response: [String: Any] = [
             "usage": [
@@ -99,6 +126,13 @@ final class APICostTests: XCTestCase {
         XCTAssertEqual(meter.snapshot.dollars, 0.00016, accuracy: 0.00000001)
     }
 
+    func testKokoroTreatsTheLocalBindAddressAsLocal() throws {
+        let local = try XCTUnwrap(URL(string: "http://0.0.0.0:8880/v1/audio/speech"))
+        let remote = try XCTUnwrap(URL(string: "https://kokoro.example/v1/audio/speech"))
+        XCTAssertTrue(KokoroRuntimeManager.isLocalEndpoint(local))
+        XCTAssertFalse(KokoroRuntimeManager.isLocalEndpoint(remote))
+    }
+
     func testRemoteKokoroIsUnpricedButCacheHitsAreFree() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [CostServiceFixture.self]
@@ -132,12 +166,18 @@ final class APICostTests: XCTestCase {
             elevenLabsAPIKey: "", customSTTEndpointURL: "https://stt.example",
             customSTTAPIKey: "fixture"
         )
-        let title = "Board prompt transcription \(UUID())"
-        let result = try await STTService(session: session).transcribe(
-            audioData: Data([1, 2, 3]), mimeType: "audio/wav", config: config, costTitle: title
-        )
+        let suite = "PerilAPICostTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let history = APICostHistory(defaults: defaults)
+        let title = "Board prompt transcription"
+        let result = try await APICostTracking.$history.withValue(history) {
+            try await STTService(session: session).transcribe(
+                audioData: Data([1, 2, 3]), mimeType: "audio/wav", config: config, costTitle: title
+            )
+        }
         XCTAssertEqual(result, "Fixture")
-        let latest = APICostHistory.shared.activities[.transcription]?.recent.first
+        let latest = history.activities[.transcription]?.recent.first
         XCTAssertEqual(latest?.title, title)
         XCTAssertEqual(latest?.cost.unpricedRequests, 1)
     }
@@ -150,12 +190,20 @@ final class APICostTests: XCTestCase {
         for spec in StudioAudioGenerator.studioPackSpecs {
             try Data([1]).write(to: StudioAudioGenerator.cachedFileURL(for: spec.cue, in: directory))
         }
-        let last = APICostHistory.shared.activities[.studio]?.recent.first?.id
-        let generated = try await StudioAudioGenerator().generateMissingStudioPack(
-            apiKey: "", outputDirectory: directory, onProgress: { _, _, _ in }
-        )
+        let suite = "PerilAPICostTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let history = APICostHistory(defaults: defaults)
+        let previous = APICostEntry(title: "Previous pack", cost: .request(dollars: 0.25))
+        history.record(previous, activity: .studio)
+
+        let generated = try await APICostTracking.$history.withValue(history) {
+            try await StudioAudioGenerator().generateMissingStudioPack(
+                apiKey: "", outputDirectory: directory, onProgress: { _, _, _ in }
+            )
+        }
         XCTAssertEqual(generated, 0)
-        XCTAssertEqual(APICostHistory.shared.activities[.studio]?.recent.first?.id, last)
+        XCTAssertEqual(history.activities[.studio]?.recent.first?.id, previous.id)
     }
 
     func testOllamaCloudCompletionIsUnpriced() async throws {

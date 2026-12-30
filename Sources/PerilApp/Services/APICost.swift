@@ -49,6 +49,7 @@ struct APICostEntry: Identifiable, Codable, Sendable {
 @MainActor
 final class APICostHistory: ObservableObject {
     static let shared = APICostHistory()
+    static var current: APICostHistory { APICostTracking.history ?? shared }
 
     struct Activity: Codable {
         var total = APICost()
@@ -89,6 +90,7 @@ enum APICostTracking {
     }
 
     @TaskLocal static var meter: Meter?
+    @TaskLocal static var history: APICostHistory?
 
     /// Child tasks inherit the meter. A series can give each board its own subtotal
     /// while recording only the combined series total in history.
@@ -124,7 +126,7 @@ enum APICostTracking {
         if let parent {
             parent.add(cost)
         } else {
-            await APICostHistory.shared.record(APICostEntry(title: title, cost: cost), activity: activity)
+            await APICostHistory.current.record(APICostEntry(title: title, cost: cost), activity: activity)
         }
     }
 }

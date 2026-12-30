@@ -73,10 +73,9 @@ enum APIPricing {
             case "gemini-3.8-flash":
                 let promotionEnds = Date(timeIntervalSince1970: 1_798_761_600) // 2027-01-01 UTC
                 rate = now < promotionEnds ? Rate(0.75, 3.75, cached: 0.075) : Rate(1.50, 7.50, cached: 0.15)
-            case "gemini-2.5-flash", "gemini-2.5-flash-lite":
-                let lite = model.hasSuffix("-lite")
-                rate = lite ? Rate(0.10, 0.40, cached: 0.01, audioInput: 0.30)
-                    : Rate(0.30, 2.50, cached: 0.03, audioInput: 1)
+            // Google routes the legacy 2.5 Flash endpoint to 3.5 Flash-Lite.
+            case "gemini-2.5-flash", "gemini-3.5-flash-lite": rate = Rate(0.30, 2.50, cached: 0.03)
+            case "gemini-2.5-flash-lite": rate = Rate(0.10, 0.40, cached: 0.01, audioInput: 0.30)
             default: return nil
             }
             var extraAudioCost = 0.0
@@ -148,6 +147,7 @@ enum APIPricing {
         let long = input > 272_000
         switch model.replacingOccurrences(of: #"-\d{4}-\d{2}-\d{2}$"#, with: "", options: .regularExpression) {
         case "gpt-6.3-astra": return long ? Rate(16, 60, cached: 0.80) : Rate(8, 40, cached: 0.40)
+        case "gpt-6-sol": return long ? Rate(4, 15, cached: 0.40) : Rate(2, 10, cached: 0.20)
         case "gpt-6.2-sol", "gpt-6.1-sol": return long ? Rate(4, 15, cached: 0.20) : Rate(2, 10, cached: 0.10)
         case "gpt-6.1-terra": return long ? Rate(2, 7.50, cached: 0.10) : Rate(1, 5, cached: 0.05)
         case "gpt-6-luna": return long ? Rate(0.20, 0.75, cached: 0.02) : Rate(0.10, 0.50, cached: 0.01)

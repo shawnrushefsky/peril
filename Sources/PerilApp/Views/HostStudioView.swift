@@ -217,9 +217,7 @@ public struct HostStudioView: View {
                             Circle()
                                 .fill(Color.green)
                                 .frame(width: 8, height: 8)
-                            Text(managed
-                                 ? "Built-in Kokoro Ready ($0 • \(max(voiceCount, ElevenLabsVoice.kokoroPresets.count)) voices)"
-                                 : (isLocalKokoro ? "Kokoro Local Connected ($0)" : "Kokoro server connected"))
+                            Text(kokoroReadyLabel(managed: managed, voiceCount: voiceCount))
                                 .font(.caption.bold())
                             Spacer()
                             Button {
@@ -505,7 +503,15 @@ public struct HostStudioView: View {
     }
 
     private var isLocalKokoro: Bool {
-        ElevenLabsService.kokoroSpeechEndpointURL(from: settings.kokoroBaseURL).map(APIPricing.isLoopback) ?? false
+        ElevenLabsService.kokoroSpeechEndpointURL(from: settings.kokoroBaseURL).map(KokoroRuntimeManager.isLocalEndpoint) ?? false
+    }
+
+    private func kokoroReadyLabel(managed: Bool, voiceCount: Int) -> String {
+        guard isLocalKokoro else { return "Kokoro server connected" }
+        if managed {
+            return "Built-in Kokoro Ready ($0 • \(max(voiceCount, ElevenLabsVoice.kokoroPresets.count)) voices)"
+        }
+        return "Kokoro Local Connected ($0)"
     }
 
     private func voiceCard(_ voice: ElevenLabsVoice) -> some View {

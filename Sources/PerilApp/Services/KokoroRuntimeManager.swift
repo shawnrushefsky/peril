@@ -161,10 +161,14 @@ public final class KokoroRuntimeManager: ObservableObject {
 
     public static func isLoopbackBaseURL(_ rawURL: String) -> Bool {
         let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let url = URL(string: trimmed), let host = url.host?.lowercased() else {
+        guard !trimmed.isEmpty, let url = URL(string: trimmed), url.host != nil else {
             return true
         }
-        return host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "0.0.0.0"
+        return isLocalEndpoint(url)
+    }
+
+    nonisolated static func isLocalEndpoint(_ url: URL) -> Bool {
+        APIPricing.isLoopback(url) || url.host == "0.0.0.0"
     }
 
     public static func parsedPort(from rawURL: String, defaultPort: Int = 8880) -> Int {

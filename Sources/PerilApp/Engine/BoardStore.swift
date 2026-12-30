@@ -76,7 +76,7 @@ public final class BoardStore: ObservableObject {
         var (board, _) = try questionBank.dealFreshOfflineBoard(theme: theme)
         board.generationCost = APICost()
         try saveCustomBoard(board)
-        APICostHistory.shared.record(APICostEntry(title: board.title, cost: APICost()), activity: .board)
+        APICostHistory.current.record(APICostEntry(title: board.title, cost: APICost()), activity: .board)
         openSyncStatus = "Dealt fresh 61-clue offline board (\(questionBank.unplayedCount) unplayed clues remaining)."
         return board
     }
