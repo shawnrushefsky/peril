@@ -1124,7 +1124,8 @@ public final class LocalGameServer: ObservableObject {
                         audioData: audio,
                         mimeType: audioMime,
                         hintPhrases: ["Peril", "Jeopardy", "Champion of Champions", "truly random", "trilogy", "2-game", "3-game", "hybrid", "offline", "casual", "classic", "tournament"],
-                        config: sttCfg
+                        config: sttCfg,
+                        costTitle: "Board prompt transcription"
                     ).trimmingCharacters(in: .whitespacesAndNewlines)
                 } catch {
                     self.hostBoardGenStatus = nil

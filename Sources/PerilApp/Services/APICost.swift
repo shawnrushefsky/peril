@@ -34,6 +34,7 @@ public struct APICost: Codable, Equatable, Sendable {
 enum APICostActivity: String, CaseIterable, Codable, Sendable {
     case board = "Board generation"
     case judging = "Answer judging"
+    case transcription = "Speech transcription"
     case voice = "Generated speech"
     case studio = "Studio audio"
 }
@@ -95,6 +96,7 @@ enum APICostTracking {
         _ activity: APICostActivity,
         title: String,
         separate: Bool = false,
+        recordFree: Bool = true,
         isolation: isolated (any Actor)? = #isolation,
         operation: () async throws -> T
     ) async rethrows -> T {
@@ -104,7 +106,10 @@ enum APICostTracking {
         let current = Meter(activity: activity)
         do {
             let result = try await $meter.withValue(current, operation: operation)
-            await finish(current.snapshot, parent: parent, activity: activity, title: title)
+            let snapshot = current.snapshot
+            if recordFree || snapshot != APICost() {
+                await finish(snapshot, parent: parent, activity: activity, title: title)
+            }
             return result
         } catch {
             let snapshot = current.snapshot

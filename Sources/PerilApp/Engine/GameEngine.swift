@@ -2178,7 +2178,8 @@ public final class GameEngine: ObservableObject {
                         audioData: data,
                         mimeType: mimeType ?? "audio/wav",
                         hintPhrases: hints,
-                        config: sttCfg
+                        config: sttCfg,
+                        costTitle: "Clue selection transcription"
                     )
                 } catch {
                     guard !Task.isCancelled, self.phase == .board else { return }
@@ -2422,7 +2423,8 @@ public final class GameEngine: ObservableObject {
                         audioData: data,
                         mimeType: mimeType ?? "audio/wav",
                         hintPhrases: ["true daily double", "all in", "500", "1000", "1500", "2000"],
-                        config: sttCfg
+                        config: sttCfg,
+                        costTitle: "Wager transcription"
                     )
                 } catch {
                     if !liveFallback.isEmpty {

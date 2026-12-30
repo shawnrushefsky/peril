@@ -144,7 +144,9 @@ public final class StudioAudioGenerator: Sendable {
         outputDirectory: URL,
         overwrite: Bool = false
     ) async throws -> URL {
-        return try await APICostTracking.track(.studio, title: Self.spec(for: cue)?.displayName ?? "Studio cue") {
+        return try await APICostTracking.track(
+            .studio, title: Self.spec(for: cue)?.displayName ?? "Studio cue", recordFree: false
+        ) {
             let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !key.isEmpty else { throw LLMError.missingAPIKey("ElevenLabs") }
             guard let spec = Self.spec(for: cue) else {
@@ -191,7 +193,7 @@ public final class StudioAudioGenerator: Sendable {
         overwriteAll: Bool = false,
         onProgress: @escaping @Sendable (Int, Int, String) -> Void
     ) async throws -> Int {
-        return try await APICostTracking.track(.studio, title: "Studio audio pack") {
+        return try await APICostTracking.track(.studio, title: "Studio audio pack", recordFree: false) {
             let specs = Self.studioPackSpecs
             var generated = 0
             for (idx, spec) in specs.enumerated() {

@@ -67,59 +67,63 @@ public final class STTService: Sendable {
         audioData: Data,
         mimeType: String,
         hintPhrases: [String] = [],
-        config: STTConfig
+        config: STTConfig,
+        costTitle: String = "Speech transcription"
     ) async throws -> String {
         if Self.isPureDigitalSilenceWAV(audioData) {
             return ""
         }
-        let resolved = resolveProvider(config: config)
-        do {
-            switch resolved {
-            case .custom:
-                return try await transcribeWithOpenAICompatible(
-                    endpointURL: try Self.resolveTranscriptionURL(from: config.customSTTEndpointURL),
-                    authStyle: config.customSTTAuthStyle,
-                    apiKey: config.customSTTAPIKey,
-                    model: config.customSTTModel,
-                    audioData: audioData,
-                    mimeType: mimeType,
-                    hintPhrases: hintPhrases
-                )
-            case .openai:
-                return try await transcribeWithOpenAICompatible(
-                    endpointURL: URL(string: "https://api.openai.com/v1/audio/transcriptions")!,
-                    authStyle: .bearer,
-                    apiKey: config.openAIAPIKey,
-                    model: config.openAISTTModel,
-                    audioData: audioData,
-                    mimeType: mimeType,
-                    hintPhrases: hintPhrases
-                )
-            case .gemini:
-                return try await llmClient.transcribeWithGemini(
-                    audioData: audioData,
-                    mimeType: mimeType,
-                    hintPhrases: hintPhrases,
-                    apiKey: config.geminiAPIKey,
-                    model: config.geminiModel
-                )
-            case .elevenLabs:
-                return try await transcribeWithElevenLabs(
-                    audioData: audioData,
-                    mimeType: mimeType,
-                    modelId: config.elevenLabsSTTModel,
-                    apiKey: config.elevenLabsAPIKey
-                )
-            case .appleSpeech, .auto:
-                return try await transcribeWithAppleSpeech(audioData: audioData, mimeType: mimeType, hintPhrases: hintPhrases)
-            }
-        } catch {
-            if resolved != .appleSpeech {
-                if let local = try? await transcribeWithAppleSpeech(audioData: audioData, mimeType: mimeType, hintPhrases: hintPhrases), !local.isEmpty {
-                    return local
+        let activity = APICostTracking.meter?.activity ?? .transcription
+        return try await APICostTracking.track(activity, title: costTitle) {
+            let resolved = resolveProvider(config: config)
+            do {
+                switch resolved {
+                case .custom:
+                    return try await transcribeWithOpenAICompatible(
+                        endpointURL: try Self.resolveTranscriptionURL(from: config.customSTTEndpointURL),
+                        authStyle: config.customSTTAuthStyle,
+                        apiKey: config.customSTTAPIKey,
+                        model: config.customSTTModel,
+                        audioData: audioData,
+                        mimeType: mimeType,
+                        hintPhrases: hintPhrases
+                    )
+                case .openai:
+                    return try await transcribeWithOpenAICompatible(
+                        endpointURL: URL(string: "https://api.openai.com/v1/audio/transcriptions")!,
+                        authStyle: .bearer,
+                        apiKey: config.openAIAPIKey,
+                        model: config.openAISTTModel,
+                        audioData: audioData,
+                        mimeType: mimeType,
+                        hintPhrases: hintPhrases
+                    )
+                case .gemini:
+                    return try await llmClient.transcribeWithGemini(
+                        audioData: audioData,
+                        mimeType: mimeType,
+                        hintPhrases: hintPhrases,
+                        apiKey: config.geminiAPIKey,
+                        model: config.geminiModel
+                    )
+                case .elevenLabs:
+                    return try await transcribeWithElevenLabs(
+                        audioData: audioData,
+                        mimeType: mimeType,
+                        modelId: config.elevenLabsSTTModel,
+                        apiKey: config.elevenLabsAPIKey
+                    )
+                case .appleSpeech, .auto:
+                    return try await transcribeWithAppleSpeech(audioData: audioData, mimeType: mimeType, hintPhrases: hintPhrases)
                 }
+            } catch {
+                if resolved != .appleSpeech {
+                    if let local = try? await transcribeWithAppleSpeech(audioData: audioData, mimeType: mimeType, hintPhrases: hintPhrases), !local.isEmpty {
+                        return local
+                    }
+                }
+                throw error
             }
-            throw error
         }
     }
 

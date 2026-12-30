@@ -44,11 +44,16 @@ enum APIPricing {
             let audioIn = count(inputDetails, "audio_tokens") ?? 0
             let audioOut = count(outputDetails, "audio_tokens") ?? 0
             let cached = count(inputDetails, "cached_tokens") ?? 0
-            guard audioIn + cached <= input, audioOut <= output,
+            let written = count(inputDetails, "cache_write_tokens") ?? 0
+            let writeDetails = inputDetails["cache_write_tokens_details"] as? [String: Any] ?? [:]
+            let longWrites = count(writeDetails, "ttl_12h_tokens") ?? 0
+            guard audioIn + cached + written <= input, longWrites <= written, audioOut <= output,
+                  (written == 0 || model.hasPrefix("gpt-6")),
                   (audioIn == 0 || rate.audioInput != nil),
                   (audioOut == 0 || rate.audioOutput != nil) else { return nil }
 
-            return (Double(input - audioIn - cached) * rate.input
+            let writeCost = (Double(written - longWrites) * 1.25 + Double(longWrites) * 2.5) * rate.input
+            return (Double(input - audioIn - cached - written) * rate.input + writeCost
                 + Double(output - audioOut) * rate.output
                 + Double(cached) * rate.cached
                 + Double(audioIn) * (rate.audioInput ?? 0)
@@ -63,6 +68,7 @@ enum APIPricing {
             let rate: Rate
             switch model {
             case "gemini-helium": rate = Rate(1.50, 7.50, cached: 0.075)
+            case "gemini-4-carbon": rate = Rate(4, 20, cached: 0.20)
             case "gemini-4-neon": rate = Rate(3, 15, cached: 0.15)
             case "gemini-3.8-flash":
                 let promotionEnds = Date(timeIntervalSince1970: 1_798_761_600) // 2027-01-01 UTC

@@ -382,7 +382,8 @@ public struct BoardGeneratorSheet: View {
                     audioData: wav,
                     mimeType: "audio/wav",
                     hintPhrases: ["Peril", "Jeopardy", "Champion of Champions", "truly random", "trilogy", "2-game", "3-game", "hybrid", "offline", "casual", "classic", "tournament"],
-                    config: sttCfg
+                    config: sttCfg,
+                    costTitle: "Board prompt transcription"
                 ).trimmingCharacters(in: .whitespacesAndNewlines)
 
                 await MainActor.run {
@@ -427,7 +428,7 @@ public struct BoardGeneratorSheet: View {
         }
         let localEndpoint = config.provider == .custom && !config.useBasetenCLI
             && (config.customBaseURL.flatMap { URL(string: $0) }.map(APIPricing.isLoopback) ?? false)
-        if config.provider.isLocal || localEndpoint {
+        if (config.provider.isLocal && !config.usesOllamaCloud) || localEndpoint {
             return "No API cost for local board generation."
         }
         if config.provider == .openai && config.openAIAuthMode == .chatGPTOAuth {

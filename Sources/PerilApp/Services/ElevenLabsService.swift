@@ -467,6 +467,9 @@ public final class ElevenLabsService: Sendable {
                         let body = String(data: respData, encoding: .utf8) ?? ""
                         throw LLMError.httpError(http.statusCode, body.isEmpty ? "Kokoro server error" : body)
                     }
+                    if !APIPricing.isLoopback(http.url ?? url) {
+                        APICostTracking.meter?.add(.request(dollars: nil))
+                    }
                     data = respData
 
                 case .openAI:
@@ -679,6 +682,9 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
         private var streamFinished = false
         private var startedAudio = false
         private var finished = false
+        private var remoteRequestAccepted = false
+
+        var didAcceptRemoteRequest: Bool { lock.withLock { remoteRequestAccepted } }
 
         init(
             url: URL,
@@ -883,6 +889,10 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
             didReceive response: URLResponse,
             completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
         ) {
+            if let http = response as? HTTPURLResponse,
+               (200..<300).contains(http.statusCode), !APIPricing.isLoopback(http.url ?? url) {
+                lock.withLock { remoteRequestAccepted = true }
+            }
             guard let http = response as? HTTPURLResponse,
                   (200..<300).contains(http.statusCode),
                   http.value(forHTTPHeaderField: "X-Sample-Format")?.lowercased() == "pcm_s16le" else {
@@ -1192,6 +1202,11 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
                     }
                     self.activeStreamSession = streamSession
                     let outcome = await streamSession.run()
+                    if streamSession.didAcceptRemoteRequest {
+                        APICostHistory.shared.record(
+                            APICostEntry(title: "Kokoro speech", cost: .request(dollars: nil)), activity: .voice
+                        )
+                    }
                     if self.activeStreamSession === streamSession {
                         self.activeStreamSession = nil
                         self.activeStreamClipHandler = nil
@@ -1200,7 +1215,9 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
                     switch outcome {
                     case .played:
                         lastTTSError = nil
-                        APICostHistory.shared.record(APICostEntry(title: "Kokoro speech", cost: APICost()), activity: .voice)
+                        if !streamSession.didAcceptRemoteRequest {
+                            APICostHistory.shared.record(APICostEntry(title: "Kokoro speech", cost: APICost()), activity: .voice)
+                        }
                         return clipIdBox.get()
                     case .cancelled:
                         return nil

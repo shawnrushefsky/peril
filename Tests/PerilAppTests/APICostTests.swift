@@ -23,6 +23,24 @@ final class APICostTests: XCTestCase {
         ))
     }
 
+    func testOpenAIPricesCacheWritesByRetention() throws {
+        let response: [String: Any] = [
+            "usage": [
+                "prompt_tokens": 4000,
+                "completion_tokens": 500,
+                "prompt_tokens_details": [
+                    "cached_tokens": 1000,
+                    "cache_write_tokens": 2000,
+                    "cache_write_tokens_details": ["ttl_30m_tokens": 1500, "ttl_12h_tokens": 500]
+                ]
+            ]
+        ]
+        let estimate = try XCTUnwrap(APIPricing.tokenCost(
+            response, provider: .openai, model: "gpt-6.3-astra"
+        ))
+        XCTAssertEqual(estimate, 0.0534, accuracy: 0.00000001)
+    }
+
     func testClaudePricesCacheWritesAndReads() throws {
         let response: [String: Any] = [
             "usage": [
@@ -50,18 +68,18 @@ final class APICostTests: XCTestCase {
             try await client.completeJSON(
                 systemPrompt: "Fixture",
                 userPrompt: "Fixture",
-                config: LLMConfig(provider: .gemini, apiKey: "test", model: "gemini-helium")
+                config: LLMConfig(provider: .gemini, apiKey: "test", model: "gemini-4-carbon")
             )
         }
 
         XCTAssertEqual(content, "{}")
         XCTAssertEqual(meter.snapshot.pricedRequests, 2)
-        XCTAssertEqual(meter.snapshot.dollars, 0.003915, accuracy: 0.00000001)
+        XCTAssertEqual(meter.snapshot.dollars, 0.01044, accuracy: 0.00000001)
     }
 
     func testCachedSpeechDoesNotAddAnotherCharge() async throws {
         let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [SpeechCostFixture.self]
+        config.protocolClasses = [CostServiceFixture.self]
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -79,6 +97,84 @@ final class APICostTests: XCTestCase {
         }
         XCTAssertEqual(meter.snapshot.pricedRequests, 1)
         XCTAssertEqual(meter.snapshot.dollars, 0.00016, accuracy: 0.00000001)
+    }
+
+    func testRemoteKokoroIsUnpricedButCacheHitsAreFree() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CostServiceFixture.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let speech = ElevenLabsService(session: session)
+        let voice = TTSConfig(
+            provider: .kokoro, apiKey: "", voiceId: "fixture", modelId: "kokoro",
+            stability: 0.5, similarityBoost: 0.5, style: 0, baseURL: "https://kokoro.example",
+            cacheDirectory: directory
+        )
+        let meter = APICostTracking.Meter(activity: .voice)
+        try await APICostTracking.$meter.withValue(meter) {
+            _ = try await speech.synthesize(text: "Test", config: voice)
+            _ = try await speech.synthesize(text: "Test", config: voice)
+        }
+        XCTAssertEqual(meter.snapshot.unpricedRequests, 1)
+        XCTAssertEqual(meter.snapshot.pricedRequests, 0)
+    }
+
+    @MainActor
+    func testStandaloneCloudTranscriptionAppearsInHistory() async throws {
+        let sessionConfig = URLSessionConfiguration.ephemeral
+        sessionConfig.protocolClasses = [CostServiceFixture.self]
+        let session = URLSession(configuration: sessionConfig)
+        defer { session.invalidateAndCancel() }
+        let config = STTConfig(
+            preferredProvider: .custom, geminiAPIKey: "", geminiModel: "", openAIAPIKey: "",
+            elevenLabsAPIKey: "", customSTTEndpointURL: "https://stt.example",
+            customSTTAPIKey: "fixture"
+        )
+        let title = "Board prompt transcription \(UUID())"
+        let result = try await STTService(session: session).transcribe(
+            audioData: Data([1, 2, 3]), mimeType: "audio/wav", config: config, costTitle: title
+        )
+        XCTAssertEqual(result, "Fixture")
+        let latest = APICostHistory.shared.activities[.transcription]?.recent.first
+        XCTAssertEqual(latest?.title, title)
+        XCTAssertEqual(latest?.cost.unpricedRequests, 1)
+    }
+
+    @MainActor
+    func testCachedStudioPackKeepsLastGenerationCost() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for spec in StudioAudioGenerator.studioPackSpecs {
+            try Data([1]).write(to: StudioAudioGenerator.cachedFileURL(for: spec.cue, in: directory))
+        }
+        let last = APICostHistory.shared.activities[.studio]?.recent.first?.id
+        let generated = try await StudioAudioGenerator().generateMissingStudioPack(
+            apiKey: "", outputDirectory: directory, onProgress: { _, _, _ in }
+        )
+        XCTAssertEqual(generated, 0)
+        XCTAssertEqual(APICostHistory.shared.activities[.studio]?.recent.first?.id, last)
+    }
+
+    func testOllamaCloudCompletionIsUnpriced() async throws {
+        let sessionConfig = URLSessionConfiguration.ephemeral
+        sessionConfig.protocolClasses = [CostServiceFixture.self]
+        let session = URLSession(configuration: sessionConfig)
+        defer { session.invalidateAndCancel() }
+        let client = LLMClient(session: session)
+        let meter = APICostTracking.Meter(activity: .judging)
+        try await APICostTracking.$meter.withValue(meter) {
+            for model in ["gemma4:cloud", "gemma4:local"] {
+                let result = try await client.completeJSON(
+                    systemPrompt: "Fixture", userPrompt: "Fixture",
+                    config: LLMConfig(provider: .ollama, apiKey: "", model: model, customBaseURL: "http://localhost:43198")
+                )
+                XCTAssertEqual(result, "{}")
+            }
+        }
+        XCTAssertEqual(meter.snapshot.unpricedRequests, 1)
     }
 
     @MainActor
@@ -113,12 +209,19 @@ private final class GeminiCostFixture: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
+        guard let body = requestBody(),
+              let payload = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
+              let cacheControl = payload["cacheControl"] as? [String: String],
+              cacheControl["mode"] == "OFF" else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
         let first = Self.attempts.withLock {
             Self.sentFirstResponse.toggle()
             return Self.sentFirstResponse
         }
         let json: [String: Any] = [
-            "modelVersion": "gemini-helium",
+            "modelVersion": "gemini-4-carbon",
             "usageMetadata": [
                 "promptTokenCount": 1000, "cachedContentTokenCount": 100,
                 "candidatesTokenCount": 20, "thoughtsTokenCount": 60
@@ -140,12 +243,29 @@ private final class GeminiCostFixture: URLProtocol {
         client?.urlProtocolDidFinishLoading(self)
     }
 
+    private func requestBody() -> Data? {
+        if let body = request.httpBody { return body }
+        guard let stream = request.httpBodyStream else { return nil }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            if count == 0 { return data }
+            if count < 0 { return nil }
+            data.append(contentsOf: buffer.prefix(count))
+        }
+    }
+
     override func stopLoading() {}
 }
 
-private final class SpeechCostFixture: URLProtocol {
+private final class CostServiceFixture: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool {
-        request.url?.host == "api.elevenlabs.io"
+        guard let url = request.url else { return false }
+        return ["api.elevenlabs.io", "kokoro.example", "stt.example"].contains(url.host ?? "")
+            || url.port == 43198
     }
 
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -158,7 +278,13 @@ private final class SpeechCostFixture: URLProtocol {
             return
         }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data([1, 2, 3]))
+        let data: Data
+        switch url.host {
+        case "stt.example": data = Data(#"{"text":"Fixture"}"#.utf8)
+        case "localhost": data = Data(#"{"message":{"content":"{}"}}"#.utf8)
+        default: data = Data([1, 2, 3])
+        }
+        client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)
     }
 

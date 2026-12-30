@@ -47,6 +47,13 @@ public struct LLMConfig: Sendable {
         return !apiKey.isEmpty
     }
 
+    var usesOllamaCloud: Bool {
+        guard provider == .ollama else { return false }
+        let modelName = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let host = customBaseURL.flatMap { URL(string: $0)?.host?.lowercased() }
+        return modelName.hasSuffix(":cloud") || modelName.hasSuffix("-cloud") || host == "ollama.com"
+    }
+
     /// True when the active LLM can accept contestant WAV audio directly in one single multimodal call
     /// (Gemini native inline audio, or Baseten Model APIs audio-capable models like `meta-models/muse-spark-open`).
     public var supportsDirectAudioJudging: Bool {
@@ -861,7 +868,7 @@ public final class LLMClient: Sendable {
         let hints = hintPhrases.isEmpty ? "" : " Likely trivia vocabulary / proper nouns: \(hintPhrases.prefix(24).joined(separator: ", "))."
         let prompt = "Transcribe the exact spoken words from this trivia contestant's mic. Ignore any chimes, buzzers, beeps, or background SFX—output ONLY the human speaker's spoken words (or an empty string if there is no speech). Pay careful attention to short proper nouns and names in the vocabulary list.\(hints)"
 
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "contents": [
                 [
                     "parts": [
@@ -880,6 +887,9 @@ public final class LLMClient: Sendable {
                 "maxOutputTokens": 1024
             ]
         ]
+        if Self.disablesGeminiCacheWrites(model: targetModel) {
+            payload["cacheControl"] = ["mode": "OFF"]
+        }
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -928,6 +938,13 @@ public final class LLMClient: Sendable {
     }
 
     // MARK: - Provider Implementations
+
+    // These stateless requests keep cache reads but opt out of Gemini 4's paid writes.
+    // https://aistudio.google.com/docs/caching?generate-content=true#opt-out-cache-writes
+    private static func disablesGeminiCacheWrites(model: String) -> Bool {
+        let name = model.lowercased()
+        return name.hasPrefix("gemini-4-") || name == "gemini-helium"
+    }
 
     private func callGemini(
         systemPrompt: String,
@@ -983,7 +1000,7 @@ public final class LLMClient: Sendable {
                 }
             }
 
-            let payload: [String: Any] = [
+            var payload: [String: Any] = [
                 "systemInstruction": [
                     "parts": [["text": systemPrompt]]
                 ],
@@ -992,6 +1009,9 @@ public final class LLMClient: Sendable {
                 ],
                 "generationConfig": genConfig
             ]
+            if Self.disablesGeminiCacheWrites(model: cleanModel) {
+                payload["cacheControl"] = ["mode": "OFF"]
+            }
 
             var request = URLRequest(url: url)
             request.httpMethod = "POST"
@@ -1241,6 +1261,9 @@ public final class LLMClient: Sendable {
         }
         if let err = root["error"] as? String, !err.isEmpty {
             throw LLMError.invalidResponse(err)
+        }
+        if config.usesOllamaCloud || (root["remote_host"] as? String)?.isEmpty == false {
+            APICostTracking.meter?.add(.request(dollars: nil))
         }
         if let message = root["message"] as? [String: Any],
            let content = message["content"] as? String,
