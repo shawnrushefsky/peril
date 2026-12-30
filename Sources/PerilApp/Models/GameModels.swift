@@ -636,6 +636,7 @@ public struct GameBoard: Identifiable, Codable, Sendable, Equatable {
     public var seriesIndex: Int?
     public var seriesTotal: Int?
     public var dialogueHelpers: BoardDialogueHelpers?
+    public var generationCost: APICost?
 
     public init(
         id: String = UUID().uuidString,

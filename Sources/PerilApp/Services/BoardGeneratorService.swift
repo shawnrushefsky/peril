@@ -202,56 +202,58 @@ public final class BoardGeneratorService: Sendable {
         let trimmedTheme = theme.trimmingCharacters(in: .whitespacesAndNewlines)
         let isRandom = trulyRandom || trimmedTheme.isEmpty || trimmedTheme.caseInsensitiveCompare("Truly Random") == .orderedSame
         let cleanTheme = isRandom ? "Truly Random" : trimmedTheme
+        return try await APICostTracking.track(.board, title: cleanTheme, separate: true) {
+            let recent = ClueQualityIndex(recentClues)
+            let excludedAnswerKeys = Set(initialAvoidAnswers.map(OpenTriviaService.normalizedAnswerKey))
+            let avoidAnswers = initialAvoidAnswers + recentClues.suffix(100).flatMap { [$0.answer] + $0.aliases }
+            let filteredCandidates = bankCandidates.filter {
+                !initialExcludedBankIds.contains($0.id)
+                    && !excludedAnswerKeys.contains(OpenTriviaService.normalizedAnswerKey($0.answer))
+                    && !recent.repeats(ClueFact(prompt: $0.prompt, answer: $0.answer))
+            }
 
-        let recent = ClueQualityIndex(recentClues)
-        let excludedAnswerKeys = Set(initialAvoidAnswers.map(OpenTriviaService.normalizedAnswerKey))
-        let avoidAnswers = initialAvoidAnswers + recentClues.suffix(100).flatMap { [$0.answer] + $0.aliases }
-        let filteredCandidates = bankCandidates.filter {
-            !initialExcludedBankIds.contains($0.id)
-                && !excludedAnswerKeys.contains(OpenTriviaService.normalizedAnswerKey($0.answer))
-                && !recent.repeats(ClueFact(prompt: $0.prompt, answer: $0.answer))
-        }
+            if mode == .bankOnly && (config?.isConfigured != true || filteredCandidates.count < 15) {
+                onProgress("Finding 61 fresh clues in the local Question Bank…")
+                return try assembleLocalBankBoard(candidates: filteredCandidates, theme: cleanTheme, difficulty: difficulty,
+                                                  recentClues: recentClues)
+            }
+            guard let config, config.isConfigured else {
+                throw LLMError.missingAPIKey(config?.provider.displayName ?? "LLM")
+            }
 
-        if mode == .bankOnly && (config?.isConfigured != true || filteredCandidates.count < 15) {
-            onProgress("Finding 61 fresh clues in the local Question Bank…")
-            return try assembleLocalBankBoard(candidates: filteredCandidates, theme: cleanTheme, difficulty: difficulty,
-                                              recentClues: recentClues)
-        }
-        guard let config, config.isConfigured else {
-            throw LLMError.missingAPIKey(config?.provider.displayName ?? "LLM")
-        }
+            var board: GameBoard
+            if mode == .fullAI || filteredCandidates.count < 15 {
+                board = try await generateFullAIBoard(
+                    theme: cleanTheme, trulyRandom: isRandom, difficulty: difficulty, extraInstructions: extraInstructions,
+                    initialAvoidCategoryTitles: initialAvoidCategoryTitles, initialAvoidAnswers: avoidAnswers,
+                    hostProfile: hostProfile, config: config, onProgress: onProgress
+                )
+            } else {
+                board = try await generateCuratedBoard(
+                    theme: cleanTheme, trulyRandom: isRandom, difficulty: difficulty, extraInstructions: extraInstructions,
+                    allowOriginalGapFill: mode == .hybridCurated, candidates: filteredCandidates,
+                    initialAvoidCategoryTitles: initialAvoidCategoryTitles, initialAvoidAnswers: avoidAnswers,
+                    initialExcludedBankIds: initialExcludedBankIds, hostProfile: hostProfile, config: config, onProgress: onProgress
+                )
+            }
 
-        var board: GameBoard
-        if mode == .fullAI || filteredCandidates.count < 15 {
-            board = try await generateFullAIBoard(
-                theme: cleanTheme, trulyRandom: isRandom, difficulty: difficulty, extraInstructions: extraInstructions,
-                initialAvoidCategoryTitles: initialAvoidCategoryTitles, initialAvoidAnswers: avoidAnswers,
-                hostProfile: hostProfile, config: config, onProgress: onProgress
-            )
-        } else {
-            board = try await generateCuratedBoard(
-                theme: cleanTheme, trulyRandom: isRandom, difficulty: difficulty, extraInstructions: extraInstructions,
-                allowOriginalGapFill: mode == .hybridCurated, candidates: filteredCandidates,
-                initialAvoidCategoryTitles: initialAvoidCategoryTitles, initialAvoidAnswers: avoidAnswers,
-                initialExcludedBankIds: initialExcludedBankIds, hostProfile: hostProfile, config: config, onProgress: onProgress
-            )
+            var conflicts = conflictingSlots(in: board, recentClues: recentClues, bannedAnswers: excludedAnswerKeys)
+            if mode == .bankOnly, !conflicts.isEmpty {
+                return try assembleLocalBankBoard(candidates: filteredCandidates, theme: cleanTheme, difficulty: difficulty,
+                                                  recentClues: recentClues)
+            }
+            for _ in 0..<2 where !conflicts.isEmpty {
+                onProgress("Replacing repeated or reversed clues…")
+                board = try await replaceClueConflicts(in: board, slots: conflicts, theme: cleanTheme,
+                                                      recentClues: recentClues, avoidAnswers: avoidAnswers, config: config)
+                conflicts = conflictingSlots(in: board, recentClues: recentClues, bannedAnswers: excludedAnswerKeys)
+            }
+            guard conflicts.isEmpty else {
+                throw LLMError.invalidResponse("The writer could not produce a board without repeated answers or reversed clues. Try a broader theme.")
+            }
+            board.generationCost = APICostTracking.meter?.snapshot
+            return board
         }
-
-        var conflicts = conflictingSlots(in: board, recentClues: recentClues, bannedAnswers: excludedAnswerKeys)
-        if mode == .bankOnly, !conflicts.isEmpty {
-            return try assembleLocalBankBoard(candidates: filteredCandidates, theme: cleanTheme, difficulty: difficulty,
-                                              recentClues: recentClues)
-        }
-        for _ in 0..<2 where !conflicts.isEmpty {
-            onProgress("Replacing repeated or reversed clues…")
-            board = try await replaceClueConflicts(in: board, slots: conflicts, theme: cleanTheme,
-                                                  recentClues: recentClues, avoidAnswers: avoidAnswers, config: config)
-            conflicts = conflictingSlots(in: board, recentClues: recentClues, bannedAnswers: excludedAnswerKeys)
-        }
-        guard conflicts.isEmpty else {
-            throw LLMError.invalidResponse("The writer could not produce a board without repeated answers or reversed clues. Try a broader theme.")
-        }
-        return board
     }
 
     private struct ClueSlot {
@@ -357,94 +359,96 @@ public final class BoardGeneratorService: Sendable {
         config: LLMConfig?,
         onProgress: @escaping @Sendable (String) -> Void
     ) async throws -> [GameBoard] {
-        let count = min(3, max(2, gameCount))
         let trimmedTheme = theme.trimmingCharacters(in: .whitespacesAndNewlines)
         let isRandom = trulyRandom || trimmedTheme.isEmpty || trimmedTheme.caseInsensitiveCompare("Truly Random") == .orderedSame
         let cleanTheme = isRandom ? "Truly Random" : trimmedTheme
-        let seriesId = "series-\(UUID().uuidString.prefix(8).lowercased())"
+        return try await APICostTracking.track(.board, title: "\(cleanTheme) series") {
+            let count = min(3, max(2, gameCount))
+            let seriesId = "series-\(UUID().uuidString.prefix(8).lowercased())"
 
-        let plan: TournamentSeriesPlan
-        if !isRandom, let cfg = config, cfg.isConfigured, mode != .bankOnly {
-            onProgress("Showrunner planning \(count)-game story arc for \"\(cleanTheme)\"...")
-            plan = await planSeriesArc(
-                gameCount: count,
-                theme: cleanTheme,
-                difficulty: difficulty,
-                extraInstructions: extraInstructions,
-                config: cfg
-            )
-        } else {
-            plan = Self.fallbackSeriesPlan(gameCount: count, theme: cleanTheme, trulyRandom: isRandom)
-        }
-
-        var builtBoards: [GameBoard] = []
-        var usedCategoryTitles: [String] = []
-        var usedAnswerLabels: [String] = []
-        var usedBankIds = Set<String>()
-        let baseDate = Date()
-
-        for (idx, episode) in plan.episodes.prefix(count).enumerated() {
-            let gameNum = idx + 1
-            let chapterTheme = isRandom
-                ? "Truly Random"
-                : "\(cleanTheme) — Chapter \(gameNum) of \(count): \"\(episode.chapterTitle)\" (\(episode.arcFocus))"
-            let angleNotes = episode.suggestedAngles.isEmpty
-                ? ""
-                : "Suggested angles for this chapter: \(episode.suggestedAngles.joined(separator: ", "))."
-            let seriesContinuityNote = """
-            SERIES CONTEXT: This is Game \(gameNum) of \(count) in the "\(plan.seriesTitle)" Champion of Champions trilogy (\(plan.seriesTagline)).
-            Chapter Focus: \(episode.arcFocus). \(angleNotes)
-            \(gameNum == count ? "This is the GRAND FINALE chapter — make Final Peril an unforgettable series-capping climax!" : "Build excitement toward the later chapters without repeating topics.")
-            \(extraInstructions)
-            """
-
-            var board = try await generateBoard(
-                theme: chapterTheme,
-                difficulty: difficulty,
-                extraInstructions: seriesContinuityNote,
-                mode: mode,
-                trulyRandom: isRandom,
-                bankCandidates: bankCandidates,
-                initialAvoidCategoryTitles: usedCategoryTitles,
-                initialAvoidAnswers: usedAnswerLabels,
-                initialExcludedBankIds: usedBankIds,
-                recentClues: recentClues + builtBoards.flatMap(\.clueFacts),
-                hostProfile: hostProfile,
-                config: config
-            ) { subStatus in
-                onProgress("Game \(gameNum)/\(count) (\(episode.chapterTitle)): \(subStatus)")
-            }
-
-            // Stamp consistent series metadata & cohesive chapter title
-            board.seriesId = seriesId
-            board.seriesTitle = plan.seriesTitle
-            board.seriesIndex = gameNum
-            board.seriesTotal = count
-            board.createdAt = baseDate.addingTimeInterval(TimeInterval(idx))
-            if !isRandom {
-                board.title = "\(plan.seriesTitle) — Pt. \(gameNum): \(episode.chapterTitle)"
-                if board.description.isEmpty || board.description.contains("61-clue") {
-                    board.description = "Part \(gameNum) of \(count) in \(plan.seriesTitle): \(episode.arcFocus)"
-                }
+            let plan: TournamentSeriesPlan
+            if !isRandom, let cfg = config, cfg.isConfigured, mode != .bankOnly {
+                onProgress("Showrunner planning \(count)-game story arc for \"\(cleanTheme)\"...")
+                plan = await planSeriesArc(
+                    gameCount: count,
+                    theme: cleanTheme,
+                    difficulty: difficulty,
+                    extraInstructions: extraInstructions,
+                    config: cfg
+                )
             } else {
-                board.title = "\(plan.seriesTitle) — Game \(gameNum): \(board.title)"
+                plan = Self.fallbackSeriesPlan(gameCount: count, theme: cleanTheme, trulyRandom: isRandom)
             }
 
-            // Accumulate all categories, answers, and bank prompts so subsequent games never collide!
-            let roundCats = (board.singleRound + board.doubleRound).map(\.title)
-            usedCategoryTitles.append(contentsOf: roundCats)
-            usedCategoryTitles.append(board.finalClue.category)
-            let roundAnswers = (board.singleRound + board.doubleRound).flatMap(\.clues).map(\.answer) + [board.finalClue.answer]
-            usedAnswerLabels.append(contentsOf: roundAnswers)
-            let usedKeys = Set(roundAnswers.map { OpenTriviaService.normalizedAnswerKey($0) })
-            for c in bankCandidates where usedKeys.contains(OpenTriviaService.normalizedAnswerKey(c.answer)) {
-                usedBankIds.insert(c.id)
+            var builtBoards: [GameBoard] = []
+            var usedCategoryTitles: [String] = []
+            var usedAnswerLabels: [String] = []
+            var usedBankIds = Set<String>()
+            let baseDate = Date()
+
+            for (idx, episode) in plan.episodes.prefix(count).enumerated() {
+                let gameNum = idx + 1
+                let chapterTheme = isRandom
+                    ? "Truly Random"
+                    : "\(cleanTheme) — Chapter \(gameNum) of \(count): \"\(episode.chapterTitle)\" (\(episode.arcFocus))"
+                let angleNotes = episode.suggestedAngles.isEmpty
+                    ? ""
+                    : "Suggested angles for this chapter: \(episode.suggestedAngles.joined(separator: ", "))."
+                let seriesContinuityNote = """
+                SERIES CONTEXT: This is Game \(gameNum) of \(count) in the "\(plan.seriesTitle)" Champion of Champions trilogy (\(plan.seriesTagline)).
+                Chapter Focus: \(episode.arcFocus). \(angleNotes)
+                \(gameNum == count ? "This is the GRAND FINALE chapter — make Final Peril an unforgettable series-capping climax!" : "Build excitement toward the later chapters without repeating topics.")
+                \(extraInstructions)
+                """
+
+                var board = try await generateBoard(
+                    theme: chapterTheme,
+                    difficulty: difficulty,
+                    extraInstructions: seriesContinuityNote,
+                    mode: mode,
+                    trulyRandom: isRandom,
+                    bankCandidates: bankCandidates,
+                    initialAvoidCategoryTitles: usedCategoryTitles,
+                    initialAvoidAnswers: usedAnswerLabels,
+                    initialExcludedBankIds: usedBankIds,
+                    recentClues: recentClues + builtBoards.flatMap(\.clueFacts),
+                    hostProfile: hostProfile,
+                    config: config
+                ) { subStatus in
+                    onProgress("Game \(gameNum)/\(count) (\(episode.chapterTitle)): \(subStatus)")
+                }
+
+                // Stamp consistent series metadata & cohesive chapter title
+                board.seriesId = seriesId
+                board.seriesTitle = plan.seriesTitle
+                board.seriesIndex = gameNum
+                board.seriesTotal = count
+                board.createdAt = baseDate.addingTimeInterval(TimeInterval(idx))
+                if !isRandom {
+                    board.title = "\(plan.seriesTitle) — Pt. \(gameNum): \(episode.chapterTitle)"
+                    if board.description.isEmpty || board.description.contains("61-clue") {
+                        board.description = "Part \(gameNum) of \(count) in \(plan.seriesTitle): \(episode.arcFocus)"
+                    }
+                } else {
+                    board.title = "\(plan.seriesTitle) — Game \(gameNum): \(board.title)"
+                }
+
+                // Accumulate all categories, answers, and bank prompts so subsequent games never collide!
+                let roundCats = (board.singleRound + board.doubleRound).map(\.title)
+                usedCategoryTitles.append(contentsOf: roundCats)
+                usedCategoryTitles.append(board.finalClue.category)
+                let roundAnswers = (board.singleRound + board.doubleRound).flatMap(\.clues).map(\.answer) + [board.finalClue.answer]
+                usedAnswerLabels.append(contentsOf: roundAnswers)
+                let usedKeys = Set(roundAnswers.map { OpenTriviaService.normalizedAnswerKey($0) })
+                for c in bankCandidates where usedKeys.contains(OpenTriviaService.normalizedAnswerKey(c.answer)) {
+                    usedBankIds.insert(c.id)
+                }
+
+                builtBoards.append(board)
             }
 
-            builtBoards.append(board)
+            return builtBoards
         }
-
-        return builtBoards
     }
 
     public static func fallbackSeriesPlan(gameCount: Int, theme: String, trulyRandom: Bool) -> TournamentSeriesPlan {
@@ -1094,7 +1098,7 @@ public final class BoardGeneratorService: Sendable {
             )
         }
         let buckets = Dictionary(grouping: items, by: \.category)
-        return try OpenTriviaService.assembleBoard(
+        var board = try OpenTriviaService.assembleBoard(
             from: buckets,
             title: "\(theme) (Verified Bank)",
             description: "100% pre-validated 61-clue board assembled locally from your Question Bank (no LLM required).",
@@ -1103,6 +1107,8 @@ public final class BoardGeneratorService: Sendable {
             theme: theme,
             recentClues: recentClues
         )
+        board.generationCost = APICostTracking.meter?.snapshot ?? APICost()
+        return board
     }
 
     // MARK: - Full AI Original Generation

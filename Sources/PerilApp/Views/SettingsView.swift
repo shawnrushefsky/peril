@@ -8,6 +8,8 @@ public struct SettingsView: View {
     public let hostAudio: HostAudioService
     public let engine: GameEngine
 
+    @ObservedObject private var costHistory = APICostHistory.shared
+
     @State private var fetchedVoices: [ElevenLabsVoice] = []
     @State private var fetchedModels: [String] = []
     @State private var voiceStatus: String?
@@ -50,6 +52,7 @@ public struct SettingsView: View {
         case answers = "Answers and board writing"
         case rules = "Play rules and sound"
         case devices = "Displays and devices"
+        case costs = "API costs"
 
         var id: Self { self }
         var icon: String {
@@ -58,6 +61,7 @@ public struct SettingsView: View {
             case .answers: return "checkmark.bubble"
             case .rules: return "slider.horizontal.3"
             case .devices: return "tv"
+            case .costs: return "dollarsign.circle"
             }
         }
     }
@@ -113,6 +117,8 @@ public struct SettingsView: View {
                         rulesTab
                     case .devices:
                         networkTab
+                    case .costs:
+                        apiCostsTab
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -131,6 +137,53 @@ public struct SettingsView: View {
                 autoDiscoverBasetenIfApplicable(silent: true)
             }
         }
+    }
+
+    private var apiCostsTab: some View {
+        Form {
+            Section {
+                Text("Estimates use observed usage and published API rates in USD. Free tiers, plan credits, and negotiated rates can change what you pay.")
+                Text("Local processing, cached results, and built-in sounds have no API cost.")
+                    .foregroundStyle(.secondary)
+            }
+
+            ForEach(APICostActivity.allCases, id: \.self) { activity in
+                Section(activity.rawValue) {
+                    if let summary = costHistory.activities[activity] {
+                        LabeledContent("Tracked total", value: summary.total.label)
+                            .monospacedDigit()
+                        if summary.total.unpricedRequests > 0 {
+                            Text("Some requests lack usage data or a published rate.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        if summary.total.planRequests > 0 {
+                            Text("ChatGPT plan usage is tracked without a per-request API charge.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        DisclosureGroup("Recent activity") {
+                            ForEach(summary.recent) { entry in
+                                LabeledContent {
+                                    Text(entry.cost.label).monospacedDigit()
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(entry.title)
+                                        Text(entry.date, format: .dateTime.month().day().hour().minute())
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Text("No activity recorded yet.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
     }
 
     private func refreshCacheStats() {
@@ -1183,6 +1236,11 @@ public struct SettingsView: View {
                     Text("Add your ElevenLabs API key in the Host Voice tab to generate authentic TV quiz-show SFX & 30s thinking/lobby music.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                }
+
+                if let latest = costHistory.activities[.studio]?.recent.first {
+                    LabeledContent("Last generation · \(latest.title)", value: latest.cost.label)
+                        .monospacedDigit()
                 }
 
                 if let status = audioPackStatus {

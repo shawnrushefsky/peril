@@ -144,42 +144,46 @@ public final class StudioAudioGenerator: Sendable {
         outputDirectory: URL,
         overwrite: Bool = false
     ) async throws -> URL {
-        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { throw LLMError.missingAPIKey("ElevenLabs") }
-        guard let spec = Self.spec(for: cue) else {
-            throw LLMError.invalidResponse("Unsupported sound cue: \(cue.rawValue)")
-        }
+        return try await APICostTracking.track(
+            .studio, title: Self.spec(for: cue)?.displayName ?? "Studio cue", recordFree: false
+        ) {
+            let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty else { throw LLMError.missingAPIKey("ElevenLabs") }
+            guard let spec = Self.spec(for: cue) else {
+                throw LLMError.invalidResponse("Unsupported sound cue: \(cue.rawValue)")
+            }
 
-        let outURL = Self.cachedFileURL(for: cue, in: outputDirectory)
-        if !overwrite && FileManager.default.fileExists(atPath: outURL.path) {
-            return outURL
-        }
+            let outURL = Self.cachedFileURL(for: cue, in: outputDirectory)
+            if !overwrite && FileManager.default.fileExists(atPath: outURL.path) {
+                return outURL
+            }
 
-        let audioData: Data
-        if spec.isMusic {
-            // Try ElevenLabs Music API (`/v1/music`) first; if plan lacks Music API access, gracefully fall back to looping Sound Generation!
-            do {
-                audioData = try await callMusicAPI(prompt: spec.prompt, lengthMs: Int(spec.durationSeconds * 1000), apiKey: key)
-            } catch {
+            let audioData: Data
+            if spec.isMusic {
+                // Try ElevenLabs Music API (`/v1/music`) first; if plan lacks Music API access, gracefully fall back to looping Sound Generation!
+                do {
+                    audioData = try await callMusicAPI(prompt: spec.prompt, lengthMs: Int(spec.durationSeconds * 1000), apiKey: key)
+                } catch {
+                    audioData = try await callSoundGenerationAPI(
+                        prompt: spec.prompt,
+                        durationSeconds: min(22.0, spec.durationSeconds),
+                        loop: true,
+                        apiKey: key
+                    )
+                }
+            } else {
                 audioData = try await callSoundGenerationAPI(
                     prompt: spec.prompt,
-                    durationSeconds: min(22.0, spec.durationSeconds),
-                    loop: true,
+                    durationSeconds: spec.durationSeconds,
+                    loop: spec.loop,
                     apiKey: key
                 )
             }
-        } else {
-            audioData = try await callSoundGenerationAPI(
-                prompt: spec.prompt,
-                durationSeconds: spec.durationSeconds,
-                loop: spec.loop,
-                apiKey: key
-            )
-        }
 
-        try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
-        try audioData.write(to: outURL, options: .atomic)
-        return outURL
+            try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
+            try audioData.write(to: outURL, options: .atomic)
+            return outURL
+        }
     }
 
     /// Generates all uncached studio SFX & music cues sequentially with live progress updates.
@@ -189,18 +193,20 @@ public final class StudioAudioGenerator: Sendable {
         overwriteAll: Bool = false,
         onProgress: @escaping @Sendable (Int, Int, String) -> Void
     ) async throws -> Int {
-        let specs = Self.studioPackSpecs
-        var generated = 0
-        for (idx, spec) in specs.enumerated() {
-            if !overwriteAll && Self.hasCachedCustomAudio(for: spec.cue, in: outputDirectory) {
-                onProgress(idx + 1, specs.count, "Cached: \(spec.displayName)")
-                continue
+        return try await APICostTracking.track(.studio, title: "Studio audio pack", recordFree: false) {
+            let specs = Self.studioPackSpecs
+            var generated = 0
+            for (idx, spec) in specs.enumerated() {
+                if !overwriteAll && Self.hasCachedCustomAudio(for: spec.cue, in: outputDirectory) {
+                    onProgress(idx + 1, specs.count, "Cached: \(spec.displayName)")
+                    continue
+                }
+                onProgress(idx + 1, specs.count, "Generating \(spec.displayName)...")
+                _ = try await generateCue(spec.cue, apiKey: apiKey, outputDirectory: outputDirectory, overwrite: overwriteAll)
+                generated += 1
             }
-            onProgress(idx + 1, specs.count, "Generating \(spec.displayName)...")
-            _ = try await generateCue(spec.cue, apiKey: apiKey, outputDirectory: outputDirectory, overwrite: overwriteAll)
-            generated += 1
+            return generated
         }
-        return generated
     }
 
     // MARK: - ElevenLabs REST API Calls
@@ -234,6 +240,7 @@ public final class StudioAudioGenerator: Sendable {
         guard (200..<300).contains(http.statusCode) else {
             throw LLMError.httpError(http.statusCode, String(data: data, encoding: .utf8) ?? "")
         }
+        APICostTracking.meter?.add(.request(dollars: max(0.5, min(30.0, durationSeconds)) * 0.12 / 60))
         return data
     }
 
@@ -263,6 +270,7 @@ public final class StudioAudioGenerator: Sendable {
         guard (200..<300).contains(http.statusCode) else {
             throw LLMError.httpError(http.statusCode, String(data: data, encoding: .utf8) ?? "")
         }
+        APICostTracking.meter?.add(.request(dollars: Double(max(10_000, min(60_000, lengthMs))) * 0.15 / 60_000))
         return data
     }
 }

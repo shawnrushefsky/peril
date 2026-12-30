@@ -47,6 +47,13 @@ public struct LLMConfig: Sendable {
         return !apiKey.isEmpty
     }
 
+    var usesOllamaCloud: Bool {
+        guard provider == .ollama else { return false }
+        let modelName = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let host = customBaseURL.flatMap { URL(string: $0)?.host?.lowercased() }
+        return modelName.hasSuffix(":cloud") || modelName.hasSuffix("-cloud") || host == "ollama.com"
+    }
+
     /// True when the active LLM can accept contestant WAV audio directly in one single multimodal call
     /// (Gemini native inline audio, or Baseten Model APIs audio-capable models like `meta-models/muse-spark-open`).
     public var supportsDirectAudioJudging: Bool {
@@ -861,7 +868,7 @@ public final class LLMClient: Sendable {
         let hints = hintPhrases.isEmpty ? "" : " Likely trivia vocabulary / proper nouns: \(hintPhrases.prefix(24).joined(separator: ", "))."
         let prompt = "Transcribe the exact spoken words from this trivia contestant's mic. Ignore any chimes, buzzers, beeps, or background SFX—output ONLY the human speaker's spoken words (or an empty string if there is no speech). Pay careful attention to short proper nouns and names in the vocabulary list.\(hints)"
 
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "contents": [
                 [
                     "parts": [
@@ -880,6 +887,9 @@ public final class LLMClient: Sendable {
                 "maxOutputTokens": 1024
             ]
         ]
+        if Self.disablesGeminiCacheWrites(model: targetModel) {
+            payload["cacheControl"] = ["mode": "OFF"]
+        }
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -896,6 +906,7 @@ public final class LLMClient: Sendable {
             throw LLMError.httpError(http.statusCode, String(data: data, encoding: .utf8) ?? "")
         }
 
+        APIPricing.recordLLM(data, provider: .gemini, model: targetModel, audioInput: true)
         let text = try Self.parseGeminiText(data: data)
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -927,6 +938,13 @@ public final class LLMClient: Sendable {
     }
 
     // MARK: - Provider Implementations
+
+    // These stateless requests keep cache reads but opt out of Gemini 4's paid writes.
+    // https://aistudio.google.com/docs/caching?generate-content=true#opt-out-cache-writes
+    private static func disablesGeminiCacheWrites(model: String) -> Bool {
+        let name = model.lowercased()
+        return name.hasPrefix("gemini-4-") || name == "gemini-helium"
+    }
 
     private func callGemini(
         systemPrompt: String,
@@ -982,7 +1000,7 @@ public final class LLMClient: Sendable {
                 }
             }
 
-            let payload: [String: Any] = [
+            var payload: [String: Any] = [
                 "systemInstruction": [
                     "parts": [["text": systemPrompt]]
                 ],
@@ -991,6 +1009,9 @@ public final class LLMClient: Sendable {
                 ],
                 "generationConfig": genConfig
             ]
+            if Self.disablesGeminiCacheWrites(model: cleanModel) {
+                payload["cacheControl"] = ["mode": "OFF"]
+            }
 
             var request = URLRequest(url: url)
             request.httpMethod = "POST"
@@ -1033,6 +1054,8 @@ public final class LLMClient: Sendable {
             throw LLMError.httpError(http.statusCode, String(data: data, encoding: .utf8) ?? "")
         }
 
+        APIPricing.recordLLM(data, provider: .gemini, model: cleanModel, audioInput: audioAttachment != nil)
+
         // If a reasoning model still hit MAX_TOKENS on a big generation, retry once with 32,768 output tokens!
         if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let candidates = root["candidates"] as? [[String: Any]],
@@ -1044,6 +1067,7 @@ public final class LLMClient: Sendable {
                 tokenLimit: 32768
             )
             if (200..<300).contains(retryHTTP.statusCode) {
+                APIPricing.recordLLM(retryData, provider: .gemini, model: cleanModel, audioInput: audioAttachment != nil)
                 return try Self.parseGeminiText(data: retryData)
             }
         }
@@ -1238,6 +1262,9 @@ public final class LLMClient: Sendable {
         if let err = root["error"] as? String, !err.isEmpty {
             throw LLMError.invalidResponse(err)
         }
+        if config.usesOllamaCloud || (root["remote_host"] as? String)?.isEmpty == false {
+            APICostTracking.meter?.add(.request(dollars: nil))
+        }
         if let message = root["message"] as? [String: Any],
            let content = message["content"] as? String,
            !content.isEmpty {
@@ -1332,6 +1359,7 @@ public final class LLMClient: Sendable {
             throw LLMError.httpError(http.statusCode, String(data: data, encoding: .utf8) ?? "")
         }
 
+        APIPricing.recordLLM(data, provider: config.provider, model: config.model, endpoint: endpointURL)
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw LLMError.invalidResponse("Non-JSON body from endpoint")
         }
@@ -1428,6 +1456,7 @@ public final class LLMClient: Sendable {
         guard (200..<300).contains(http.statusCode) else {
             throw LLMError.httpError(http.statusCode, String(data: data, encoding: .utf8) ?? "")
         }
+        APIPricing.recordLLM(data, provider: config.provider, model: config.model, audioInput: true, endpoint: endpointURL)
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw LLMError.invalidResponse("Non-JSON body from audio endpoint")
         }
@@ -1479,6 +1508,7 @@ public final class LLMClient: Sendable {
                 throw error
             }
         }
+        APICostTracking.meter?.add(.request(dollars: nil))
         return try Self.extractBasetenCLIText(from: responseData)
     }
 
@@ -1518,6 +1548,7 @@ public final class LLMClient: Sendable {
                 throw error
             }
         }
+        APICostTracking.meter?.add(.request(dollars: nil))
         return try Self.extractBasetenCLIText(from: responseData)
     }
 
@@ -1673,6 +1704,8 @@ public final class LLMClient: Sendable {
             throw LLMError.httpError(http.statusCode, body)
         }
 
+        APICostTracking.meter?.add(.chatGPTPlan)
+
         // Responses API returns SSE (`text/event-stream`) when `stream: true`, or plain JSON if non-streaming.
         let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
         let rawText = String(data: data, encoding: .utf8) ?? ""
@@ -1804,6 +1837,7 @@ public final class LLMClient: Sendable {
             throw LLMError.httpError(http.statusCode, String(data: data, encoding: .utf8) ?? "")
         }
 
+        APIPricing.recordLLM(data, provider: .anthropic, model: config.model)
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let contentBlocks = root["content"] as? [[String: Any]] else {
             throw LLMError.invalidResponse("Missing Anthropic content")

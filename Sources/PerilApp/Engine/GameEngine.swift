@@ -2178,7 +2178,8 @@ public final class GameEngine: ObservableObject {
                         audioData: data,
                         mimeType: mimeType ?? "audio/wav",
                         hintPhrases: hints,
-                        config: sttCfg
+                        config: sttCfg,
+                        costTitle: "Clue selection transcription"
                     )
                 } catch {
                     guard !Task.isCancelled, self.phase == .board else { return }
@@ -2422,7 +2423,8 @@ public final class GameEngine: ObservableObject {
                         audioData: data,
                         mimeType: mimeType ?? "audio/wav",
                         hintPhrases: ["true daily double", "all in", "500", "1000", "1500", "2000"],
-                        config: sttCfg
+                        config: sttCfg,
+                        costTitle: "Wager transcription"
                     )
                 } catch {
                     if !liveFallback.isEmpty {
@@ -2910,12 +2912,14 @@ public final class GameEngine: ObservableObject {
             var rawTranscript = typedText
             if rawTranscript.isEmpty, let audio = audioData, !audio.isEmpty {
                 do {
-                    rawTranscript = try await self.sttService.transcribe(
-                        audioData: audio,
-                        mimeType: mimeType ?? "audio/wav",
-                        hintPhrases: hints,
-                        config: sttCfg
-                    )
+                    rawTranscript = try await APICostTracking.track(.judging, title: "Answer transcription") {
+                        try await self.sttService.transcribe(
+                            audioData: audio,
+                            mimeType: mimeType ?? "audio/wav",
+                            hintPhrases: hints,
+                            config: sttCfg
+                        )
+                    }
                 } catch {
                     self.log("STT error: \(error.localizedDescription)")
                     rawTranscript = ""
@@ -3917,12 +3921,14 @@ public final class GameEngine: ObservableObject {
             guard let self else { return }
             var answerText = textAnswer?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if answerText.isEmpty, let audio = audioData, !audio.isEmpty {
-                answerText = (try? await self.sttService.transcribe(
-                    audioData: audio,
-                    mimeType: mimeType ?? "audio/wav",
-                    hintPhrases: hints,
-                    config: sttCfg
-                )) ?? ""
+                answerText = (try? await APICostTracking.track(.judging, title: "Final Peril transcription") {
+                    try await self.sttService.transcribe(
+                        audioData: audio,
+                        mimeType: mimeType ?? "audio/wav",
+                        hintPhrases: hints,
+                        config: sttCfg
+                    )
+                }) ?? ""
             }
 
             guard self.phase == .finalClueAnswering, var latestFC = self.finalContext,

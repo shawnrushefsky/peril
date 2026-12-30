@@ -217,9 +217,7 @@ public struct HostStudioView: View {
                             Circle()
                                 .fill(Color.green)
                                 .frame(width: 8, height: 8)
-                            Text(managed
-                                 ? "Built-in Kokoro Ready ($0 • \(max(voiceCount, ElevenLabsVoice.kokoroPresets.count)) voices)"
-                                 : "Kokoro Local Connected ($0)")
+                            Text(kokoroReadyLabel(managed: managed, voiceCount: voiceCount))
                                 .font(.caption.bold())
                             Spacer()
                             Button {
@@ -300,7 +298,7 @@ public struct HostStudioView: View {
                     case .idle:
                         HStack(spacing: 6) {
                             Circle().fill(Color.secondary).frame(width: 8, height: 8)
-                            Text("Kokoro Local ($0, automatic setup)")
+                            Text(isLocalKokoro ? "Kokoro Local ($0, automatic setup)" : "Kokoro server")
                                 .font(.caption.bold())
                             Spacer()
                             Button("Start Kokoro") {
@@ -504,10 +502,22 @@ public struct HostStudioView: View {
         }
     }
 
+    private var isLocalKokoro: Bool {
+        ElevenLabsService.kokoroSpeechEndpointURL(from: settings.kokoroBaseURL).map(KokoroRuntimeManager.isLocalEndpoint) ?? false
+    }
+
+    private func kokoroReadyLabel(managed: Bool, voiceCount: Int) -> String {
+        guard isLocalKokoro else { return "Kokoro server connected" }
+        if managed {
+            return "Built-in Kokoro Ready ($0 • \(max(voiceCount, ElevenLabsVoice.kokoroPresets.count)) voices)"
+        }
+        return "Kokoro Local Connected ($0)"
+    }
+
     private func voiceCard(_ voice: ElevenLabsVoice) -> some View {
         let isSelected = activeVoiceId == voice.id
         let isPlayingThis = auditioningVoiceId == voice.id
-        let hasFreePreview = (voice.previewURL?.isEmpty == false) || settings.ttsProvider == .kokoro
+        let hasFreePreview = settings.ttsProvider == .kokoro ? isLocalKokoro : voice.previewURL?.isEmpty == false
 
         return HStack(spacing: 10) {
             // One-click Preview Play / Stop button
