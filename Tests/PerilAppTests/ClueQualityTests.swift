@@ -119,6 +119,7 @@ final class ClueQualityTests: XCTestCase {
             onProgress: { _ in }
         )
         XCTAssertEqual(board.totalClueCount, 61)
+        XCTAssertEqual(board.generationCost, APICost())
         XCTAssertEqual(board.singleRound[0].clues[0].answer, "Paris")
         XCTAssertEqual(board.doubleRound[0].clues[0].answer, "Belgium")
         XCTAssertEqual(board.finalClue.answer, "Florence")

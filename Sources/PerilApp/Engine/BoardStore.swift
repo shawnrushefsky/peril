@@ -73,8 +73,10 @@ public final class BoardStore: ObservableObject {
     /// Instantly deals a fresh, non-repeating 61-clue board from the bundled pre-translated offline bank (0 network calls!).
     @discardableResult
     public func dealOfflineBoard(theme: String? = nil) throws -> GameBoard {
-        let (board, _) = try questionBank.dealFreshOfflineBoard(theme: theme)
+        var (board, _) = try questionBank.dealFreshOfflineBoard(theme: theme)
+        board.generationCost = APICost()
         try saveCustomBoard(board)
+        APICostHistory.shared.record(APICostEntry(title: board.title, cost: APICost()), activity: .board)
         openSyncStatus = "Dealt fresh 61-clue offline board (\(questionBank.unplayedCount) unplayed clues remaining)."
         return board
     }

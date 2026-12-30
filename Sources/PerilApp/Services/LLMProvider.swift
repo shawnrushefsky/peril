@@ -896,6 +896,7 @@ public final class LLMClient: Sendable {
             throw LLMError.httpError(http.statusCode, String(data: data, encoding: .utf8) ?? "")
         }
 
+        APIPricing.recordLLM(data, provider: .gemini, model: targetModel, audioInput: true)
         let text = try Self.parseGeminiText(data: data)
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -1033,6 +1034,8 @@ public final class LLMClient: Sendable {
             throw LLMError.httpError(http.statusCode, String(data: data, encoding: .utf8) ?? "")
         }
 
+        APIPricing.recordLLM(data, provider: .gemini, model: cleanModel, audioInput: audioAttachment != nil)
+
         // If a reasoning model still hit MAX_TOKENS on a big generation, retry once with 32,768 output tokens!
         if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let candidates = root["candidates"] as? [[String: Any]],
@@ -1044,6 +1047,7 @@ public final class LLMClient: Sendable {
                 tokenLimit: 32768
             )
             if (200..<300).contains(retryHTTP.statusCode) {
+                APIPricing.recordLLM(retryData, provider: .gemini, model: cleanModel, audioInput: audioAttachment != nil)
                 return try Self.parseGeminiText(data: retryData)
             }
         }
@@ -1332,6 +1336,7 @@ public final class LLMClient: Sendable {
             throw LLMError.httpError(http.statusCode, String(data: data, encoding: .utf8) ?? "")
         }
 
+        APIPricing.recordLLM(data, provider: config.provider, model: config.model, endpoint: endpointURL)
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw LLMError.invalidResponse("Non-JSON body from endpoint")
         }
@@ -1428,6 +1433,7 @@ public final class LLMClient: Sendable {
         guard (200..<300).contains(http.statusCode) else {
             throw LLMError.httpError(http.statusCode, String(data: data, encoding: .utf8) ?? "")
         }
+        APIPricing.recordLLM(data, provider: config.provider, model: config.model, audioInput: true, endpoint: endpointURL)
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw LLMError.invalidResponse("Non-JSON body from audio endpoint")
         }
@@ -1479,6 +1485,7 @@ public final class LLMClient: Sendable {
                 throw error
             }
         }
+        APICostTracking.meter?.add(.request(dollars: nil))
         return try Self.extractBasetenCLIText(from: responseData)
     }
 
@@ -1518,6 +1525,7 @@ public final class LLMClient: Sendable {
                 throw error
             }
         }
+        APICostTracking.meter?.add(.request(dollars: nil))
         return try Self.extractBasetenCLIText(from: responseData)
     }
 
@@ -1673,6 +1681,8 @@ public final class LLMClient: Sendable {
             throw LLMError.httpError(http.statusCode, body)
         }
 
+        APICostTracking.meter?.add(.chatGPTPlan)
+
         // Responses API returns SSE (`text/event-stream`) when `stream: true`, or plain JSON if non-streaming.
         let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
         let rawText = String(data: data, encoding: .utf8) ?? ""
@@ -1804,6 +1814,7 @@ public final class LLMClient: Sendable {
             throw LLMError.httpError(http.statusCode, String(data: data, encoding: .utf8) ?? "")
         }
 
+        APIPricing.recordLLM(data, provider: .anthropic, model: config.model)
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let contentBlocks = root["content"] as? [[String: Any]] else {
             throw LLMError.invalidResponse("Missing Anthropic content")

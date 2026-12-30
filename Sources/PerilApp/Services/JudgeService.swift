@@ -545,92 +545,94 @@ public final class JudgeService: Sendable {
         judgeOnlyMode: Bool = false,
         config: LLMConfig
     ) async throws -> JudgeResult {
-        let phrasingRule = buildPhrasingRule(
-            round: round,
-            strictness: strictness,
-            playerAlreadyUsedWarning: playerAlreadyUsedWarning
-        )
-        let alts = acceptableAnswers.isEmpty ? "None" : acceptableAnswers.joined(separator: ", ")
-
-        let systemPrompt: String
-        let userPrompt: String
-        let temperature: Double
-        let maxTokens: Int
-        if judgeOnlyMode {
-            systemPrompt = buildJudgeOnlySystemPrompt(
-                phrasingRule: phrasingRule,
-                matchContext: matchContext,
-                includeTranscriptField: true
-            )
-            userPrompt = """
-            Round: \(round.displayTitle) | Cat: \(category)
-            Clue: \(cluePrompt)
-            Answer: \(expectedAnswer) | Alts: \(alts)
-            Listen to the attached audio carefully. Ignore studio chimes/beeps—transcribe ONLY what the player spoke in "transcript" (empty string if no speech), and output the verdict JSON only.
-            """
-            temperature = 0.0
-            maxTokens = 120
-        } else {
-            systemPrompt = buildJudgeSystemPrompt(
-                hostProfile: hostProfile,
-                phrasingRule: phrasingRule,
-                matchContext: matchContext,
-                includeTranscriptField: true
-            )
-            let matchNote = buildMatchNote(matchContext: matchContext, playerName: playerName)
-            userPrompt = """
-            Round: \(round.displayTitle) | Cat: \(category)
-            Clue: \(cluePrompt)
-            Answer: \(expectedAnswer) | Alts: \(alts)
-            Player: \(playerName)\(matchNote)
-            Listen to the attached audio carefully. Ignore any chimes, beeps, buzzers, or studio sound effects—transcribe ONLY what the human player \(playerName) spoke in "transcript" (empty string if no speech), and judge it. Pay close attention to short proper nouns, names, and words phonetically close to the expected answer (for example, do not mishear a short name like "Toto" as a common word like "talking" when the audio acoustically matches the name—but never fabricate the answer if they clearly said something unrelated).
-            """
-            temperature = 0.30
-            maxTokens = 260
-        }
-
-        let jsonStr = try await llmClient.completeAudioJSON(
-            systemPrompt: systemPrompt,
-            userPrompt: userPrompt,
-            audioData: audioData,
-            mimeType: mimeType,
-            config: config,
-            temperature: temperature,
-            maxTokens: maxTokens
-        )
-
-        guard let data = jsonStr.data(using: .utf8),
-              let decoded = try? JSONDecoder().decode(LLMJudgePayload.self, from: data) else {
-            throw LLMError.invalidResponse("Could not decode multimodal judge JSON: \(jsonStr.prefix(160))")
-        }
-
-        let transcript = decoded.transcript?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let result = buildResult(
-            from: decoded,
-            playerName: playerName,
-            expectedAnswer: expectedAnswer,
-            categoryTitle: category,
-            transcript: transcript,
-            hostProfile: hostProfile,
-            matchContext: matchContext,
-            judgeOnlyMode: judgeOnlyMode
-        )
-        if !transcript.isEmpty && result.verdict != .needsMoreSpecific && result.verdict != .cutOff && !matchContext.hasDynamicMatchNote {
-            let cacheKey = cache.judgeKey(
-                provider: config.provider,
-                model: config.model,
-                cluePrompt: cluePrompt,
-                expectedAnswer: expectedAnswer,
-                acceptableAnswers: acceptableAnswers,
-                playerTranscript: transcript,
+        return try await APICostTracking.track(.judging, title: "Spoken answer ruling") {
+            let phrasingRule = buildPhrasingRule(
                 round: round,
                 strictness: strictness,
-                playerAlreadyUsedWarning: playerAlreadyUsedWarning,
-                hostSignature: "v3|\(hostProfile.cacheSignature)|reb:\(matchContext.canRebound)|tid:\(matchContext.clueTidbit ?? "")"
+                playerAlreadyUsedWarning: playerAlreadyUsedWarning
             )
-            cache.storeJudge(key: cacheKey, result: result, playerName: playerName)
+            let alts = acceptableAnswers.isEmpty ? "None" : acceptableAnswers.joined(separator: ", ")
+
+            let systemPrompt: String
+            let userPrompt: String
+            let temperature: Double
+            let maxTokens: Int
+            if judgeOnlyMode {
+                systemPrompt = buildJudgeOnlySystemPrompt(
+                    phrasingRule: phrasingRule,
+                    matchContext: matchContext,
+                    includeTranscriptField: true
+                )
+                userPrompt = """
+                Round: \(round.displayTitle) | Cat: \(category)
+                Clue: \(cluePrompt)
+                Answer: \(expectedAnswer) | Alts: \(alts)
+                Listen to the attached audio carefully. Ignore studio chimes/beeps—transcribe ONLY what the player spoke in "transcript" (empty string if no speech), and output the verdict JSON only.
+                """
+                temperature = 0.0
+                maxTokens = 120
+            } else {
+                systemPrompt = buildJudgeSystemPrompt(
+                    hostProfile: hostProfile,
+                    phrasingRule: phrasingRule,
+                    matchContext: matchContext,
+                    includeTranscriptField: true
+                )
+                let matchNote = buildMatchNote(matchContext: matchContext, playerName: playerName)
+                userPrompt = """
+                Round: \(round.displayTitle) | Cat: \(category)
+                Clue: \(cluePrompt)
+                Answer: \(expectedAnswer) | Alts: \(alts)
+                Player: \(playerName)\(matchNote)
+                Listen to the attached audio carefully. Ignore any chimes, beeps, buzzers, or studio sound effects—transcribe ONLY what the human player \(playerName) spoke in "transcript" (empty string if no speech), and judge it. Pay close attention to short proper nouns, names, and words phonetically close to the expected answer (for example, do not mishear a short name like "Toto" as a common word like "talking" when the audio acoustically matches the name—but never fabricate the answer if they clearly said something unrelated).
+                """
+                temperature = 0.30
+                maxTokens = 260
+            }
+
+            let jsonStr = try await llmClient.completeAudioJSON(
+                systemPrompt: systemPrompt,
+                userPrompt: userPrompt,
+                audioData: audioData,
+                mimeType: mimeType,
+                config: config,
+                temperature: temperature,
+                maxTokens: maxTokens
+            )
+
+            guard let data = jsonStr.data(using: .utf8),
+                  let decoded = try? JSONDecoder().decode(LLMJudgePayload.self, from: data) else {
+                throw LLMError.invalidResponse("Could not decode multimodal judge JSON: \(jsonStr.prefix(160))")
+            }
+
+            let transcript = decoded.transcript?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let result = buildResult(
+                from: decoded,
+                playerName: playerName,
+                expectedAnswer: expectedAnswer,
+                categoryTitle: category,
+                transcript: transcript,
+                hostProfile: hostProfile,
+                matchContext: matchContext,
+                judgeOnlyMode: judgeOnlyMode
+            )
+            if !transcript.isEmpty && result.verdict != .needsMoreSpecific && result.verdict != .cutOff && !matchContext.hasDynamicMatchNote {
+                let cacheKey = cache.judgeKey(
+                    provider: config.provider,
+                    model: config.model,
+                    cluePrompt: cluePrompt,
+                    expectedAnswer: expectedAnswer,
+                    acceptableAnswers: acceptableAnswers,
+                    playerTranscript: transcript,
+                    round: round,
+                    strictness: strictness,
+                    playerAlreadyUsedWarning: playerAlreadyUsedWarning,
+                    hostSignature: "v3|\(hostProfile.cacheSignature)|reb:\(matchContext.canRebound)|tid:\(matchContext.clueTidbit ?? "")"
+                )
+                cache.storeJudge(key: cacheKey, result: result, playerName: playerName)
+            }
+            return result
         }
-        return result
     }
 
     // MARK: - Text Transcript Judging (with Lazy Cache & Offline Fallback)
@@ -651,86 +653,53 @@ public final class JudgeService: Sendable {
         judgeOnlyMode: Bool = false,
         llmConfig: LLMConfig?
     ) async -> JudgeResult {
-        let trimmed = playerTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            let line: String
-            if judgeOnlyMode {
-                line = DialogueTemplateRenderer.resolveHostResponse(
-                    verdict: .incorrect,
-                    playerName: playerName,
-                    expectedAnswer: expectedAnswer,
-                    categoryTitle: category,
-                    hostProfile: hostProfile,
-                    matchContext: matchContext,
-                    rotationSeed: matchContext.rotationSeed
-                )
-            } else {
-                var fallbackLine = hostProfile.fallbackIncorrectLine(playerName: playerName)
-                if !matchContext.canRebound && hostProfile.usesStandardBroadcastStyle {
-                    fallbackLine = Self.appendDialogueHelper("We were looking for \(expectedAnswer).", to: fallbackLine)
-                    if let tidbit = matchContext.clueTidbit, !tidbit.isEmpty {
-                        fallbackLine = Self.appendDialogueHelper(tidbit, to: fallbackLine)
+        return await APICostTracking.track(.judging, title: round == .final ? "Final Peril ruling" : "Answer ruling") {
+            let trimmed = playerTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                let line: String
+                if judgeOnlyMode {
+                    line = DialogueTemplateRenderer.resolveHostResponse(
+                        verdict: .incorrect,
+                        playerName: playerName,
+                        expectedAnswer: expectedAnswer,
+                        categoryTitle: category,
+                        hostProfile: hostProfile,
+                        matchContext: matchContext,
+                        rotationSeed: matchContext.rotationSeed
+                    )
+                } else {
+                    var fallbackLine = hostProfile.fallbackIncorrectLine(playerName: playerName)
+                    if !matchContext.canRebound && hostProfile.usesStandardBroadcastStyle {
+                        fallbackLine = Self.appendDialogueHelper("We were looking for \(expectedAnswer).", to: fallbackLine)
+                        if let tidbit = matchContext.clueTidbit, !tidbit.isEmpty {
+                            fallbackLine = Self.appendDialogueHelper(tidbit, to: fallbackLine)
+                        }
                     }
+                    line = fallbackLine
                 }
-                line = fallbackLine
-            }
-            return JudgeResult(
-                verdict: .incorrect,
-                confidence: 1.0,
-                hostResponse: line,
-                reasoning: "Empty response.",
-                transcript: "",
-                usedFallback: true
-            )
-        }
-
-        // Tier-1 <1ms zero-LLM fast-path: resolves unambiguous exact matches instantaneously using
-        // bundled smart-model templates, verified tidbits/quips, and live narrative beats!
-        let hasLiveLLM = (llmConfig?.isConfigured == true)
-        let canUsePrewrittenExactPath = judgeOnlyMode
-            || (llmConfig == nil || llmConfig?.isConfigured == false || llmConfig?.provider.isLocal == true || hostProfile.usesStandardBroadcastStyle)
-        let hasUnwrittenNarrativeForLiveLLM = !judgeOnlyMode
-            && hasLiveLLM
-            && !matchContext.narrativeBeats.isEmpty
-            && !(hostProfile.usesStandardBroadcastStyle && matchContext.prewrittenNarrativeLine != nil)
-        if canUsePrewrittenExactPath,
-           fastExactMatchEnabled,
-           !hasUnwrittenNarrativeForLiveLLM,
-           let instant = tryInstantExactMatch(
-                category: category,
-                expectedAnswer: expectedAnswer,
-                acceptableAnswers: acceptableAnswers,
-                playerName: playerName,
-                playerTranscript: trimmed,
-                round: round,
-                strictness: strictness,
-                playerAlreadyUsedWarning: playerAlreadyUsedWarning,
-                hostProfile: hostProfile,
-                matchContext: matchContext,
-                judgeOnlyMode: judgeOnlyMode
-           ) {
-            return instant
-        }
-
-        if let config = llmConfig, config.isConfigured {
-            do {
-                return try await evaluateWithLLM(
-                    category: category,
-                    cluePrompt: cluePrompt,
-                    expectedAnswer: expectedAnswer,
-                    acceptableAnswers: acceptableAnswers,
-                    playerName: playerName,
-                    playerTranscript: trimmed,
-                    round: round,
-                    strictness: strictness,
-                    playerAlreadyUsedWarning: playerAlreadyUsedWarning,
-                    hostProfile: hostProfile,
-                    matchContext: matchContext,
-                    judgeOnlyMode: judgeOnlyMode,
-                    config: config
+                return JudgeResult(
+                    verdict: .incorrect,
+                    confidence: 1.0,
+                    hostResponse: line,
+                    reasoning: "Empty response.",
+                    transcript: "",
+                    usedFallback: true
                 )
-            } catch {
-                var fallback = evaluateLocally(
+            }
+
+            // Tier-1 <1ms zero-LLM fast-path: resolves unambiguous exact matches instantaneously using
+            // bundled smart-model templates, verified tidbits/quips, and live narrative beats!
+            let hasLiveLLM = (llmConfig?.isConfigured == true)
+            let canUsePrewrittenExactPath = judgeOnlyMode
+                || (llmConfig == nil || llmConfig?.isConfigured == false || llmConfig?.provider.isLocal == true || hostProfile.usesStandardBroadcastStyle)
+            let hasUnwrittenNarrativeForLiveLLM = !judgeOnlyMode
+                && hasLiveLLM
+                && !matchContext.narrativeBeats.isEmpty
+                && !(hostProfile.usesStandardBroadcastStyle && matchContext.prewrittenNarrativeLine != nil)
+            if canUsePrewrittenExactPath,
+               fastExactMatchEnabled,
+               !hasUnwrittenNarrativeForLiveLLM,
+               let instant = tryInstantExactMatch(
                     category: category,
                     expectedAnswer: expectedAnswer,
                     acceptableAnswers: acceptableAnswers,
@@ -742,25 +711,60 @@ public final class JudgeService: Sendable {
                     hostProfile: hostProfile,
                     matchContext: matchContext,
                     judgeOnlyMode: judgeOnlyMode
-                )
-                fallback.reasoning += " (LLM fallback due to: \(error.localizedDescription))"
-                return fallback
+               ) {
+                return instant
             }
-        }
 
-        return evaluateLocally(
-            category: category,
-            expectedAnswer: expectedAnswer,
-            acceptableAnswers: acceptableAnswers,
-            playerName: playerName,
-            playerTranscript: trimmed,
-            round: round,
-            strictness: strictness,
-            playerAlreadyUsedWarning: playerAlreadyUsedWarning,
-            hostProfile: hostProfile,
-            matchContext: matchContext,
-            judgeOnlyMode: judgeOnlyMode
-        )
+            if let config = llmConfig, config.isConfigured {
+                do {
+                    return try await evaluateWithLLM(
+                        category: category,
+                        cluePrompt: cluePrompt,
+                        expectedAnswer: expectedAnswer,
+                        acceptableAnswers: acceptableAnswers,
+                        playerName: playerName,
+                        playerTranscript: trimmed,
+                        round: round,
+                        strictness: strictness,
+                        playerAlreadyUsedWarning: playerAlreadyUsedWarning,
+                        hostProfile: hostProfile,
+                        matchContext: matchContext,
+                        judgeOnlyMode: judgeOnlyMode,
+                        config: config
+                    )
+                } catch {
+                    var fallback = evaluateLocally(
+                        category: category,
+                        expectedAnswer: expectedAnswer,
+                        acceptableAnswers: acceptableAnswers,
+                        playerName: playerName,
+                        playerTranscript: trimmed,
+                        round: round,
+                        strictness: strictness,
+                        playerAlreadyUsedWarning: playerAlreadyUsedWarning,
+                        hostProfile: hostProfile,
+                        matchContext: matchContext,
+                        judgeOnlyMode: judgeOnlyMode
+                    )
+                    fallback.reasoning += " (LLM fallback due to: \(error.localizedDescription))"
+                    return fallback
+                }
+            }
+
+            return evaluateLocally(
+                category: category,
+                expectedAnswer: expectedAnswer,
+                acceptableAnswers: acceptableAnswers,
+                playerName: playerName,
+                playerTranscript: trimmed,
+                round: round,
+                strictness: strictness,
+                playerAlreadyUsedWarning: playerAlreadyUsedWarning,
+                hostProfile: hostProfile,
+                matchContext: matchContext,
+                judgeOnlyMode: judgeOnlyMode
+            )
+        }
     }
 
     private func tryInstantExactMatch(

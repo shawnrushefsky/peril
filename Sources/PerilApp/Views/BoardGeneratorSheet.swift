@@ -283,6 +283,10 @@ public struct BoardGeneratorSheet: View {
                     .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
             }
 
+            Text(boardCostNote)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
             if isGenerating {
                 HStack(spacing: 12) {
                     ProgressView().controlSize(.small)
@@ -414,6 +418,22 @@ public struct BoardGeneratorSheet: View {
                 }
             }
         }
+    }
+
+    private var boardCostNote: String {
+        let config = settings.makeBoardWriterLLMConfig()
+        guard let config, config.isConfigured else {
+            return mode == .bankOnly ? "No API cost for a local Question Bank board." : "Cloud costs appear after a board is generated."
+        }
+        let localEndpoint = config.provider == .custom && !config.useBasetenCLI
+            && (config.customBaseURL.flatMap { URL(string: $0) }.map(APIPricing.isLoopback) ?? false)
+        if config.provider.isLocal || localEndpoint {
+            return "No API cost for local board generation."
+        }
+        if config.provider == .openai && config.openAIAuthMode == .chatGPTOAuth {
+            return "Board generation uses your ChatGPT plan."
+        }
+        return "Review the estimated generation cost on the board card or in Settings → API costs."
     }
 
     private func generate() {

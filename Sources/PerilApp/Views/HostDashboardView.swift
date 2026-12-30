@@ -1295,7 +1295,15 @@ public struct HostDashboardView: View {
             StudioCard("Board and format", icon: "square.grid.3x3", accent: StudioPalette.cyanGlow) {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
-                        Text(engine.selectedBoard.title).font(.headline)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(engine.selectedBoard.title).font(.headline)
+                            if let cost = engine.selectedBoard.generationCost {
+                                Text("Generation cost · \(cost.label)")
+                                    .font(.caption)
+                                    .foregroundStyle(StudioPalette.workspaceMuted)
+                                    .monospacedDigit()
+                            }
+                        }
                         Spacer()
                         Button("Change board") { showBoardLibrary = true }
                             .buttonStyle(StudioGlassButtonStyle())
@@ -1369,6 +1377,13 @@ public struct HostDashboardView: View {
                 .font(.caption)
                 .foregroundStyle(StudioPalette.workspaceMuted.opacity(0.88))
                 .fixedSize(horizontal: false, vertical: true)
+
+            if let cost = board.generationCost {
+                Text("Generation cost · \(cost.label)")
+                    .font(.caption)
+                    .foregroundStyle(StudioPalette.workspaceMuted)
+                    .monospacedDigit()
+            }
 
             // Wrapping mini category preview chips (no truncation!)
             WrappingChipLayout(spacing: 5, lineSpacing: 5) {

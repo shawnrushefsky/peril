@@ -420,140 +420,145 @@ public final class ElevenLabsService: Sendable {
     /// with persistent disk caching keyed on provider + voice + settings + text
     /// and in-flight request deduplication so a given voice+clue is never generated twice.
     public func synthesize(text: String, config: TTSConfig) async throws -> Data {
-        guard config.isConfigured else {
-            throw LLMError.missingAPIKey(config.provider.displayName)
-        }
+        return try await APICostTracking.track(.voice, title: "\(config.provider.displayName) speech") {
+            guard config.isConfigured else {
+                throw LLMError.missingAPIKey(config.provider.displayName)
+            }
 
-        let normText = Self.normalizedText(text)
-        let cacheKey = Self.cacheHash(text: normText, config: config)
-        let cacheURL = config.cacheDirectory.appendingPathComponent("\(cacheKey).mp3")
-        if let cached = try? Data(contentsOf: cacheURL), !cached.isEmpty {
-            return cached
-        }
-
-        let sessionRef = self.session
-        return try await inFlight.run(key: cacheKey) {
+            let normText = Self.normalizedText(text)
+            let cacheKey = Self.cacheHash(text: normText, config: config)
+            let cacheURL = config.cacheDirectory.appendingPathComponent("\(cacheKey).mp3")
             if let cached = try? Data(contentsOf: cacheURL), !cached.isEmpty {
                 return cached
             }
 
-            let data: Data
-            switch config.provider {
-            case .kokoro:
-                guard let url = Self.kokoroSpeechEndpointURL(from: config.baseURL) else {
-                    throw LLMError.invalidResponse("Malformed Kokoro server URL: \(config.baseURL)")
+            let sessionRef = self.session
+            return try await inFlight.run(key: cacheKey) {
+                if let cached = try? Data(contentsOf: cacheURL), !cached.isEmpty {
+                    return cached
                 }
-                let spokenText = KokoroSpeechNormalizer.normalize(normText)
-                let payload: [String: Any] = [
-                    "model": config.modelId,
-                    "input": spokenText.isEmpty ? normText : spokenText,
-                    "voice": config.voiceId,
-                    "response_format": "mp3",
-                    "speed": 1.0
-                ]
-                var request = URLRequest(url: url)
-                request.httpMethod = "POST"
-                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                request.setValue("audio/mpeg, audio/wav, */*", forHTTPHeaderField: "Accept")
-                request.httpBody = try JSONSerialization.data(withJSONObject: payload)
-                request.timeoutInterval = 30
 
-                let (respData, response) = try await sessionRef.data(for: request)
-                guard let http = response as? HTTPURLResponse else {
-                    throw LLMError.invalidResponse("No HTTP response from local Kokoro server at \(url.absoluteString)")
-                }
-                guard (200..<300).contains(http.statusCode), !respData.isEmpty else {
-                    let body = String(data: respData, encoding: .utf8) ?? ""
-                    throw LLMError.httpError(http.statusCode, body.isEmpty ? "Kokoro server error" : body)
-                }
-                data = respData
-
-            case .openAI:
-                let url = URL(string: "https://api.openai.com/v1/chat/completions")!
-                let styleCue = config.styleInstructions.isEmpty
-                    ? "Warm, poised, crisp television quiz-show host."
-                    : config.styleInstructions
-                let systemPrompt = "You are a studio voice narrator for a classic television quiz show. Read ONLY the exact user text verbatim — never add greetings, commentary, or extra words, and never omit or paraphrase anything. Delivery style: \(styleCue)"
-
-                func requestOpenAIAudio(format: String) async throws -> (Data, HTTPURLResponse) {
+                let data: Data
+                switch config.provider {
+                case .kokoro:
+                    guard let url = Self.kokoroSpeechEndpointURL(from: config.baseURL) else {
+                        throw LLMError.invalidResponse("Malformed Kokoro server URL: \(config.baseURL)")
+                    }
+                    let spokenText = KokoroSpeechNormalizer.normalize(normText)
                     let payload: [String: Any] = [
                         "model": config.modelId,
-                        "modalities": ["text", "audio"],
-                        "audio": [
-                            "voice": config.voiceId.lowercased(),
-                            "format": format
-                        ],
-                        "messages": [
-                            ["role": "system", "content": systemPrompt],
-                            ["role": "user", "content": normText]
+                        "input": spokenText.isEmpty ? normText : spokenText,
+                        "voice": config.voiceId,
+                        "response_format": "mp3",
+                        "speed": 1.0
+                    ]
+                    var request = URLRequest(url: url)
+                    request.httpMethod = "POST"
+                    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                    request.setValue("audio/mpeg, audio/wav, */*", forHTTPHeaderField: "Accept")
+                    request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+                    request.timeoutInterval = 30
+
+                    let (respData, response) = try await sessionRef.data(for: request)
+                    guard let http = response as? HTTPURLResponse else {
+                        throw LLMError.invalidResponse("No HTTP response from local Kokoro server at \(url.absoluteString)")
+                    }
+                    guard (200..<300).contains(http.statusCode), !respData.isEmpty else {
+                        let body = String(data: respData, encoding: .utf8) ?? ""
+                        throw LLMError.httpError(http.statusCode, body.isEmpty ? "Kokoro server error" : body)
+                    }
+                    data = respData
+
+                case .openAI:
+                    let url = URL(string: "https://api.openai.com/v1/chat/completions")!
+                    let styleCue = config.styleInstructions.isEmpty
+                        ? "Warm, poised, crisp television quiz-show host."
+                        : config.styleInstructions
+                    let systemPrompt = "You are a studio voice narrator for a classic television quiz show. Read ONLY the exact user text verbatim — never add greetings, commentary, or extra words, and never omit or paraphrase anything. Delivery style: \(styleCue)"
+
+                    func requestOpenAIAudio(format: String) async throws -> (Data, HTTPURLResponse) {
+                        let payload: [String: Any] = [
+                            "model": config.modelId,
+                            "modalities": ["text", "audio"],
+                            "audio": [
+                                "voice": config.voiceId.lowercased(),
+                                "format": format
+                            ],
+                            "messages": [
+                                ["role": "system", "content": systemPrompt],
+                                ["role": "user", "content": normText]
+                            ]
+                        ]
+                        var req = URLRequest(url: url)
+                        req.httpMethod = "POST"
+                        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                        req.setValue("Bearer \(config.apiKey)", forHTTPHeaderField: "Authorization")
+                        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+                        req.timeoutInterval = 30
+                        let (respData, resp) = try await sessionRef.data(for: req)
+                        guard let http = resp as? HTTPURLResponse else {
+                            throw LLMError.invalidResponse("No HTTP response from OpenAI Audio")
+                        }
+                        return (respData, http)
+                    }
+
+                    var (respData, http) = try await requestOpenAIAudio(format: "mp3")
+                    // Some audio snapshots prefer `wav` over `mp3` — retry once seamlessly (AVAudioPlayer plays both!).
+                    if http.statusCode == 400 {
+                        (respData, http) = try await requestOpenAIAudio(format: "wav")
+                    }
+                    guard (200..<300).contains(http.statusCode) else {
+                        let body = String(data: respData, encoding: .utf8) ?? ""
+                        throw LLMError.httpError(http.statusCode, body.isEmpty ? "OpenAI Audio error" : body)
+                    }
+                    APIPricing.recordLLM(respData, provider: .openai, model: config.modelId, audioOutput: true)
+                    data = try Self.parseOpenAIAudioData(from: respData)
+
+                case .elevenLabs:
+                    let encodedVoice = config.voiceId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? config.voiceId
+                    guard let url = URL(string: "https://api.elevenlabs.io/v1/text-to-speech/\(encodedVoice)?output_format=mp3_44100_128&optimize_streaming_latency=3") else {
+                        throw LLMError.invalidResponse("Malformed ElevenLabs URL")
+                    }
+
+                    let payload: [String: Any] = [
+                        "text": normText,
+                        "model_id": config.modelId,
+                        "voice_settings": [
+                            "stability": config.stability,
+                            "similarity_boost": config.similarityBoost,
+                            "style": config.style,
+                            "use_speaker_boost": true
                         ]
                     ]
-                    var req = URLRequest(url: url)
-                    req.httpMethod = "POST"
-                    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                    req.setValue("Bearer \(config.apiKey)", forHTTPHeaderField: "Authorization")
-                    req.httpBody = try JSONSerialization.data(withJSONObject: payload)
-                    req.timeoutInterval = 30
-                    let (respData, resp) = try await sessionRef.data(for: req)
-                    guard let http = resp as? HTTPURLResponse else {
-                        throw LLMError.invalidResponse("No HTTP response from OpenAI Audio")
+
+                    var request = URLRequest(url: url)
+                    request.httpMethod = "POST"
+                    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                    request.setValue("audio/mpeg", forHTTPHeaderField: "Accept")
+                    request.setValue(config.apiKey, forHTTPHeaderField: "xi-api-key")
+                    request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+                    request.timeoutInterval = 25
+
+                    let (respData, response) = try await sessionRef.data(for: request)
+                    guard let http = response as? HTTPURLResponse else {
+                        throw LLMError.invalidResponse("No HTTP response from ElevenLabs")
                     }
-                    return (respData, http)
+                    guard (200..<300).contains(http.statusCode) else {
+                        let body = String(data: respData, encoding: .utf8) ?? ""
+                        throw LLMError.httpError(http.statusCode, body)
+                    }
+                    let cost = APIPricing.elevenLabsSpeech(model: config.modelId, characters: normText.unicodeScalars.count)
+                    APICostTracking.meter?.add(.request(dollars: cost))
+                    data = respData
+
+                case .system:
+                    throw LLMError.invalidResponse("System voice does not use remote synthesis")
                 }
 
-                var (respData, http) = try await requestOpenAIAudio(format: "mp3")
-                // Some audio snapshots prefer `wav` over `mp3` — retry once seamlessly (AVAudioPlayer plays both!).
-                if http.statusCode == 400 {
-                    (respData, http) = try await requestOpenAIAudio(format: "wav")
-                }
-                guard (200..<300).contains(http.statusCode) else {
-                    let body = String(data: respData, encoding: .utf8) ?? ""
-                    throw LLMError.httpError(http.statusCode, body.isEmpty ? "OpenAI Audio error" : body)
-                }
-                data = try Self.parseOpenAIAudioData(from: respData)
-
-            case .elevenLabs:
-                let encodedVoice = config.voiceId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? config.voiceId
-                guard let url = URL(string: "https://api.elevenlabs.io/v1/text-to-speech/\(encodedVoice)?output_format=mp3_44100_128&optimize_streaming_latency=3") else {
-                    throw LLMError.invalidResponse("Malformed ElevenLabs URL")
-                }
-
-                let payload: [String: Any] = [
-                    "text": normText,
-                    "model_id": config.modelId,
-                    "voice_settings": [
-                        "stability": config.stability,
-                        "similarity_boost": config.similarityBoost,
-                        "style": config.style,
-                        "use_speaker_boost": true
-                    ]
-                ]
-
-                var request = URLRequest(url: url)
-                request.httpMethod = "POST"
-                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                request.setValue("audio/mpeg", forHTTPHeaderField: "Accept")
-                request.setValue(config.apiKey, forHTTPHeaderField: "xi-api-key")
-                request.httpBody = try JSONSerialization.data(withJSONObject: payload)
-                request.timeoutInterval = 25
-
-                let (respData, response) = try await sessionRef.data(for: request)
-                guard let http = response as? HTTPURLResponse else {
-                    throw LLMError.invalidResponse("No HTTP response from ElevenLabs")
-                }
-                guard (200..<300).contains(http.statusCode) else {
-                    let body = String(data: respData, encoding: .utf8) ?? ""
-                    throw LLMError.httpError(http.statusCode, body)
-                }
-                data = respData
-
-            case .system:
-                throw LLMError.invalidResponse("System voice does not use remote synthesis")
+                try? FileManager.default.createDirectory(at: config.cacheDirectory, withIntermediateDirectories: true)
+                try? data.write(to: cacheURL, options: .atomic)
+                return data
             }
-
-            try? FileManager.default.createDirectory(at: config.cacheDirectory, withIntermediateDirectories: true)
-            try? data.write(to: cacheURL, options: .atomic)
-            return data
         }
     }
 
@@ -1195,6 +1200,7 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
                     switch outcome {
                     case .played:
                         lastTTSError = nil
+                        APICostHistory.shared.record(APICostEntry(title: "Kokoro speech", cost: APICost()), activity: .voice)
                         return clipIdBox.get()
                     case .cancelled:
                         return nil
@@ -1225,6 +1231,9 @@ public final class HostAudioService: NSObject, ObservableObject, AVAudioPlayerDe
             speed: config.speed,
             preferredVoiceName: config.preferredSystemVoiceName
         )
+        if !config.isConfigured || config.provider == .kokoro {
+            APICostHistory.shared.record(APICostEntry(title: "macOS speech", cost: APICost()), activity: .voice)
+        }
         return nil
     }
 
